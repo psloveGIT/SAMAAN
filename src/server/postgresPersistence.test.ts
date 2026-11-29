@@ -315,12 +315,20 @@ test('001_init.sql enforces strict 1:N employers -> projects FK (ON DELETE RESTR
   assert.match(sql, /ON project_records\s*\(updated_at\)/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS global_logs/i);
 
-  // Verify 3 default seeded projects (1 per built-in MAPNA employer MD1, MD2, MD3)
-  assert.equal(DEFAULT_SEED_PROJECTS.length, 3);
+  // Verify 4 default seeded projects (MD1 default, Neka under MD1, MD2 default, MD3 default)
+  assert.equal(DEFAULT_SEED_PROJECTS.length, 4);
   assert.deepEqual(
     DEFAULT_SEED_PROJECTS.map((p) => p.employerId),
-    ['mapna-md1', 'mapna-md2', 'mapna-md3'],
+    ['mapna-md1', 'mapna-md1', 'mapna-md2', 'mapna-md3'],
   );
+  const nekaSeed = DEFAULT_SEED_PROJECTS.find((p) => p.id === 'neka-md1');
+  assert.ok(nekaSeed, 'Built-in Neka project must be seeded');
+  assert.equal(nekaSeed.name, 'نکا');
+  assert.equal(nekaSeed.contractRef, '1401-430-1-027');
+  assert.equal(nekaSeed.plantAbbreviation, 'NK');
+  assert.equal(nekaSeed.code, 'NEKA');
+  assert.equal(nekaSeed.employerId, 'mapna-md1');
+  assert.equal(nekaSeed.isDefault, true);
   assert.equal(ALL_PROJECT_COLLECTIONS.length, 19);
 });
 

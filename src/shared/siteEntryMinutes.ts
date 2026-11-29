@@ -42,6 +42,7 @@ export interface SiteEntryHeaderAutoFill {
   waybillNo: string; // Rule 1-11: شماره بارنامه
   driverName: string; // Rule 1-12: نام راننده
   releaseNoteNo: string;
+  securityPermitNo: string;
   origin: string;
   weighbridgeWeight: number | null;
   packingListNos: string[];
@@ -110,6 +111,7 @@ export function buildSiteEntryHeaderAutoFill(
     waybillNo: uniqueJoined(selectedRows.map((r) => r.billOfLadingNo)),
     driverName: uniqueJoined(selectedRows.map((r) => r.driverName)),
     releaseNoteNo: uniqueJoined(selectedRows.map((r) => r.releaseNo)),
+    securityPermitNo: uniqueJoined(selectedRows.map((r) => r.employerEntryMinutesNo)),
     origin: uniqueJoined(selectedRows.map((r) => r.dispatchLocation)),
     weighbridgeWeight:
       first && typeof first.weighbridgeWeight === 'number' ? first.weighbridgeWeight : null,

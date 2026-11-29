@@ -4004,6 +4004,8 @@ async function startServer() {
       packageNo: pkgNo,
       itemNo,
       generalDescription: resolvedGeneralDesc,
+      cableStartNumber: normKey(raw.cableStartNumber),
+      cableEndNumber: normKey(raw.cableEndNumber),
       description: cleanDescription,
       size: normKey(raw.size) || inferSizeFromDescription(cleanDescription),
       itemCode: normKey(raw.itemCode),
@@ -4368,6 +4370,12 @@ async function startServer() {
 
     if (patch.generalDescription !== undefined) {
       patch.generalDescription = formatGeneralDescriptionCase(patch.generalDescription);
+    }
+    if (patch.cableStartNumber !== undefined) {
+      patch.cableStartNumber = normKey(patch.cableStartNumber);
+    }
+    if (patch.cableEndNumber !== undefined) {
+      patch.cableEndNumber = normKey(patch.cableEndNumber);
     }
     if (patch.countingUnit !== undefined) {
       patch.countingUnit = normalizeCountingUnitToFa(patch.countingUnit);
@@ -5551,6 +5559,7 @@ async function startServer() {
       driverName: normKey(raw.driverName),
       vehicleNo: normKey(raw.vehicleNo),
       waybillNo: normKey(raw.waybillNo),
+      securityPermitNo: normKey(raw.securityPermitNo),
       items: cleanItems,
       warehouseKeeper: normKey(raw.warehouseKeeper),
       contractorManager: normKey(raw.contractorManager),
@@ -5683,6 +5692,7 @@ async function startServer() {
     if (raw.driverName !== undefined) rec.driverName = normKey(raw.driverName);
     if (raw.vehicleNo !== undefined) rec.vehicleNo = normKey(raw.vehicleNo);
     if (raw.waybillNo !== undefined) rec.waybillNo = normKey(raw.waybillNo);
+    if (raw.securityPermitNo !== undefined) rec.securityPermitNo = normKey(raw.securityPermitNo);
     if (raw.warehouseKeeper !== undefined) rec.warehouseKeeper = normKey(raw.warehouseKeeper);
     if (raw.contractorManager !== undefined) rec.contractorManager = normKey(raw.contractorManager);
     if (raw.mapnaSecurity !== undefined) rec.mapnaSecurity = normKey(raw.mapnaSecurity);
@@ -5847,6 +5857,7 @@ async function startServer() {
       installerContractor: normKey(raw.installerContractor),
       supplierRep: normKey(raw.supplierRep),
       equipmentSupply: normKey(raw.equipmentSupply),
+      supervisorRep: normKey(raw.supervisorRep),
       employerRep: normKey(raw.employerRep),
       notes: normKey(raw.notes),
       status: 'issued',
@@ -6012,6 +6023,7 @@ async function startServer() {
     if (raw.installerContractor !== undefined) rec.installerContractor = normKey(raw.installerContractor);
     if (raw.supplierRep !== undefined) rec.supplierRep = normKey(raw.supplierRep);
     if (raw.equipmentSupply !== undefined) rec.equipmentSupply = normKey(raw.equipmentSupply);
+    if (raw.supervisorRep !== undefined) rec.supervisorRep = normKey(raw.supervisorRep);
     if (raw.employerRep !== undefined) rec.employerRep = normKey(raw.employerRep);
     if (raw.notes !== undefined) rec.notes = normKey(raw.notes);
     if (raw.status === 'issued' || raw.status === 'completed') rec.status = raw.status;
@@ -6237,6 +6249,7 @@ async function startServer() {
       storekeeper: normKey(raw.storekeeper),
       mapnaInspector: normKey(raw.mapnaInspector),
       sellerRep: normKey(raw.sellerRep) || normKey(raw.contractorInspector),
+      supervisorRep: normKey(raw.supervisorRep),
       employerInspector: normKey(raw.employerInspector),
       contractorInspector: normKey(raw.contractorInspector) || normKey(raw.sellerRep),
       qcInspector: normKey(raw.qcInspector),
@@ -6429,6 +6442,7 @@ async function startServer() {
     } else if (raw.contractorInspector !== undefined) {
       rec.contractorInspector = normKey(raw.contractorInspector);
     }
+    if (raw.supervisorRep !== undefined) rec.supervisorRep = normKey(raw.supervisorRep);
     if (raw.employerInspector !== undefined) rec.employerInspector = normKey(raw.employerInspector);
     if (raw.qcInspector !== undefined) rec.qcInspector = normKey(raw.qcInspector);
     rec.resultStatus = nextResultStatus;

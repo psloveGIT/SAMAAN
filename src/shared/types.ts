@@ -428,6 +428,8 @@ export interface DetailedEntry {
   packageNo: string; // شماره نگله
   itemNo: string; // شماره آیتم (Unique per shipmentNo + packageNo)
   generalDescription: string; // شرح کلی
+  cableStartNumber?: string; // شماره ابتدا (مخصوص کابل)
+  cableEndNumber?: string; // شماره انتها (مخصوص کابل)
   description: string; // شرح
   size: string; // سایز
   itemCode: string; // کد کالا
@@ -570,6 +572,7 @@ export interface OpiInvitationRecord {
   installerContractor?: string;
   supplierRep?: string;
   equipmentSupply?: string;
+  supervisorRep?: string;
   employerRep?: string;
   notes?: string;
   status: 'issued' | 'completed';
@@ -616,6 +619,7 @@ export interface SiteEntryMinutesRecord {
   waybillNo?: string;
   weighbridgeWeight?: number | null;
   employerEntryMinutesNo?: string;
+  securityPermitNo?: string; // شماره مجوز حراست (خودکار از شماره صورتجلسه ورود کارفرما)
   items?: SiteEntryLineItem[];
   warehouseKeeper?: string; // انباردار / پیمانکار
   contractorManager?: string; // مدیر پروژه / سرپرست کارگاه پیمانکار
@@ -658,6 +662,7 @@ export interface OpiMinutesRecord {
   storekeeper?: string;
   mapnaInspector?: string;
   sellerRep?: string;
+  supervisorRep?: string;
   employerInspector?: string;
   contractorInspector?: string;
   qcInspector?: string;

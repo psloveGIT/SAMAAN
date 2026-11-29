@@ -61,7 +61,7 @@ const SelectionSummaryBarInner: React.FC<SelectionSummaryBarProps> = ({
       highlight: (summary.openRepCount ?? 0) > 0 ? 'warning' : undefined,
     });
     metrics.push({
-      label: isFa ? 'دارای کسری و یا آسیب' : 'Shortage / Damaged Items',
+      label: isFa ? 'دارای کسری' : 'Shortage Items',
       value: summary.shortageOrDamagedCount ?? 0,
       highlight: (summary.shortageOrDamagedCount ?? 0) > 0 ? 'danger' : undefined,
     });

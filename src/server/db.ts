@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import type { Pool, PoolClient, PoolConfig } from 'pg';
 import { BUILT_IN_EMPLOYERS } from '../shared/employers.ts';
+import { NEKA_DEFAULT_PROJECT } from '../shared/nekaProject.ts';
 import type { ProjectInfo } from '../shared/types.ts';
 
 const { Pool: PgPool } = pg;
@@ -19,8 +20,8 @@ export type GlobalLogType =
 const DEFAULT_SEED_TIMESTAMP = '2026-05-27T00:00:00.000Z';
 
 /**
- * Default built-in projects seeded on first boot — one default project per built-in MAPNA employer
- * (MD1, MD2, MD3), all linked via the 1:N `projects.employer_id -> employers(id)` foreign key.
+ * Default built-in projects seeded on first boot — MD1 default, Neka (MD1), MD2 default, and MD3 default,
+ * all linked via the 1:N `projects.employer_id -> employers(id)` foreign key.
  */
 export const DEFAULT_SEED_PROJECTS: ProjectInfo[] = [
   {
@@ -29,6 +30,10 @@ export const DEFAULT_SEED_PROJECTS: ProjectInfo[] = [
     code: 'MD1-DEFAULT',
     employerId: 'mapna-md1',
     isDefault: true,
+    createdAt: DEFAULT_SEED_TIMESTAMP,
+  },
+  {
+    ...NEKA_DEFAULT_PROJECT,
     createdAt: DEFAULT_SEED_TIMESTAMP,
   },
   {

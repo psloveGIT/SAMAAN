@@ -35,6 +35,14 @@ import {
   SITE_ENTRY_GOODS_USAGE_OPTIONS,
   type SiteEntryGoodsUsage,
 } from '../shared/siteEntryMinutes.ts';
+import {
+  buildNekaDualLogoDesign,
+  isNekaProject,
+  NEKA_SITE_ENTRY_COPY_TEXT,
+  NEKA_SITE_ENTRY_FORM_CODE,
+  NEKA_SITE_ENTRY_HEADER_TITLE,
+  NEKA_SITE_ENTRY_QA_NOTICE,
+} from '../shared/nekaProject.ts';
 import type {
   GeneralEntry,
   SiteEntryLineItem,
@@ -145,30 +153,66 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
 }) => {
   const { activeEmployer, activeProject } = useApp();
   const design = resolveBuiltInFormDesign(activeEmployer, 'siteEntry');
+  const isNeka = isNekaProject(activeProject);
   const isMd1Default = activeEmployer.id === 'mapna-md1' && !design.template;
-  const formCode = isMd1Default ? MD1_SITE_ENTRY_FORM_CODE : design.docCode || MD1_SITE_ENTRY_FORM_CODE;
+  const formCode = isNeka
+    ? NEKA_SITE_ENTRY_FORM_CODE
+    : isMd1Default
+      ? MD1_SITE_ENTRY_FORM_CODE
+      : design.docCode || MD1_SITE_ENTRY_FORM_CODE;
 
   const effectiveDesign = useMemo(
     () =>
-      isMd1Default
-        ? {
-            ...design,
-            companyTitle: MD1_SITE_ENTRY_COMPANY_NAME,
+      isNeka
+        ? buildNekaDualLogoDesign(design, activeProject, {
+            companyTitle: NEKA_SITE_ENTRY_HEADER_TITLE,
             titleFa: MD1_SITE_ENTRY_TITLE_FA,
-            docCode: MD1_SITE_ENTRY_FORM_CODE,
-            footerCopyText: MD1_SITE_ENTRY_COPY_TEXT,
-          }
-        : design,
-    [design, isMd1Default],
+            docCode: NEKA_SITE_ENTRY_FORM_CODE,
+            footerCopyText: NEKA_SITE_ENTRY_COPY_TEXT,
+          })
+        : isMd1Default
+          ? {
+              ...design,
+              companyTitle: MD1_SITE_ENTRY_COMPANY_NAME,
+              titleFa: MD1_SITE_ENTRY_TITLE_FA,
+              docCode: MD1_SITE_ENTRY_FORM_CODE,
+              footerCopyText: MD1_SITE_ENTRY_COPY_TEXT,
+            }
+          : design,
+    [design, isMd1Default, isNeka, activeProject],
   );
+
+  const matchedGeneralRows = useMemo(() => {
+    if (record.generalIds?.length) {
+      const idSet = new Set(record.generalIds);
+      const byId = generalEntries.filter((g) => idSet.has(g.id));
+      if (byId.length > 0) return byId;
+    }
+    const pkSet = new Set((record.packingListNos || []).map((p) => String(p || '').trim()));
+    return generalEntries.filter((g) => pkSet.has((g.packingListNo || '').trim()));
+  }, [record, generalEntries]);
 
   const resolvedItems = useMemo(() => {
     if (record.items && record.items.length > 0) return record.items;
-    const matched = generalEntries.filter((g) =>
-      (record.packingListNos || []).includes((g.packingListNo || '').trim()),
-    );
-    return buildSiteEntryLineItems(matched);
-  }, [record, generalEntries]);
+    return buildSiteEntryLineItems(matchedGeneralRows);
+  }, [record, matchedGeneralRows]);
+
+  const resolvedSecurityPermitNo = useMemo(() => {
+    const direct = (record.securityPermitNo || record.employerEntryMinutesNo || '').trim();
+    if (direct) return direct;
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const g of matchedGeneralRows) {
+      const val = String(g.employerEntryMinutesNo || '').trim();
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        out.push(val);
+      }
+    }
+    return out.join('، ');
+  }, [record.securityPermitNo, record.employerEntryMinutesNo, matchedGeneralRows]);
 
   const minRows = 10;
   const totalDisplayRows = Math.max(minRows, resolvedItems.length);
@@ -180,7 +224,7 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
   const entryType = record.entryType || 'permanent';
   const goodsUsage = record.goodsUsage || 'project';
   const equipmentSupplyName = record.equipmentSupply || record.mapnaRep || '';
-  const projectHeaderTitle = formatHeaderProjectTitle(record.projectName || activeProject?.name);
+  const projectHeaderTitle = isNeka ? '' : formatHeaderProjectTitle(record.projectName || activeProject?.name);
   const displayContractNo =
     (record.contractNo || '').trim() || activeProject?.contractRef || activeProject?.code || '';
   const displayDate = record.arrivalDate || record.date;
@@ -271,19 +315,21 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
             textAlign: 'right',
           }}
         >
-          {/* Row 1: Requester/Contractor | Contract No | Arrival Date (full-width bottom divider) */}
+          {/* Row 1: Requester/Contractor | Contract No | Arrival Date (+ Security Permit No for Neka) */}
           <div
             data-testid="site-entry-sheet-row1"
             style={{
               display: 'grid',
-              gridTemplateColumns: '1.65fr 1fr 0.85fr',
+              gridTemplateColumns: isNeka ? '1.35fr 0.95fr 0.75fr 1.05fr' : '1.65fr 1fr 0.85fr',
               gap: '8px',
               padding: '4px 10px',
               borderBottom: '1px solid #000000',
             }}
           >
             <div style={{ textAlign: 'right' }}>
-              <span style={{ fontWeight: 700 }}>نام پیمانکار/درخواست کننده: </span>
+              <span style={{ fontWeight: 700 }}>
+                {isNeka ? 'نام پیمانکار/تامین کننده: ' : 'نام پیمانکار/درخواست کننده: '}
+              </span>
               <span className="bidi-plaintext">{record.supplier || ''}</span>
             </div>
             <div style={{ textAlign: 'right' }}>
@@ -298,42 +344,52 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
                 {displayDate ? formatDate(displayDate) : ''}
               </span>
             </div>
+            {isNeka && (
+              <div style={{ textAlign: 'right' }} data-testid="neka-site-entry-security-permit">
+                <span style={{ fontWeight: 700 }}>شماره مجوز حراست: </span>
+                <span dir="ltr" className="tabular-nums">
+                  {resolvedSecurityPermitNo}
+                </span>
+              </div>
+            )}
           </div>
 
-          {/* Row 2: Goods Usage | Unit | System | Island (bordered right-aligned cells) */}
+          {/* Row 2: Goods Usage (hidden in Neka) | Unit | System | Island */}
           <div
             data-testid="site-entry-sheet-row2"
             style={{
               display: 'grid',
-              gridTemplateColumns: '2.25fr 0.7fr 0.85fr 0.8fr',
+              gridTemplateColumns: isNeka ? '1fr 1fr 1fr' : '2.25fr 0.7fr 0.85fr 0.8fr',
               borderBottom: '1px solid #000000',
               textAlign: 'right',
               alignItems: 'stretch',
             }}
           >
-            <div
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-start',
-                gap: '8px',
-                flexWrap: 'wrap',
-                padding: '4px 10px',
-                borderLeft: '1px solid #000000',
-                textAlign: 'right',
-              }}
-            >
-              <span style={{ fontWeight: 700 }}>کاربرد کالا:</span>
-              <span data-testid="site-entry-usage-project" data-checked={goodsUsage === 'project' ? 'true' : 'false'}>
-                <FormCheckSquare checked={goodsUsage === 'project'} label="کالای پروژه" />
-              </span>
-              <span data-testid="site-entry-usage-site_equip" data-checked={goodsUsage === 'site_equip' ? 'true' : 'false'}>
-                <FormCheckSquare checked={goodsUsage === 'site_equip'} label="کالای تجهیز کارگاه" />
-              </span>
-              <span data-testid="site-entry-usage-general" data-checked={goodsUsage === 'general' ? 'true' : 'false'}>
-                <FormCheckSquare checked={goodsUsage === 'general'} label="مصرف عمومی" />
-              </span>
-            </div>
+            {!isNeka && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'flex-start',
+                  gap: '8px',
+                  flexWrap: 'wrap',
+                  padding: '4px 10px',
+                  borderLeft: '1px solid #000000',
+                  textAlign: 'right',
+                }}
+              >
+                <span style={{ fontWeight: 700 }}>کاربرد کالا:</span>
+                <span data-testid="site-entry-usage-project" data-checked={goodsUsage === 'project' ? 'true' : 'false'}>
+                  <FormCheckSquare checked={goodsUsage === 'project'} label="کالای پروژه" />
+                </span>
+                <span data-testid="site-entry-usage-site_equip" data-checked={goodsUsage === 'site_equip' ? 'true' : 'false'}>
+                  <FormCheckSquare checked={goodsUsage === 'site_equip'} label="کالای تجهیز کارگاه" />
+                </span>
+                <span data-testid="site-entry-usage-general" data-checked={goodsUsage === 'general' ? 'true' : 'false'}>
+                  <FormCheckSquare checked={goodsUsage === 'general'} label="مصرف عمومی" />
+                </span>
+              </div>
+            )}
             <div
               style={{
                 padding: '4px 8px',
@@ -678,7 +734,7 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
           </tbody>
         </table>
 
-        {/* Storekeeper / Contractor PM / Notes Strip (separated by vertical dividers) */}
+        {/* Storekeeper / Contractor PM / Notes Strip */}
         <div
           data-testid="site-entry-sheet-bottom-strip"
           style={{
@@ -693,11 +749,15 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
           }}
         >
           <div style={{ padding: '5px 8px', borderLeft: '1px solid #000000' }}>
-            <div style={{ fontWeight: 700 }}>انباردار / پیمانکار:</div>
+            <div style={{ fontWeight: 700 }}>
+              {isNeka ? 'انباردار/پیمانکار/تامین کننده:' : 'انباردار / پیمانکار:'}
+            </div>
             <div style={{ marginTop: '3px' }}>{record.warehouseKeeper || ''}</div>
           </div>
           <div style={{ padding: '5px 8px', borderLeft: '1px solid #000000' }}>
-            <div style={{ fontWeight: 700 }}>مدیر پروژه / سرپرست کارگاه پیمانکار:</div>
+            <div style={{ fontWeight: 700 }}>
+              {isNeka ? 'مدیرپروژه /سرپرست کارگاه پیمانکار/تامین کننده:' : 'مدیر پروژه / سرپرست کارگاه پیمانکار:'}
+            </div>
             <div style={{ marginTop: '3px' }}>{record.contractorManager || ''}</div>
           </div>
           <div style={{ padding: '5px 8px' }}>
@@ -708,13 +768,174 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
           </div>
         </div>
 
-        {/* 5-Column Signatures Strip */}
+        {/* Signatures Section */}
         {effectiveDesign.template?.signatures?.length || !effectiveDesign.showSignatures ? (
           <OfficialFormSignatures
             signatures={effectiveDesign.signatures}
             showSignatures={effectiveDesign.showSignatures}
             borderColor={effectiveDesign.accentColor}
           />
+        ) : isNeka ? (
+          <div className="samaan-keep-together" data-testid="neka-site-entry-signatures">
+            {/* Strip 2: 4 Columns — دفتر فنی | QC | HSE | تامین تجهیزات */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(4, 1fr)',
+                borderBottom: '1.5px solid #000000',
+                fontSize: '9px',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  borderLeft: '1px solid #000000',
+                  padding: '5px 6px',
+                  minHeight: '66px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>
+                    <FormCheckSquare checked={Boolean(record.qcChecked)} label="دفتر فنی" />
+                  </div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>نام، تاریخ و امضاء :</div>
+                </div>
+                <div style={{ fontSize: '8.5px', marginTop: '4px' }}>{record.qcTechOffice || ''}</div>
+              </div>
+
+              <div
+                style={{
+                  borderLeft: '1px solid #000000',
+                  padding: '5px 6px',
+                  minHeight: '66px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>
+                    <FormCheckSquare checked={Boolean(record.qcChecked)} label="QC" />
+                  </div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>نام، تاریخ و امضاء :</div>
+                </div>
+                <div style={{ fontSize: '8.5px', marginTop: '4px' }} />
+              </div>
+
+              <div
+                style={{
+                  borderLeft: '1px solid #000000',
+                  padding: '5px 6px',
+                  minHeight: '66px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>
+                    <FormCheckSquare checked={Boolean(record.hseChecked)} label="HSE" />
+                  </div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>نام، تاریخ و امضاء :</div>
+                </div>
+                <div style={{ fontSize: '8.5px', marginTop: '4px' }}>{record.hseOfficer || ''}</div>
+              </div>
+
+              <div
+                style={{
+                  padding: '5px 6px',
+                  minHeight: '66px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>تامین تجهیزات</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>نام، تاریخ و امضاء :</div>
+                </div>
+                <div style={{ fontSize: '8.5px', marginTop: '4px' }}>{equipmentSupplyName}</div>
+              </div>
+            </div>
+
+            {/* Strip 3: Notes Row */}
+            <div
+              style={{
+                borderBottom: '1.5px solid #000000',
+                padding: '4px 10px',
+                minHeight: '26px',
+                fontSize: '9px',
+                fontWeight: 700,
+                textAlign: 'right',
+              }}
+            >
+              توضیحات:
+            </div>
+
+            {/* Strip 4: 3 Bottom Signature Boxes (Moshanir Supervisor | Employer Executive Office | Security Office) */}
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(3, 1fr)',
+                borderBottom: '1.5px solid #000000',
+                fontSize: '9px',
+                textAlign: 'center',
+              }}
+            >
+              <div
+                style={{
+                  borderLeft: '1px solid #000000',
+                  padding: '6px 8px',
+                  minHeight: '72px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>نماینده دستگاه نظارت (شرکت مشانیر)</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>نام، تاریخ و امضاء :</div>
+                </div>
+                <div style={{ fontSize: '8.5px', marginTop: '4px' }} />
+              </div>
+
+              <div
+                style={{
+                  borderLeft: '1px solid #000000',
+                  padding: '6px 8px',
+                  minHeight: '72px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>نماینده کارفرما (رئیس اداره امور اجرایی طرح)</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>نام، تاریخ و امضاء :</div>
+                </div>
+                <div style={{ fontSize: '8.5px', marginTop: '4px' }}>{record.employerRep || ''}</div>
+              </div>
+
+              <div
+                style={{
+                  padding: '6px 8px',
+                  minHeight: '72px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  justifyContent: 'space-between',
+                }}
+              >
+                <div>
+                  <div style={{ fontWeight: 700 }}>دفتر حراست:</div>
+                  <div style={{ fontWeight: 600, marginTop: '2px' }}>نام، تاریخ و امضاء :</div>
+                </div>
+                <div style={{ fontSize: '8.5px', marginTop: '4px' }}>{record.mapnaSecurity || ''}</div>
+              </div>
+            </div>
+          </div>
         ) : (
           <div
             className="samaan-keep-together"
@@ -815,7 +1036,7 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
           </div>
         )}
 
-        {/* QA Explanatory Notes Box */}
+        {/* QA Notice Box (Neka omits توضیح ۱..۴ and keeps single QA control notice) */}
         <div
           dir="rtl"
           style={{
@@ -825,26 +1046,27 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
             textAlign: 'right',
           }}
         >
-          {effectiveDesign.template?.introText ? (
-            <div style={{ fontWeight: 600 }}>{effectiveDesign.template.introText}</div>
-          ) : (
-            <>
-              <div>
-                توضیح ۱: واحد تأمین تجهیزات و انبار در صورت لزوم می‌بایست تأییدیه واحدهای دفتر فنی، کنترل کیفیت و HSE را اخذ نماید.
-              </div>
-              <div>
-                توضیح ۲: در خصوص کالا و تجهیزاتی که مربوط به تجهیز کارگاه بوده و یا از نظر ایمنی مطابق نظر سرپرست HSE پروژه حائز اهمیت است کنترل و تأیید واحد HSE الزامی می‌باشد.
-              </div>
-              <div>
-                توضیح ۳: تأیید کنترل کیفی به منزله تأیید ورود کالا به کارگاه می‌باشد و به معنای تأیید نهایی نیست؛ مسئولیت اصلی کیفیت کالا از نظر ظاهری و انطباق با مشخصات در طول دوران ساخت، نصب، راه‌اندازی و بهره‌برداری بر عهده مسئول اجرایی کار می‌باشد.
-              </div>
-              <div>
-                توضیح ۴: فرم مذکور می‌بایست توسط {activeEmployer.securityLabel} امضاء و سپس ممهور گردد.
-              </div>
-            </>
-          )}
-          <div dir="rtl" style={{ fontWeight: 700, textAlign: 'right', marginTop: '2px' }}>
-            {MD1_SITE_ENTRY_QA_NOTICE}
+          {!isNeka &&
+            (effectiveDesign.template?.introText ? (
+              <div style={{ fontWeight: 600 }}>{effectiveDesign.template.introText}</div>
+            ) : (
+              <>
+                <div>
+                  توضیح ۱: واحد تأمین تجهیزات و انبار در صورت لزوم می‌بایست تأییدیه واحدهای دفتر فنی، کنترل کیفیت و HSE را اخذ نماید.
+                </div>
+                <div>
+                  توضیح ۲: در خصوص کالا و تجهیزاتی که مربوط به تجهیز کارگاه بوده و یا از نظر ایمنی مطابق نظر سرپرست HSE پروژه حائز اهمیت است کنترل و تأیید واحد HSE الزامی می‌باشد.
+                </div>
+                <div>
+                  توضیح ۳: تأیید کنترل کیفی به منزله تأیید ورود کالا به کارگاه می‌باشد و به معنای تأیید نهایی نیست؛ مسئولیت اصلی کیفیت کالا از نظر ظاهری و انطباق با مشخصات در طول دوران ساخت، نصب، راه‌اندازی و بهره‌برداری بر عهده مسئول اجرایی کار می‌باشد.
+                </div>
+                <div>
+                  توضیح ۴: فرم مذکور می‌بایست توسط {activeEmployer.securityLabel} امضاء و سپس ممهور گردد.
+                </div>
+              </>
+            ))}
+          <div dir="rtl" style={{ fontWeight: 700, textAlign: 'right', marginTop: isNeka ? '0px' : '2px' }}>
+            {isNeka ? NEKA_SITE_ENTRY_QA_NOTICE : MD1_SITE_ENTRY_QA_NOTICE}
           </div>
         </div>
       </div>
@@ -864,7 +1086,9 @@ export const OfficialSiteEntrySheet: React.FC<OfficialSheetProps> = ({
         }}
       >
         <div>
-          {effectiveDesign.template?.footerCopyText || MD1_SITE_ENTRY_COPY_TEXT}
+          {isNeka
+            ? NEKA_SITE_ENTRY_COPY_TEXT
+            : effectiveDesign.template?.footerCopyText || MD1_SITE_ENTRY_COPY_TEXT}
         </div>
         {(formCode || effectiveDesign.revisionText) && (
           <div dir="ltr" className="tabular-nums">
@@ -899,7 +1123,8 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
   const canRedo = historyStatus.canRedo && !historyBusy;
   const isFa = prefs.language === 'fa';
   const canEdit = user?.role === 'admin' || user?.role === 'operator';
-  const formCode = getEmployerFormCode(activeEmployer, '15-01');
+  const isNeka = isNekaProject(activeProject);
+  const formCode = isNeka ? NEKA_SITE_ENTRY_FORM_CODE : getEmployerFormCode(activeEmployer, '15-01');
 
   const [viewMode, setViewMode] = useState<OperationalViewMode>(canEdit ? 'create' : 'history');
   const [step, setStep] = useState<1 | 2>(1);
@@ -921,6 +1146,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
   const [arrivalDateOverride, setArrivalDateOverride] = useState('');
   const [requesterOverride, setRequesterOverride] = useState('');
   const [contractNoOverride, setContractNoOverride] = useState('');
+  const [securityPermitNoOverride, setSecurityPermitNoOverride] = useState('');
   const [systemOverride, setSystemOverride] = useState('');
   const [islandOverride, setIslandOverride] = useState('');
   const [unitOverride, setUnitOverride] = useState('');
@@ -1079,6 +1305,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
     setArrivalDateOverride('');
     setRequesterOverride('');
     setContractNoOverride('');
+    setSecurityPermitNoOverride('');
     setSystemOverride('');
     setIslandOverride('');
     setUnitOverride('');
@@ -1104,6 +1331,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
     setArrivalDateOverride(rec.arrivalDate || rec.date || '');
     setRequesterOverride(rec.supplier || '');
     setContractNoOverride(rec.contractNo || '');
+    setSecurityPermitNoOverride(rec.securityPermitNo || rec.employerEntryMinutesNo || '');
     setSystemOverride(rec.system || '');
     setIslandOverride(rec.island || '');
     setUnitOverride(rec.unit || '');
@@ -1149,6 +1377,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
   const effectiveArrivalDate = arrivalDateOverride.trim() || autoHeader.arrivalDate || getTodayIso();
   const effectiveRequester = requesterOverride.trim() || autoHeader.requester;
   const effectiveContractNo = contractNoOverride.trim() || autoHeader.contractNo;
+  const effectiveSecurityPermitNo = securityPermitNoOverride.trim() || autoHeader.securityPermitNo;
   const effectiveSystem = systemOverride.trim() || autoHeader.system;
   const effectiveIsland = islandOverride.trim() || autoHeader.island;
   const effectiveUnit = unitOverride.trim() || autoHeader.unit;
@@ -1200,6 +1429,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
         driverName: effectiveDriverName,
         vehicleNo: effectiveVehicleNo,
         waybillNo: effectiveWaybillNo,
+        securityPermitNo: effectiveSecurityPermitNo,
         weighbridgeWeight: autoHeader.weighbridgeWeight,
         conditionStatus: 'healthy' as const,
         items: builtLineItems,
@@ -1279,13 +1509,23 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
     () => [
       { key: 'minutesNo', header: isFa ? 'شماره صورتجلسه' : 'Minutes No.', getValue: (r) => r.minutesNo },
       { key: 'arrivalDate', header: isFa ? 'تاریخ ورود' : 'Arrival Date', isDate: true, getValue: (r) => r.arrivalDate || r.date },
-      { key: 'supplier', header: isFa ? 'پیمانکار / درخواست‌کننده' : 'Requester', getValue: (r) => r.supplier || '' },
-      {
-        key: 'goodsUsage',
-        header: isFa ? 'کاربرد کالا' : 'Goods Usage',
-        getValue: (r) =>
-          SITE_ENTRY_GOODS_USAGE_OPTIONS.find((o) => o.value === r.goodsUsage)?.[isFa ? 'labelFa' : 'labelEn'] || '',
-      },
+      { key: 'supplier', header: isFa ? (isNeka ? 'پیمانکار / تامین‌کننده' : 'پیمانکار / درخواست‌کننده') : 'Requester', getValue: (r) => r.supplier || '' },
+      ...(isNeka
+        ? [
+            {
+              key: 'securityPermitNo',
+              header: isFa ? 'شماره مجوز حراست' : 'Security Permit No.',
+              getValue: (r: SiteEntryMinutesRecord) => r.securityPermitNo || r.employerEntryMinutesNo || '',
+            },
+          ]
+        : [
+            {
+              key: 'goodsUsage',
+              header: isFa ? 'کاربرد کالا' : 'Goods Usage',
+              getValue: (r: SiteEntryMinutesRecord) =>
+                SITE_ENTRY_GOODS_USAGE_OPTIONS.find((o) => o.value === r.goodsUsage)?.[isFa ? 'labelFa' : 'labelEn'] || '',
+            },
+          ]),
       { key: 'vehicleType', header: isFa ? 'مدل وسیله نقلیه' : 'Vehicle Model', getValue: (r) => r.vehicleType || '' },
       { key: 'vehicleNo', header: isFa ? 'شماره پلاک' : 'Plate No.', getValue: (r) => r.vehicleNo || '' },
       { key: 'waybillNo', header: isFa ? 'شماره بارنامه' : 'Waybill No.', getValue: (r) => r.waybillNo || '' },
@@ -1293,7 +1533,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
       { key: 'packings', header: isFa ? 'پکینگ لیست‌ها' : 'Packing Lists', getValue: (r) => (r.packingListNos || []).join('، ') },
       { key: 'itemCount', header: isFa ? 'تعداد ردیف' : 'Rows', getValue: (r) => (r.items || []).length },
     ],
-    [isFa],
+    [isFa, isNeka],
   );
 
   return (
@@ -1337,14 +1577,16 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
               <h2 className="text-sm font-extrabold text-[var(--text-primary)] truncate">
                 {isFa ? MD1_SITE_ENTRY_TITLE_FA : 'Site Material Entry Minutes'}
               </h2>
-              <span className="text-[11px] font-mono text-[var(--text-muted)]" dir="ltr">
+              <span className="text-[11px] font-mono text-[var(--text-muted)]" data-testid="site-entry-form-code-badge" dir="ltr">
                 {formCode}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] truncate">
               {isFa
-                ? 'فیلتر و انتخاب ردیف‌های بخش کلی تجهیزات، تعیین کاربرد کالا و صدور صورتجلسه رسمی ورود به کارگاه با همگام‌سازی خودکار'
-                : 'Filter and select General Equipment rows, set goods usage & remarks, and issue official Site Entry Minutes'}
+                ? isNeka
+                  ? 'فیلتر و انتخاب ردیف‌های بخش کلی تجهیزات، تکمیل توضیحات و صدور صورتجلسه رسمی ورود به کارگاه (فرم پروژه نکا)'
+                  : 'فیلتر و انتخاب ردیف‌های بخش کلی تجهیزات، تعیین کاربرد کالا و صدور صورتجلسه رسمی ورود به کارگاه با همگام‌سازی خودکار'
+                : 'Filter and select General Equipment rows, set remarks, and issue official Site Entry Minutes'}
             </p>
           </div>
         </div>
@@ -1392,7 +1634,15 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
                 }`}
               >
                 <span className="tabular-nums">{isFa ? '۲' : '2'}</span>
-                <span>{isFa ? 'کاربرد کالا، توضیحات ردیف‌ها و صدور صورتجلسه' : 'Goods Usage, Remarks & Issue'}</span>
+                <span>
+                  {isFa
+                    ? isNeka
+                      ? 'توضیحات ردیف‌ها و صدور صورتجلسه'
+                      : 'کاربرد کالا، توضیحات ردیف‌ها و صدور صورتجلسه'
+                    : isNeka
+                      ? 'Remarks & Issue'
+                      : 'Goods Usage, Remarks & Issue'}
+                </span>
               </button>
             </div>
 
@@ -1465,44 +1715,63 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
               onSubmit={handleSubmit}
               className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-5"
             >
-              {/* Goods Usage Selector (Required) + Entry Type + Minutes No */}
-              <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <div className="lg:col-span-2 space-y-2">
-                  <label className="block text-xs font-bold text-[var(--text-primary)]">
-                    {isFa ? 'کاربرد کالا *' : 'Goods Usage *'}
-                  </label>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                    {SITE_ENTRY_GOODS_USAGE_OPTIONS.map((opt) => {
-                      const active = goodsUsage === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          data-testid={`site-entry-usage-btn-${opt.value}`}
-                          onClick={() => setGoodsUsage(opt.value)}
-                          className={`p-3 rounded-xl border text-start transition-all flex items-center justify-between gap-2 ${
-                            active
-                              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]'
-                              : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
-                          }`}
-                        >
-                          <span className="text-xs font-bold">
-                            {isFa ? opt.labelFa : opt.labelEn}
-                          </span>
-                          <span
-                            className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+              {/* Goods Usage Selector (Hidden in Neka) + Entry Type + Minutes No */}
+              <div className={isNeka ? 'grid grid-cols-1 lg:grid-cols-2 gap-4' : 'grid grid-cols-1 lg:grid-cols-3 gap-4'}>
+                {!isNeka && (
+                  <div className="lg:col-span-2 space-y-2" data-testid="site-entry-goods-usage-section">
+                    <label className="block text-xs font-bold text-[var(--text-primary)]">
+                      {isFa ? 'کاربرد کالا *' : 'Goods Usage *'}
+                    </label>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                      {SITE_ENTRY_GOODS_USAGE_OPTIONS.map((opt) => {
+                        const active = goodsUsage === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            data-testid={`site-entry-usage-btn-${opt.value}`}
+                            onClick={() => setGoodsUsage(opt.value)}
+                            className={`p-3 rounded-xl border text-start transition-all flex items-center justify-between gap-2 ${
                               active
-                                ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]'
-                                : 'border-[var(--border-strong)]'
+                                ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)] ring-1 ring-[var(--accent-primary)]'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
                             }`}
                           >
-                            {active && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
-                          </span>
-                        </button>
-                      );
-                    })}
+                            <span className="text-xs font-bold">
+                              {isFa ? opt.labelFa : opt.labelEn}
+                            </span>
+                            <span
+                              className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 ${
+                                active
+                                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)]'
+                                  : 'border-[var(--border-strong)]'
+                              }`}
+                            >
+                              {active && <span className="w-1.5 h-1.5 rounded-full bg-white" />}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
-                </div>
+                )}
+
+                {isNeka && (
+                  <div className="space-y-2">
+                    <label className="block text-xs font-bold text-[var(--text-primary)]">
+                      {isFa ? 'شماره مجوز حراست (خودکار از شماره صورتجلسه ورود کارفرما)' : 'Security Permit No. (Auto-filled)'}
+                    </label>
+                    <input
+                      type="text"
+                      dir="ltr"
+                      data-testid="site-entry-security-permit-input"
+                      value={securityPermitNoOverride}
+                      onChange={(e) => setSecurityPermitNoOverride(e.target.value)}
+                      placeholder={autoHeader.securityPermitNo || (isFa ? 'خودکار از جدول کلی تجهیزات' : 'Auto from General Equipment')}
+                      className="w-full h-10 px-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-sm font-mono tabular-nums focus:outline-none focus:border-[var(--accent-primary)]"
+                    />
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <div className="flex items-center justify-between gap-2">
@@ -1895,8 +2164,8 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
                 <tr>
                   <th className="py-2.5 px-3 text-start">{isFa ? 'شماره صورتجلسه' : 'Minutes No.'}</th>
                   <th className="py-2.5 px-3 text-start">{isFa ? 'تاریخ ورود' : 'Arrival Date'}</th>
-                  <th className="py-2.5 px-3 text-start">{isFa ? 'پیمانکار / درخواست‌کننده' : 'Requester'}</th>
-                  <th className="py-2.5 px-3 text-start">{isFa ? 'کاربرد کالا' : 'Usage'}</th>
+                  <th className="py-2.5 px-3 text-start">{isFa ? (isNeka ? 'پیمانکار / تامین‌کننده' : 'پیمانکار / درخواست‌کننده') : 'Requester'}</th>
+                  <th className="py-2.5 px-3 text-start">{isFa ? (isNeka ? 'شماره مجوز حراست' : 'کاربرد کالا') : isNeka ? 'Security Permit' : 'Usage'}</th>
                   <th className="py-2.5 px-3 text-start">{isFa ? 'وسیله نقلیه / پلاک' : 'Vehicle'}</th>
                   <th className="py-2.5 px-3 text-start">{isFa ? 'پکینگ لیست‌ها' : 'Packings'}</th>
                   <th className="py-2.5 px-3 text-center">{isFa ? 'ردیف‌ها' : 'Rows'}</th>
@@ -1930,8 +2199,14 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
                         <td className="py-2.5 px-3 bidi-plaintext max-w-[180px] truncate">
                           {rec.supplier || '—'}
                         </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          {usageOpt ? (isFa ? usageOpt.labelFa : usageOpt.labelEn) : '—'}
+                        <td className="py-2.5 px-3 whitespace-nowrap tabular-nums" dir={isNeka ? 'ltr' : undefined}>
+                          {isNeka
+                            ? rec.securityPermitNo || rec.employerEntryMinutesNo || '—'
+                            : usageOpt
+                              ? isFa
+                                ? usageOpt.labelFa
+                                : usageOpt.labelEn
+                              : '—'}
                         </td>
                         <td className="py-2.5 px-3 bidi-plaintext max-w-[190px] truncate">
                           {[rec.vehicleType, rec.vehicleNo].filter(Boolean).join(' · ') || '—'}

@@ -16,11 +16,30 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.24.0';
-export const APP_BUILD_ID = '2026.06.13-1';
-export const APP_RELEASED_AT = '2026-06-13';
+export const APP_VERSION = '2.25.0';
+export const APP_BUILD_ID = '2026.06.14-1';
+export const APP_RELEASED_AT = '2026-06-14';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.25.0',
+    buildId: '2026.06.14-1',
+    releasedAt: '2026-06-14',
+    titleFa: 'پروژه پیش‌فرض نکا با ۶ فرم اختصاصی ایزوله، فیلدهای شماره ابتدا و انتهای کابل در جزئیات تجهیزات و رفع باگ‌های داشبورد و کسری',
+    titleEn: 'Built-in Neka Project with 6 Isolated Official Forms, Cable Start/End Fields in Detailed Equipment & Dashboard/Shortage Bug Fixes',
+    changesFa: [
+      'رفع باگ‌های داشبورد و جزئیات تجهیزات: حذف کارت تکراری «اقلام آسیب‌دیده ثبت‌شده» از داشبورد تحلیلی و اصلاح عبارت «دارای کسری و یا آسیب» در نوار خلاصه ثبت جزئیات تجهیزات به «دارای کسری:»',
+      'افزودن فیلدهای اختیاری «شماره ابتدا» و «شماره انتها» در پنجره‌های ثبت و ویرایش جزئیات تجهیزات (با ذخیره‌سازی کامل سرور و آفلاین) که به‌محض تشخیص خودکار یا تایپ عبارت «Cable» یا «کابل» در کادر «شرح کلی» به‌طور خودکار نمایان می‌شوند',
+      'افزودن پروژه پیش‌فرض «نکا» (کد NEKA، شماره قرارداد 1401-430-1-027، مخفف نیروگاه NK به‌صورت پیشوند) زیرمجموعه کارفرمای مپنا توسعه یک (MD1) به‌طور یکپارچه در سرور PostgreSQL و موتور آفلاین کلاینت',
+      'پیاده‌سازی ۶ فرم رسمی اختصاصی پروژه نکا با ایزوله‌سازی ۱۰۰ درصدی (بدون هیچ‌گونه نمایش یا اثرگذاری در سایر پروژه‌ها و کارفرماها): برچسب انبارش کالا (MD1EX-FQP02/16-01 با ردیف‌های Quantity، (FOR CABLE)START و END)، دعوتنامه OPI (MD1EX-FQP02/02-03-NK با دو لوگو و ۵ ستون امضای تفکیک‌شده)، رسید مصرف مستقیم کالا (MD1EX-FQP02/11-04-NK)، صورتجلسه ورود به کارگاه (MD1EX-FQP02/15-01-02-NK با شماره مجوز حراست، حذف کاربرد کالا و بخش امضاهای نکا)، صورتجلسه OPI (MD1EX-FQP02/06-03-NK) و گزارش مغایرت MER (MD1EX-FQP02/12-04-NK)',
+    ],
+    changesEn: [
+      'Fixed Dashboard and Detailed Equipment bugs: removed the duplicate "Recorded Damaged Items" card from Dashboard and renamed the Detailed Equipment summary label from "With Shortage / Damage" to "With Shortage:" ("دارای کسری:")',
+      'Added optional Cable Start No. ("شماره ابتدا") and Cable End No. ("شماره انتها") inputs in both Create and Edit Detailed Equipment modals (persisted on server and offline engine), automatically shown whenever General Description is inferred or entered as "Cable" or "کابل"',
+      'Seeded the built-in Neka ("نکا") default project under MAPNA MD1 (contractRef 1401-430-1-027, prefix plant abbreviation NK, code NEKA) across both PostgreSQL/JSON server and client offline engine',
+      'Implemented 6 strictly isolated Neka-only official forms (never exposed in any other project or employer): Storage Label (MD1EX-FQP02/16-01 with Quantity, (FOR CABLE)START & END), OPI Invitation (MD1EX-FQP02/02-03-NK with dual logos & 5 separated signature columns), Direct Consumption Receipt (MD1EX-FQP02/11-04-NK), Site Entry Minutes (MD1EX-FQP02/15-01-02-NK with Security Permit No., no Goods Usage & Neka signatory block), OPI Minutes (MD1EX-FQP02/06-03-NK), and Material Exceptions Report (MD1EX-FQP02/12-04-NK)',
+    ],
+  },
   {
     version: '2.24.0',
     buildId: '2026.06.13-1',

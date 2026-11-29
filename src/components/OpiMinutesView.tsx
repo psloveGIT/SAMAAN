@@ -41,6 +41,15 @@ import {
   MD1_OPI_MINUTES_TITLE_FA,
   type MerDiscrepancyCategory,
 } from '../shared/opiMinutes.ts';
+import {
+  buildNekaDualLogoDesign,
+  isNekaProject,
+  NEKA_HEADER_PROJECT_TITLE,
+  NEKA_MER_COPY_TEXT,
+  NEKA_MER_FORM_CODE,
+  NEKA_OPI_MINUTES_COPY_TEXT,
+  NEKA_OPI_MINUTES_FORM_CODE,
+} from '../shared/nekaProject.ts';
 import { buildIsolatedPrintPortalCss } from '../shared/printPageCss.ts';
 import type {
   DetailedComputed,
@@ -129,28 +138,39 @@ export const OfficialOpiMinutesSheet: React.FC<OfficialOpiMinutesSheetProps> = (
 }) => {
   const { activeEmployer, activeProject } = useApp();
   const design = resolveBuiltInFormDesign(activeEmployer, 'opiMinutes');
+  const isNeka = isNekaProject(activeProject);
   const isMd1Default = activeEmployer.id === 'mapna-md1' && !design.template;
-  const formCode = isMd1Default
-    ? MD1_OPI_MINUTES_FORM_CODE
-    : design.docCode || MD1_OPI_MINUTES_FORM_CODE;
+  const formCode = isNeka
+    ? NEKA_OPI_MINUTES_FORM_CODE
+    : isMd1Default
+      ? MD1_OPI_MINUTES_FORM_CODE
+      : design.docCode || MD1_OPI_MINUTES_FORM_CODE;
 
   const effectiveDesign = useMemo(
     () =>
-      isMd1Default
-        ? {
-            ...design,
-            companyTitle: MD1_OPI_MINUTES_COMPANY_NAME,
+      isNeka
+        ? buildNekaDualLogoDesign(design, activeProject, {
+            companyTitle: NEKA_HEADER_PROJECT_TITLE,
             titleFa: MD1_OPI_MINUTES_TITLE_FA,
             titleEn: MD1_OPI_MINUTES_TITLE_EN,
-            docCode: MD1_OPI_MINUTES_FORM_CODE,
-            footerCopyText: MD1_OPI_MINUTES_COPY_TEXT,
-          }
-        : design,
-    [design, isMd1Default],
+            docCode: NEKA_OPI_MINUTES_FORM_CODE,
+            footerCopyText: NEKA_OPI_MINUTES_COPY_TEXT,
+          })
+        : isMd1Default
+          ? {
+              ...design,
+              companyTitle: MD1_OPI_MINUTES_COMPANY_NAME,
+              titleFa: MD1_OPI_MINUTES_TITLE_FA,
+              titleEn: MD1_OPI_MINUTES_TITLE_EN,
+              docCode: MD1_OPI_MINUTES_FORM_CODE,
+              footerCopyText: MD1_OPI_MINUTES_COPY_TEXT,
+            }
+          : design,
+    [design, isMd1Default, isNeka, activeProject],
   );
 
   const rawProjectName = record.projectName?.trim() || activeProject?.name || '';
-  const projectHeaderTitle = formatHeaderProjectTitle(rawProjectName);
+  const projectHeaderTitle = isNeka ? '' : formatHeaderProjectTitle(rawProjectName);
   const projectBareName = stripProjectWord(rawProjectName);
 
   const resolvedItems: OpiInvitationLineItem[] = record.items || [];
@@ -649,81 +669,174 @@ export const OfficialOpiMinutesSheet: React.FC<OfficialOpiMinutesSheetProps> = (
           امضا
         </div>
 
-        <div
-          style={{
-            display: 'grid',
-            gridTemplateColumns: '1fr 1fr 1fr 1fr',
-            minHeight: '76px',
-            borderBottom: '1px solid #000000',
-            fontSize: '9.4px',
-            textAlign: 'right',
-          }}
-        >
+        {isNeka ? (
           <div
+            data-testid="neka-opi-minutes-signatures"
             style={{
-              borderLeft: '1px solid #000000',
-              padding: '6px 8px',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(5, 1fr)',
+              minHeight: '80px',
+              borderBottom: '1px solid #000000',
+              fontSize: '9.1px',
+              textAlign: 'right',
             }}
           >
-            <div>
-              <div style={{ fontWeight: 700 }}>انباردار:</div>
-              <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
-            </div>
-            <div style={{ fontSize: '9px' }}>{record.storekeeper || ''}</div>
-          </div>
-
-          <div
-            style={{
-              borderLeft: '1px solid #000000',
-              padding: '6px 8px',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-            }}
-          >
-            <div>
-              <div style={{ fontWeight: 700 }}>
-                {isMd1Default ? 'تأمین تجهیزات توسعه یک :' : `${activeEmployer.equipmentSupplyLabel} :`}
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>انباردار:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
               </div>
-              <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              <div style={{ fontSize: '8.8px' }}>{record.storekeeper || ''}</div>
             </div>
-            <div style={{ fontSize: '9px' }}>{record.mapnaInspector || ''}</div>
-          </div>
 
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>تأمین و تجهیزات توسعه یک :</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.mapnaInspector || ''}</div>
+            </div>
+
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>فروشنده:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{sellerName}</div>
+            </div>
+
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>دستگاه نظارت:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.supervisorRep || ''}</div>
+            </div>
+
+            <div
+              style={{
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>کارفرما:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.employerInspector || ''}</div>
+            </div>
+          </div>
+        ) : (
           <div
             style={{
-              borderLeft: '1px solid #000000',
-              padding: '6px 8px',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
+              display: 'grid',
+              gridTemplateColumns: '1fr 1fr 1fr 1fr',
+              minHeight: '80px',
+              borderBottom: '1px solid #000000',
+              fontSize: '9.4px',
+              textAlign: 'right',
             }}
           >
-            <div>
-              <div style={{ fontWeight: 700 }}>فروشنده:</div>
-              <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 8px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>انباردار:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '9px' }}>{record.storekeeper || ''}</div>
             </div>
-            <div style={{ fontSize: '9px' }}>{sellerName}</div>
-          </div>
 
-          <div
-            style={{
-              padding: '6px 8px',
-              display: 'flex',
-              flexDirection: 'column',
-              justifyContent: 'space-between',
-            }}
-          >
-            <div>
-              <div style={{ fontWeight: 700 }}>دستگاه نظارت یا کارفرما:</div>
-              <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 8px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>
+                  {isMd1Default ? 'تأمین تجهیزات توسعه یک :' : `${activeEmployer.equipmentSupplyLabel} :`}
+                </div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '9px' }}>{record.mapnaInspector || ''}</div>
             </div>
-            <div style={{ fontSize: '9px' }}>{record.employerInspector || ''}</div>
+
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 8px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>فروشنده:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '9px' }}>{sellerName}</div>
+            </div>
+
+            <div
+              style={{
+                padding: '6px 8px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>دستگاه نظارت یا کارفرما:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '9px' }}>{record.employerInspector || ''}</div>
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Right-Aligned QA Control Notice */}
         <div
@@ -773,26 +886,39 @@ interface OfficialMerSheetProps {
 export const OfficialMerSheet: React.FC<OfficialMerSheetProps> = ({ report, formatDate }) => {
   const { activeEmployer, activeProject } = useApp();
   const design = resolveBuiltInFormDesign(activeEmployer, 'mer');
+  const isNeka = isNekaProject(activeProject);
   const isMd1Default = activeEmployer.id === 'mapna-md1' && !design.template;
-  const merFormCode = isMd1Default ? MD1_MER_FORM_CODE : design.docCode || MD1_MER_FORM_CODE;
+  const merFormCode = isNeka
+    ? NEKA_MER_FORM_CODE
+    : isMd1Default
+      ? MD1_MER_FORM_CODE
+      : design.docCode || MD1_MER_FORM_CODE;
 
   const effectiveDesign = useMemo(
     () =>
-      isMd1Default
-        ? {
-            ...design,
-            companyTitle: MD1_OPI_MINUTES_COMPANY_NAME,
+      isNeka
+        ? buildNekaDualLogoDesign(design, activeProject, {
+            companyTitle: NEKA_HEADER_PROJECT_TITLE,
             titleFa: MD1_MER_TITLE_FA,
             titleEn: MD1_MER_TITLE_EN,
-            docCode: MD1_MER_FORM_CODE,
-            footerCopyText: MD1_MER_COPY_TEXT,
-          }
-        : design,
-    [design, isMd1Default],
+            docCode: NEKA_MER_FORM_CODE,
+            footerCopyText: NEKA_MER_COPY_TEXT,
+          })
+        : isMd1Default
+          ? {
+              ...design,
+              companyTitle: MD1_OPI_MINUTES_COMPANY_NAME,
+              titleFa: MD1_MER_TITLE_FA,
+              titleEn: MD1_MER_TITLE_EN,
+              docCode: MD1_MER_FORM_CODE,
+              footerCopyText: MD1_MER_COPY_TEXT,
+            }
+          : design,
+    [design, isMd1Default, isNeka, activeProject],
   );
 
   const rawProjectName = report.projectName?.trim() || activeProject?.name || '';
-  const projectHeaderTitle = formatHeaderProjectTitle(rawProjectName);
+  const projectHeaderTitle = isNeka ? '' : formatHeaderProjectTitle(rawProjectName);
   const projectBareName = stripProjectWord(rawProjectName);
 
   const minRows = 6;
@@ -1318,7 +1444,11 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
   } = useApp();
   const isFa = prefs.language === 'fa';
   const canEdit = user?.role === 'admin' || user?.role === 'operator';
-  const formCode = getEmployerFormCode(activeEmployer, '06-03') || MD1_OPI_MINUTES_FORM_CODE;
+  const isNeka = isNekaProject(activeProject);
+  const formCode = isNeka
+    ? NEKA_OPI_MINUTES_FORM_CODE
+    : getEmployerFormCode(activeEmployer, '06-03') || MD1_OPI_MINUTES_FORM_CODE;
+  const activeMerFormCode = isNeka ? NEKA_MER_FORM_CODE : MD1_MER_FORM_CODE;
 
   const [viewMode, setViewMode] = useState<OperationalViewMode>(canEdit ? 'create' : 'history');
   const [historySubTab, setHistorySubTab] = useState<'minutes' | 'mer'>('minutes');
@@ -2157,8 +2287,8 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
               <h2 className="text-sm font-extrabold text-[var(--text-primary)] truncate">
                 {isFa ? MD1_OPI_MINUTES_TITLE_FA : MD1_OPI_MINUTES_TITLE_EN}
               </h2>
-              <span className="text-[11px] font-mono text-[var(--text-muted)]" dir="ltr">
-                {formCode} · {MD1_MER_FORM_CODE}
+              <span className="text-[11px] font-mono text-[var(--text-muted)]" data-testid="opi-minutes-form-code-badge" dir="ltr">
+                {formCode} · {activeMerFormCode}
               </span>
             </div>
             <p className="text-[11px] text-[var(--text-muted)] truncate">
@@ -2553,8 +2683,8 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
                       <div>
                         <h4 className="text-xs font-extrabold text-[var(--text-primary)]">
                           {isFa
-                            ? `${MD1_MER_TITLE_FA} (${MD1_MER_FORM_CODE})`
-                            : `${MD1_MER_TITLE_EN} (${MD1_MER_FORM_CODE})`}
+                            ? `${MD1_MER_TITLE_FA} (${activeMerFormCode})`
+                            : `${MD1_MER_TITLE_EN} (${activeMerFormCode})`}
                         </h4>
                         <p className="text-[11px] text-[var(--text-muted)]">
                           {isFa
@@ -3165,8 +3295,8 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
                         ? `پیش‌نمایش چاپ صورتجلسه گشایش — ${printBundle.minutes.minutesNo} (${formCode})`
                         : `OPI Minutes Preview — ${printBundle.minutes.minutesNo} (${formCode})`
                       : isFa
-                        ? `پیش‌نمایش چاپ گزارش مغایرت — ${printBundle.mer?.reportNo} (${MD1_MER_FORM_CODE})`
-                        : `MER Preview — ${printBundle.mer?.reportNo} (${MD1_MER_FORM_CODE})`}
+                        ? `پیش‌نمایش چاپ گزارش مغایرت — ${printBundle.mer?.reportNo} (${activeMerFormCode})`
+                        : `MER Preview — ${printBundle.mer?.reportNo} (${activeMerFormCode})`}
                 </span>
               </div>
 

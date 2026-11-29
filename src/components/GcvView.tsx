@@ -37,6 +37,7 @@ import {
   type GcvPurchaseByOption,
 } from '../shared/gcv.ts';
 import { getTodayIso } from '../shared/jalali.ts';
+import { isNekaProject, NEKA_GCV_FORM_CODE } from '../shared/nekaProject.ts';
 import { formatHeaderProjectTitle } from '../shared/opiInvitation.ts';
 import { buildIsolatedPrintPortalCss } from '../shared/printPageCss.ts';
 import type {
@@ -102,8 +103,13 @@ export const OfficialGcvSheet: React.FC<OfficialGcvSheetProps> = ({
 }) => {
   const { activeEmployer, activeProject } = useApp();
   const design = resolveBuiltInFormDesign(activeEmployer, 'gcv');
+  const isNeka = isNekaProject(activeProject);
   const isMd1Default = activeEmployer.id === 'mapna-md1' && !design.template;
-  const formCode = isMd1Default ? MD1_GCV_FORM_CODE : design.docCode || MD1_GCV_FORM_CODE;
+  const formCode = isNeka
+    ? NEKA_GCV_FORM_CODE
+    : isMd1Default
+      ? MD1_GCV_FORM_CODE
+      : design.docCode || MD1_GCV_FORM_CODE;
 
   const effectiveDesign = useMemo(
     () =>
@@ -113,11 +119,13 @@ export const OfficialGcvSheet: React.FC<OfficialGcvSheetProps> = ({
             companyTitle: MD1_GCV_COMPANY_NAME,
             titleFa: MD1_GCV_TITLE_FA,
             titleEn: MD1_GCV_TITLE_EN,
-            docCode: MD1_GCV_FORM_CODE,
+            docCode: isNeka ? NEKA_GCV_FORM_CODE : MD1_GCV_FORM_CODE,
             footerCopyText: MD1_GCV_COPY_TEXT,
           }
-        : design,
-    [design, isMd1Default],
+        : isNeka
+          ? { ...design, docCode: NEKA_GCV_FORM_CODE }
+          : design,
+    [design, isMd1Default, isNeka],
   );
 
   const projectHeaderTitle = formatHeaderProjectTitle(doc.projectName || activeProject?.name);
@@ -647,7 +655,7 @@ export const OfficialGcvSheet: React.FC<OfficialGcvSheetProps> = ({
             }}
           >
             <div>
-              <div style={{ fontWeight: 700 }}>انباردار:</div>
+              <div style={{ fontWeight: 700 }}>{isNeka ? 'انباردار / تحویل گیرنده :' : 'انباردار:'}</div>
               <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
             </div>
             <div style={{ fontSize: '9px' }} className="bidi-plaintext">
@@ -763,7 +771,8 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
   } = useApp();
   const isFa = prefs.language === 'fa';
   const canEdit = user?.role === 'admin' || user?.role === 'operator';
-  const formCode = getEmployerFormCode(activeEmployer, '11-03') || MD1_GCV_FORM_CODE;
+  const isNeka = isNekaProject(activeProject);
+  const formCode = isNeka ? NEKA_GCV_FORM_CODE : getEmployerFormCode(activeEmployer, '11-03') || MD1_GCV_FORM_CODE;
 
   const [viewMode, setViewMode] = useState<OperationalViewMode>(canEdit ? 'create' : 'history');
   const [step, setStep] = useState<1 | 2>(1);

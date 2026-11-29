@@ -23,6 +23,7 @@ import { apiRequest, ApiError } from '../lib/api.ts';
 import { AuthMediaImage } from './AuthMediaImage.tsx';
 import { computeSelectionFormulaSummary, isMerOpen, isRepOpen } from '../shared/formulas.ts';
 import { formatGeneralDescriptionCase, inferGeneralDescription } from '../shared/generalDescription.ts';
+import { isCableGeneralDescription } from '../shared/nekaProject.ts';
 import { inferSizeFromDescription } from '../shared/sizeExtractor.ts';
 import { formatDisplayNumber, formatMultiValueCell, getTodayIso } from '../shared/jalali.ts';
 import {
@@ -175,6 +176,8 @@ function emptyDetailedDraft(): Partial<DetailedEntry> {
     chemicalType: '',
     productionDate: '',
     expirationDate: '',
+    cableStartNumber: '',
+    cableEndNumber: '',
     itemImage: '',
     itemImageThumb: '',
   };
@@ -725,6 +728,8 @@ export const DetailedView: React.FC<DetailedViewProps> = ({
 
       // 3. مشخصات تجهیزات
       { key: 'generalDescription', group: 'specs' as DetailedGroupId, header: t.headers.generalDescription, hideInTable: true, get: (r: DetailedComputed) => r.generalDescription },
+      { key: 'cableStartNumber', group: 'specs' as DetailedGroupId, header: t.headers.cableStartNumber, isLtr: true, hideInTable: true, get: (r: DetailedComputed) => r.cableStartNumber || '' },
+      { key: 'cableEndNumber', group: 'specs' as DetailedGroupId, header: t.headers.cableEndNumber, isLtr: true, hideInTable: true, get: (r: DetailedComputed) => r.cableEndNumber || '' },
       { key: 'description', group: 'specs' as DetailedGroupId, header: t.headers.description, get: (r: DetailedComputed) => r.description },
       { key: 'size', group: 'specs' as DetailedGroupId, header: t.headers.size, isLtr: true, get: (r: DetailedComputed) => r.size },
       { key: 'itemCode', group: 'specs' as DetailedGroupId, header: t.headers.itemCode, isLtr: true, get: (r: DetailedComputed) => r.itemCode },
@@ -991,6 +996,9 @@ export const DetailedView: React.FC<DetailedViewProps> = ({
     const chemTypeVal = isChem ? (draft.chemicalType || '').trim() : '';
     const prodDateVal = isChem ? (draft.productionDate || '').trim() : '';
     const expDateVal = isChem ? (draft.expirationDate || '').trim() : '';
+    const isCableFinal = isCableGeneralDescription(finalGenDesc);
+    const cableStartVal = isCableFinal ? (draft.cableStartNumber || '').trim() : '';
+    const cableEndVal = isCableFinal ? (draft.cableEndNumber || '').trim() : '';
 
     setSaving(true);
     try {
@@ -998,6 +1006,8 @@ export const DetailedView: React.FC<DetailedViewProps> = ({
         const payload: Partial<DetailedEntry> & { acknowledgeClosed: boolean } = {
           ...draft,
           generalDescription: finalGenDesc,
+          cableStartNumber: cableStartVal,
+          cableEndNumber: cableEndVal,
           itemCategory: itemCategoryVal,
           chemicalType: chemTypeVal,
           productionDate: prodDateVal,
@@ -1043,6 +1053,8 @@ export const DetailedView: React.FC<DetailedViewProps> = ({
           packageNo: draft.packageNo,
           itemNo: draft.itemNo,
           generalDescription: finalGenDesc,
+          cableStartNumber: cableStartVal,
+          cableEndNumber: cableEndVal,
           description: draft.description,
           size: draft.size?.trim() || inferSizeFromDescription(draft.description),
           itemCode: draft.itemCode,
@@ -2655,7 +2667,7 @@ export const DetailedView: React.FC<DetailedViewProps> = ({
                   },
                   {
                     title: isFa ? 'مشخصات تجهیزات و محل مصرف' : 'Equipment Specs & Usage Location',
-                    keys: ['generalDescription', 'description', 'size', 'itemCode', 'storageLocation', 'receiver', 'supplier', 'origin', 'mtoRef', 'notes', 'island', 'system', 'subSystem', 'unit'],
+                    keys: ['generalDescription', 'cableStartNumber', 'cableEndNumber', 'description', 'size', 'itemCode', 'storageLocation', 'receiver', 'supplier', 'origin', 'mtoRef', 'notes', 'island', 'system', 'subSystem', 'unit'],
                   },
                   {
                     title: isFa ? 'تعداد تجهیزات و موجودی انبار' : 'Quantities & Warehouse Stock',
@@ -3060,6 +3072,43 @@ export const DetailedView: React.FC<DetailedViewProps> = ({
                     className="w-full h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs bidi-plaintext"
                   />
                 </div>
+
+                {isCableGeneralDescription(draft.generalDescription) && (
+                  <>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[var(--accent-primary)] mb-1">
+                        {t.headers.cableStartNumber}
+                      </label>
+                      <input
+                        type="text"
+                        dir={isFa && !draft.cableStartNumber ? 'rtl' : 'ltr'}
+                        data-testid="detailed-cable-start-input"
+                        value={draft.cableStartNumber || ''}
+                        onChange={(e) => setDraft({ ...draft, cableStartNumber: e.target.value })}
+                        placeholder={isFa ? 'اختیاری (مثال: 0 یا 125)' : 'Optional (e.g. 0 or 125)'}
+                        className={`w-full h-9 px-3 rounded-lg border border-[var(--accent-primary)]/40 bg-[var(--accent-soft)]/25 text-xs tabular-nums ${
+                          isFa && !draft.cableStartNumber ? 'text-right' : 'text-left'
+                        }`}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] font-medium text-[var(--accent-primary)] mb-1">
+                        {t.headers.cableEndNumber}
+                      </label>
+                      <input
+                        type="text"
+                        dir={isFa && !draft.cableEndNumber ? 'rtl' : 'ltr'}
+                        data-testid="detailed-cable-end-input"
+                        value={draft.cableEndNumber || ''}
+                        onChange={(e) => setDraft({ ...draft, cableEndNumber: e.target.value })}
+                        placeholder={isFa ? 'اختیاری (مثال: 500)' : 'Optional (e.g. 500)'}
+                        className={`w-full h-9 px-3 rounded-lg border border-[var(--accent-primary)]/40 bg-[var(--accent-soft)]/25 text-xs tabular-nums ${
+                          isFa && !draft.cableEndNumber ? 'text-right' : 'text-left'
+                        }`}
+                      />
+                    </div>
+                  </>
+                )}
 
                 <div>
                   <label className="block text-[11px] text-[var(--text-secondary)] mb-1">

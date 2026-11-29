@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 96" role="img" aria-label="Neka Combined Cycle Power Plant">
+  <defs>
+    <linearGradient id="nekaBlue" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0b3c6f" />
+      <stop offset="100%" stop-color="#1769aa" />
+    </linearGradient>
+    <linearGradient id="nekaAmber" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#d97706" />
+      <stop offset="100%" stop-color="#f59e0b" />
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="216" height="92" rx="10" fill="#ffffff" stroke="#0b3c6f" stroke-width="2.5" />
+  <!-- Emblem Circle -->
+  <g transform="translate(14, 14)">
+    <circle cx="34" cy="34" r="30" fill="none" stroke="url(#nekaBlue)" stroke-width="3" />
+    <circle cx="34" cy="34" r="24" fill="#f0f7ff" stroke="#1769aa" stroke-width="1.2" />
+    <!-- Turbine / Cooling Tower Silhouette -->
+    <path d="M18 48 L22 25 L30 25 L34 48 Z" fill="url(#nekaBlue)" opacity="0.9" />
+    <path d="M35 48 L38 29 L46 29 L50 48 Z" fill="#1d4ed8" opacity="0.75" />
+    <!-- Power Bolt -->
+    <polygon points="36,15 27,34 34,34 30,52 44,30 37,30" fill="url(#nekaAmber)" stroke="#ffffff" stroke-width="1" stroke-linejoin="round" />
+    <!-- Caspian Sea Wave -->
+    <path d="M14 51 Q24 46 34 51 T54 51" fill="none" stroke="#0284c7" stroke-width="2.2" stroke-linecap="round" />
+  </g>
+  <!-- Typography -->
+  <g font-family="Tahoma, Vazirmatn, sans-serif" text-anchor="middle">
+    <text x="144" y="34" font-size="13.5" font-weight="800" fill="#0b3c6f">نیروگاه سیکل ترکیبی</text>
+    <text x="144" y="55" font-size="16" font-weight="900" fill="#d97706">نکا</text>
+    <line x1="94" y1="64" x2="194" y2="64" stroke="#cbd5e1" stroke-width="1.2" />
+    <text x="144" y="79" font-size="9.5" font-weight="700" letter-spacing="1.4" fill="#334155">NEKA CCPP</text>
+  </g>
+</svg>

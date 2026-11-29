@@ -31,6 +31,13 @@ import {
   OPI_FIXED_LOCATIONS,
   stripProjectWord,
 } from '../shared/opiInvitation.ts';
+import {
+  buildNekaDualLogoDesign,
+  isNekaProject,
+  NEKA_HEADER_PROJECT_TITLE,
+  NEKA_OPI_INVITATION_COPY_TEXT,
+  NEKA_OPI_INVITATION_FORM_CODE,
+} from '../shared/nekaProject.ts';
 import { computeAutoColumnWidths, type AutoColumnDescriptor } from '../shared/printAutoLayout.ts';
 import { buildIsolatedPrintPortalCss } from '../shared/printPageCss.ts';
 import type {
@@ -78,10 +85,22 @@ const OfficialOpiInvitationSheet: React.FC<OfficialOpiSheetProps> = ({
   formatDate,
 }) => {
   const { activeEmployer, activeProject } = useApp();
-  const design = resolveBuiltInFormDesign(activeEmployer, 'opi');
-  const formCode = design.docCode || MD1_OPI_INVITATION_FORM_CODE;
+  const baseDesign = resolveBuiltInFormDesign(activeEmployer, 'opi');
+  const isNeka = isNekaProject(activeProject);
+  const design = useMemo(
+    () =>
+      isNeka
+        ? buildNekaDualLogoDesign(baseDesign, activeProject, {
+            companyTitle: NEKA_HEADER_PROJECT_TITLE,
+            docCode: NEKA_OPI_INVITATION_FORM_CODE,
+            footerCopyText: NEKA_OPI_INVITATION_COPY_TEXT,
+          })
+        : baseDesign,
+    [baseDesign, isNeka, activeProject],
+  );
+  const formCode = isNeka ? NEKA_OPI_INVITATION_FORM_CODE : design.docCode || MD1_OPI_INVITATION_FORM_CODE;
   const rawProjectName = record.projectName?.trim() || activeProject?.name || '';
-  const headerProjectTitle = formatHeaderProjectTitle(rawProjectName);
+  const headerProjectTitle = isNeka ? '' : formatHeaderProjectTitle(rawProjectName);
   const bareProjectName = stripProjectWord(rawProjectName);
   // Rule 1-3: strictly contractRef (stored in record.contractNo); blank when absent
   const contractDisplay = (record.contractNo ?? activeProject?.contractRef ?? '').trim();
@@ -569,6 +588,96 @@ const OfficialOpiInvitationSheet: React.FC<OfficialOpiSheetProps> = ({
             showSignatures={design.showSignatures}
             borderColor={design.accentColor}
           />
+        ) : isNeka ? (
+          <div
+            data-testid="neka-opi-signatures"
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(5, 1fr)',
+              minHeight: '84px',
+              fontSize: '9.2px',
+              textAlign: 'right',
+            }}
+          >
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>پیمانکار(نصاب):</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.installerContractor || ''}</div>
+            </div>
+
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>تامین کننده:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.supplierRep || ''}</div>
+            </div>
+
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>تامین تجهیزات توسعه یک:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.equipmentSupply || ''}</div>
+            </div>
+
+            <div
+              style={{
+                borderLeft: '1px solid #000000',
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>نظارت:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.supervisorRep || ''}</div>
+            </div>
+
+            <div
+              style={{
+                padding: '6px 7px',
+                display: 'flex',
+                flexDirection: 'column',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div>
+                <div style={{ fontWeight: 700 }}>کارفرما:</div>
+                <div style={{ fontWeight: 600, marginTop: '2px' }}>تاریخ و امضاء:</div>
+              </div>
+              <div style={{ fontSize: '8.8px' }}>{record.employerRep || ''}</div>
+            </div>
+          </div>
         ) : (
           <div
             style={{
@@ -670,8 +779,10 @@ const OfficialOpiInvitationSheet: React.FC<OfficialOpiSheetProps> = ({
           }}
         >
           <div>
-            {design.template?.footerCopyText ||
-              'رونوشت : معاونت تأمین تجهیزات ؛ کارفرما، مشاور، تامین کننده'}
+            {isNeka
+              ? NEKA_OPI_INVITATION_COPY_TEXT
+              : design.template?.footerCopyText ||
+                'رونوشت : معاونت تأمین تجهیزات ؛ کارفرما، مشاور، تامین کننده'}
           </div>
           {(formCode || design.revisionText) && (
             <div dir="ltr" className="tabular-nums">
@@ -1259,8 +1370,8 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
                 </div>
 
                 <div className="flex items-center gap-2">
-                  <span dir="ltr" className="text-[11px] font-mono text-[var(--text-muted)]">
-                    {MD1_OPI_INVITATION_FORM_CODE}
+                  <span dir="ltr" data-testid="opi-form-code-badge" className="text-[11px] font-mono text-[var(--text-muted)]">
+                    {isNekaProject(activeProject) ? NEKA_OPI_INVITATION_FORM_CODE : MD1_OPI_INVITATION_FORM_CODE}
                   </span>
                   {editingInvitation && (
                     <button
@@ -1958,8 +2069,8 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
                 <Printer className="w-4 h-4 text-[var(--accent-primary)] shrink-0" />
                 <span className="text-xs sm:text-sm font-bold text-[var(--text-primary)] truncate">
                   {isFa
-                    ? `پیش‌نمایش چاپ دعوتنامه OPI — ${printInvitation.invitationNo} (${MD1_OPI_INVITATION_FORM_CODE})`
-                    : `OPI Invitation Print Preview — ${printInvitation.invitationNo} (${MD1_OPI_INVITATION_FORM_CODE})`}
+                    ? `پیش‌نمایش چاپ دعوتنامه OPI — ${printInvitation.invitationNo} (${isNekaProject(activeProject) ? NEKA_OPI_INVITATION_FORM_CODE : MD1_OPI_INVITATION_FORM_CODE})`
+                    : `OPI Invitation Print Preview — ${printInvitation.invitationNo} (${isNekaProject(activeProject) ? NEKA_OPI_INVITATION_FORM_CODE : MD1_OPI_INVITATION_FORM_CODE})`}
                 </span>
               </div>
 

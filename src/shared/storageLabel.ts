@@ -113,13 +113,34 @@ export interface Md1StorageLabelData {
   system: string;
   packageNo: string;
   itemNo: string;
+  quantity: string;
   location: string;
   vendor: string;
   drumNumber: string;
+  cableStart: string;
+  cableEnd: string;
 }
 
 /**
- * Maps a Detailed Equipment row + active Project Name into the exact fields of MD1EX-FQP02/14-01.
+ * Formats the "Quantity" cell for Neka Storage Label (MD1EX-FQP02/16-01):
+ * actualQty + single space + countingUnit (e.g. "16 عدد").
+ * Returns empty string if actualQty is null/undefined/NaN.
+ */
+export function formatStorageLabelQuantity(
+  actualQty?: number | null,
+  countingUnit?: string | null,
+): string {
+  if (actualQty === null || actualQty === undefined || !Number.isFinite(Number(actualQty))) {
+    return '';
+  }
+  const qtyStr = String(Number(actualQty));
+  const unitStr = String(countingUnit || '').trim();
+  return unitStr ? `${qtyStr} ${unitStr}` : qtyStr;
+}
+
+/**
+ * Maps a Detailed Equipment row + active Project Name into the exact fields of MD1EX-FQP02/14-01
+ * and Neka project's MD1EX-FQP02/16-01.
  */
 export function buildMd1StorageLabelData(
   item: Pick<
@@ -135,7 +156,8 @@ export function buildMd1StorageLabelData(
     | 'storageLocation'
     | 'supplier'
     | 'notes'
-  >,
+  > &
+    Partial<Pick<DetailedComputed, 'actualQty' | 'countingUnit' | 'cableStartNumber' | 'cableEndNumber'>>,
   projectName?: string | null,
 ): Md1StorageLabelData {
   return {
@@ -147,9 +169,12 @@ export function buildMd1StorageLabelData(
     system: formatStorageLabelSystem(item.system, item.subSystem),
     packageNo: formatStorageLabelPackageNo(item.shipmentNo, item.packageNo),
     itemNo: String(item.itemNo || '').trim(),
+    quantity: formatStorageLabelQuantity(item.actualQty, item.countingUnit),
     location: String(item.storageLocation || '').trim(),
     vendor: String(item.supplier || '').trim(),
     drumNumber: String(item.notes || '').trim(),
+    cableStart: String(item.cableStartNumber || '').trim(),
+    cableEnd: String(item.cableEndNumber || '').trim(),
   };
 }
 

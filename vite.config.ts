@@ -24,6 +24,7 @@ export default defineConfig(() => {
           'assets/aistudio/______________8a639368.png',
           'assets/aistudio/______________16d5c0f7.png',
           'assets/aistudio/______________5185c558.png',
+          'assets/neka-powerplant-logo.svg',
         ],
         manifest: {
           id: '/',

@@ -30,6 +30,10 @@ import {
   type Md1StorageLabelData,
   type QuadA4Page,
 } from '../shared/storageLabel.ts';
+import {
+  isNekaProject,
+  NEKA_STORAGE_LABEL_FORM_CODE,
+} from '../shared/nekaProject.ts';
 import type { DetailedComputed } from '../shared/types.ts';
 import { ExcelColumnFilter } from './ExcelColumnFilter.tsx';
 import { MultiPackingAndFieldFilter } from './MultiPackingAndFieldFilter.tsx';
@@ -55,30 +59,47 @@ interface Md1StorageLabelCardProps {
   data: Md1StorageLabelData;
   logoSrc: string;
   compact?: boolean;
+  isNeka?: boolean;
 }
 
 /**
- * Exact official MD1 Storage Label form (MD1EX-FQP02/14-01) sized for quarter-A4 (2x2 grid per A4 page).
+ * Official MD1 Storage Label form (MD1EX-FQP02/14-01) and Neka project-scoped Storage Label
+ * (MD1EX-FQP02/16-01), both sized for quarter-A4 (2x2 grid per A4 page).
  */
 const Md1StorageLabelCard: React.FC<Md1StorageLabelCardProps> = ({
   data,
   logoSrc,
   compact = false,
+  isNeka = false,
 }) => {
-  const fontSize = compact ? '9px' : '9.5px';
-  const labelWidth = compact ? '74px' : '82px';
-  const rowPad = compact ? '2.5px 5px' : '3px 6px';
+  const fontSize = compact ? (isNeka ? '8.4px' : '9px') : isNeka ? '8.9px' : '9.5px';
+  const labelWidth = isNeka ? (compact ? '100px' : '112px') : compact ? '74px' : '82px';
+  const rowPad = compact ? (isNeka ? '2px 5px' : '2.5px 5px') : isNeka ? '2.5px 6px' : '3px 6px';
+  const cardFormCode = isNeka ? NEKA_STORAGE_LABEL_FORM_CODE : MD1_STORAGE_LABEL_FORM_CODE;
 
-  const rows: Array<{ label: string; value: string; isMultiline?: boolean }> = [
-    { label: 'Tag No.:', value: data.tagNo },
-    { label: 'Description:', value: data.description, isMultiline: true },
-    { label: 'SYSTEM:', value: data.system },
-    { label: 'Package No.:', value: data.packageNo },
-    { label: 'Item No.:', value: data.itemNo },
-    { label: 'Location:', value: data.location },
-    { label: 'VENDOR:', value: data.vendor },
-    { label: 'Drum number:', value: data.drumNumber },
-  ];
+  const rows: Array<{ label: string; value: string; isMultiline?: boolean }> = isNeka
+    ? [
+        { label: 'Tag No.:', value: data.tagNo },
+        { label: 'Description:', value: data.description, isMultiline: true },
+        { label: 'SYSTEM:', value: data.system },
+        { label: 'Package No.:', value: data.packageNo },
+        { label: 'Item No.:', value: data.itemNo },
+        { label: 'Quantity:', value: data.quantity },
+        { label: 'Location:', value: data.location },
+        { label: 'VENDOR:', value: data.vendor },
+        { label: '(FOR CABLE)START:', value: data.cableStart },
+        { label: 'END :', value: data.cableEnd },
+      ]
+    : [
+        { label: 'Tag No.:', value: data.tagNo },
+        { label: 'Description:', value: data.description, isMultiline: true },
+        { label: 'SYSTEM:', value: data.system },
+        { label: 'Package No.:', value: data.packageNo },
+        { label: 'Item No.:', value: data.itemNo },
+        { label: 'Location:', value: data.location },
+        { label: 'VENDOR:', value: data.vendor },
+        { label: 'Drum number:', value: data.drumNumber },
+      ];
 
   return (
     <div
@@ -241,7 +262,7 @@ const Md1StorageLabelCard: React.FC<Md1StorageLabelCardProps> = ({
             {r.label}
           </div>
           <div
-            dir="auto"
+            dir="ltr"
             style={{
               padding: rowPad,
               fontWeight: 600,
@@ -251,9 +272,11 @@ const Md1StorageLabelCard: React.FC<Md1StorageLabelCardProps> = ({
               whiteSpace: 'pre-line',
               display: 'flex',
               alignItems: 'center',
+              justifyContent: 'flex-start',
+              textAlign: 'left',
             }}
           >
-            {r.value}
+            <span dir="auto">{r.value}</span>
           </div>
         </div>
       ))}
@@ -285,6 +308,7 @@ const Md1StorageLabelCard: React.FC<Md1StorageLabelCardProps> = ({
 
       {/* Row 19: Form Code Footer */}
       <div
+        data-testid="storage-label-card-form-code"
         style={{
           padding: compact ? '2px 5px' : '2.5px 6px',
           fontSize: compact ? '7.5px' : '8px',
@@ -294,7 +318,7 @@ const Md1StorageLabelCard: React.FC<Md1StorageLabelCardProps> = ({
           backgroundColor: '#f8fafc',
         }}
       >
-        {MD1_STORAGE_LABEL_FORM_CODE}
+        {cardFormCode}
       </div>
     </div>
   );
@@ -307,6 +331,7 @@ interface QuadA4PageSheetProps {
   pageNumber?: number;
   totalPages?: number;
   isFa?: boolean;
+  isNeka?: boolean;
 }
 
 /**
@@ -319,6 +344,7 @@ const QuadA4PageSheet: React.FC<QuadA4PageSheetProps> = ({
   pageNumber,
   totalPages,
   isFa = true,
+  isNeka = false,
 }) => {
   const isPrint = mode === 'print';
   return (
@@ -363,7 +389,7 @@ const QuadA4PageSheet: React.FC<QuadA4PageSheetProps> = ({
           }}
         >
           {slot ? (
-            <Md1StorageLabelCard data={slot} logoSrc={logoSrc} compact={!isPrint} />
+            <Md1StorageLabelCard data={slot} logoSrc={logoSrc} compact={!isPrint} isNeka={isNeka} />
           ) : !isPrint ? (
             <div
               style={{
@@ -402,6 +428,8 @@ const QuadA4PageSheet: React.FC<QuadA4PageSheetProps> = ({
 export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSignal }) => {
   const { prefs, t, notify, activeProject, activeEmployer } = useApp();
   const isFa = prefs.language === 'fa';
+  const isNeka = isNekaProject(activeProject);
+  const activeFormCode = isNeka ? NEKA_STORAGE_LABEL_FORM_CODE : MD1_STORAGE_LABEL_FORM_CODE;
 
   // Filters matching Detailed Equipment
   const [q, setQ] = useState('');
@@ -667,6 +695,7 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
                 logoSrc={logoSrc}
                 mode="print"
                 isFa={isFa}
+                isNeka={isNeka}
               />
             ))}
           </div>,
@@ -711,9 +740,10 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
             </h2>
             <span
               dir="ltr"
+              data-testid="storage-label-form-code-badge"
               className="px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[11px] font-bold text-[var(--text-secondary)] tabular-nums"
             >
-              {MD1_STORAGE_LABEL_FORM_CODE}
+              {activeFormCode}
             </span>
           </div>
           <p className="text-xs text-[var(--text-secondary)] flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1064,7 +1094,7 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
           </div>
 
           <div className="max-w-[390px] aspect-[99/141] mx-auto sm:mx-0">
-            <Md1StorageLabelCard data={samplePreviewCard} logoSrc={logoSrc} compact />
+            <Md1StorageLabelCard data={samplePreviewCard} logoSrc={logoSrc} compact isNeka={isNeka} />
           </div>
         </div>
       )}
@@ -1151,6 +1181,7 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
                 pageNumber={previewPageIndex + 1}
                 totalPages={quadPages.length}
                 isFa={isFa}
+                isNeka={isNeka}
               />
             </div>
           </div>

@@ -96,9 +96,12 @@ test('buildMd1StorageLabelData maps Detailed row and project name to all 10 offi
     system: 'Turbine (Lube Oil)',
     packageNo: 'PK-100 (PKG-02)',
     itemNo: '01',
+    quantity: '',
     location: 'W1-A2',
     vendor: 'MAPNA',
     drumNumber: 'DRUM-44',
+    cableStart: '',
+    cableEnd: '',
   });
 });
 

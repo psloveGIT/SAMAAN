@@ -1,27 +1,46 @@
 {
-  "version": "2.24.0",
-  "buildId": "2026.06.13-1",
-  "releasedAt": "2026-06-13",
+  "version": "2.25.0",
+  "buildId": "2026.06.14-1",
+  "releasedAt": "2026-06-14",
   "latestRelease": {
-    "version": "2.24.0",
-    "buildId": "2026.06.13-1",
-    "releasedAt": "2026-06-13",
-    "titleFa": "بسته استقرار تولیدی داکر (Docker) ویژه سرور ایرانی اوبونتو برای دامنه samaanapp.ir با پشتیبان‌گیری ساعتی رمزنگاری‌شده",
-    "titleEn": "Production Ubuntu VPS Docker Deployment Package for https://samaanapp.ir with Nginx TLS & Hourly Encrypted Backups",
+    "version": "2.25.0",
+    "buildId": "2026.06.14-1",
+    "releasedAt": "2026-06-14",
+    "titleFa": "پروژه پیش‌فرض نکا با ۶ فرم اختصاصی ایزوله، فیلدهای شماره ابتدا و انتهای کابل در جزئیات تجهیزات و رفع باگ‌های داشبورد و کسری",
+    "titleEn": "Built-in Neka Project with 6 Isolated Official Forms, Cable Start/End Fields in Detailed Equipment & Dashboard/Shortage Bug Fixes",
     "changesFa": [
-      "آماده‌سازی کامل سرور Express و بیلد Vite PWA برای استقرار روی دامنه اصلی https://samaanapp.ir با فعال‌سازی trust proxy، هدرهای امنیتی تولیدی، خاموش‌سازی ایمن کانتینر (SIGTERM/SIGINT)، جداسازی کامل Vite در محیط تولید و خودمیزبان‌سازی ۱۰۰ درصدی Workbox، فونت‌های @fontsource و آیکون‌ها بدون هیچ آدرس خارجی (و عدم کش مسیرهای /api/* و app-version.json)",
-      "ساخت Dockerfile چندمرحله‌ای بر پایه Node 20 Alpine (بدون Prisma و بدون دانلود باینری خارجی) برای کامپایل همزمان React PWA و باندل سرور Express با esbuild، اجرا با کاربر غیرریشه (non-root)، پوشه قابل‌نوشتن /app/uploads و HEALTHCHECK داخلی روی /api/health همراه با فایل .dockerignore بهینه",
-      "ایجاد docker-compose.yml چهارسرویسی روی شبکه خصوصی samaan_internal شامل postgres:16-alpine بدون بازکردن پورت عمومی ۵۴۳۲، سرویس app متصل به حجم پایدار samaan_uploads، سرویس nginx:1.27-alpine با پیکربندی‌های samaanapp-http-init.conf (تایید Certbot) و samaanapp-https.conf (TLS، HSTS، محدودیت آپلود ۲۵ مگابایت، ریدایرکت ۳۰۱ از www و حذف کش پروکسی روی API و نسخه)",
-      "افزودن سرویس پشتیبان‌گیری ساعتی (Dockerfile.backup و scripts/backup-hourly.sh) با اجرای کران رأس هر ساعت برای pg_dump و آرشیو /app/uploads با رمزنگاری AES-256-CBC PBKDF2 و نگهداری ۷ روزه ساعتی و ۳۰ روزه روزانه، همراه با اسکریپت تعاملی بازیابی ایمن scripts/restore-backup.sh و فایل کامل .env.example"
+      "رفع باگ‌های داشبورد و جزئیات تجهیزات: حذف کارت تکراری «اقلام آسیب‌دیده ثبت‌شده» از داشبورد تحلیلی و اصلاح عبارت «دارای کسری و یا آسیب» در نوار خلاصه ثبت جزئیات تجهیزات به «دارای کسری:»",
+      "افزودن فیلدهای اختیاری «شماره ابتدا» و «شماره انتها» در پنجره‌های ثبت و ویرایش جزئیات تجهیزات (با ذخیره‌سازی کامل سرور و آفلاین) که به‌محض تشخیص خودکار یا تایپ عبارت «Cable» یا «کابل» در کادر «شرح کلی» به‌طور خودکار نمایان می‌شوند",
+      "افزودن پروژه پیش‌فرض «نکا» (کد NEKA، شماره قرارداد 1401-430-1-027، مخفف نیروگاه NK به‌صورت پیشوند) زیرمجموعه کارفرمای مپنا توسعه یک (MD1) به‌طور یکپارچه در سرور PostgreSQL و موتور آفلاین کلاینت",
+      "پیاده‌سازی ۶ فرم رسمی اختصاصی پروژه نکا با ایزوله‌سازی ۱۰۰ درصدی (بدون هیچ‌گونه نمایش یا اثرگذاری در سایر پروژه‌ها و کارفرماها): برچسب انبارش کالا (MD1EX-FQP02/16-01 با ردیف‌های Quantity، (FOR CABLE)START و END)، دعوتنامه OPI (MD1EX-FQP02/02-03-NK با دو لوگو و ۵ ستون امضای تفکیک‌شده)، رسید مصرف مستقیم کالا (MD1EX-FQP02/11-04-NK)، صورتجلسه ورود به کارگاه (MD1EX-FQP02/15-01-02-NK با شماره مجوز حراست، حذف کاربرد کالا و بخش امضاهای نکا)، صورتجلسه OPI (MD1EX-FQP02/06-03-NK) و گزارش مغایرت MER (MD1EX-FQP02/12-04-NK)"
     ],
     "changesEn": [
-      "Prepared Express server.ts and Vite PWA build for root domain https://samaanapp.ir with trust proxy, production security headers, graceful SIGTERM/SIGINT shutdown, dev-only lazy Vite import, and 100% self-hosted Workbox, @fontsource fonts, and icons with strict NetworkOnly rules for /api/* and app-version.json",
-      "Added multi-stage Node 20 Alpine Dockerfile (zero Prisma or external binary downloads) building both Vite React PWA and esbuild Express server bundle, running as a dedicated non-root user with writable /app/uploads, built-in /api/health HEALTHCHECK, and hardened .dockerignore",
-      "Created 4-service docker-compose.yml on private samaan_internal network: internal-only postgres:16-alpine (port 5432 never exposed), app with persistent samaan_uploads volume, nginx:1.27-alpine with samaanapp-http-init.conf (Certbot ACME bootstrap) and samaanapp-https.conf (TLS 1.2/1.3, HSTS, 25M upload limit, www->apex 301 redirect, no proxy caching on /api/* and /app-version.json)",
-      "Added hourly encrypted backup container (Dockerfile.backup + scripts/backup-hourly.sh) running every hour on minute 0 to dump PostgreSQL + /app/uploads, encrypt with OpenSSL AES-256-CBC PBKDF2, and enforce 7-day hourly / 30-day daily retention, plus interactive scripts/restore-backup.sh and complete .env.example"
+      "Fixed Dashboard and Detailed Equipment bugs: removed the duplicate \"Recorded Damaged Items\" card from Dashboard and renamed the Detailed Equipment summary label from \"With Shortage / Damage\" to \"With Shortage:\" (\"دارای کسری:\")",
+      "Added optional Cable Start No. (\"شماره ابتدا\") and Cable End No. (\"شماره انتها\") inputs in both Create and Edit Detailed Equipment modals (persisted on server and offline engine), automatically shown whenever General Description is inferred or entered as \"Cable\" or \"کابل\"",
+      "Seeded the built-in Neka (\"نکا\") default project under MAPNA MD1 (contractRef 1401-430-1-027, prefix plant abbreviation NK, code NEKA) across both PostgreSQL/JSON server and client offline engine",
+      "Implemented 6 strictly isolated Neka-only official forms (never exposed in any other project or employer): Storage Label (MD1EX-FQP02/16-01 with Quantity, (FOR CABLE)START & END), OPI Invitation (MD1EX-FQP02/02-03-NK with dual logos & 5 separated signature columns), Direct Consumption Receipt (MD1EX-FQP02/11-04-NK), Site Entry Minutes (MD1EX-FQP02/15-01-02-NK with Security Permit No., no Goods Usage & Neka signatory block), OPI Minutes (MD1EX-FQP02/06-03-NK), and Material Exceptions Report (MD1EX-FQP02/12-04-NK)"
     ]
   },
   "changelog": [
+    {
+      "version": "2.25.0",
+      "buildId": "2026.06.14-1",
+      "releasedAt": "2026-06-14",
+      "titleFa": "پروژه پیش‌فرض نکا با ۶ فرم اختصاصی ایزوله، فیلدهای شماره ابتدا و انتهای کابل در جزئیات تجهیزات و رفع باگ‌های داشبورد و کسری",
+      "titleEn": "Built-in Neka Project with 6 Isolated Official Forms, Cable Start/End Fields in Detailed Equipment & Dashboard/Shortage Bug Fixes",
+      "changesFa": [
+        "رفع باگ‌های داشبورد و جزئیات تجهیزات: حذف کارت تکراری «اقلام آسیب‌دیده ثبت‌شده» از داشبورد تحلیلی و اصلاح عبارت «دارای کسری و یا آسیب» در نوار خلاصه ثبت جزئیات تجهیزات به «دارای کسری:»",
+        "افزودن فیلدهای اختیاری «شماره ابتدا» و «شماره انتها» در پنجره‌های ثبت و ویرایش جزئیات تجهیزات (با ذخیره‌سازی کامل سرور و آفلاین) که به‌محض تشخیص خودکار یا تایپ عبارت «Cable» یا «کابل» در کادر «شرح کلی» به‌طور خودکار نمایان می‌شوند",
+        "افزودن پروژه پیش‌فرض «نکا» (کد NEKA، شماره قرارداد 1401-430-1-027، مخفف نیروگاه NK به‌صورت پیشوند) زیرمجموعه کارفرمای مپنا توسعه یک (MD1) به‌طور یکپارچه در سرور PostgreSQL و موتور آفلاین کلاینت",
+        "پیاده‌سازی ۶ فرم رسمی اختصاصی پروژه نکا با ایزوله‌سازی ۱۰۰ درصدی (بدون هیچ‌گونه نمایش یا اثرگذاری در سایر پروژه‌ها و کارفرماها): برچسب انبارش کالا (MD1EX-FQP02/16-01 با ردیف‌های Quantity، (FOR CABLE)START و END)، دعوتنامه OPI (MD1EX-FQP02/02-03-NK با دو لوگو و ۵ ستون امضای تفکیک‌شده)، رسید مصرف مستقیم کالا (MD1EX-FQP02/11-04-NK)، صورتجلسه ورود به کارگاه (MD1EX-FQP02/15-01-02-NK با شماره مجوز حراست، حذف کاربرد کالا و بخش امضاهای نکا)، صورتجلسه OPI (MD1EX-FQP02/06-03-NK) و گزارش مغایرت MER (MD1EX-FQP02/12-04-NK)"
+      ],
+      "changesEn": [
+        "Fixed Dashboard and Detailed Equipment bugs: removed the duplicate \"Recorded Damaged Items\" card from Dashboard and renamed the Detailed Equipment summary label from \"With Shortage / Damage\" to \"With Shortage:\" (\"دارای کسری:\")",
+        "Added optional Cable Start No. (\"شماره ابتدا\") and Cable End No. (\"شماره انتها\") inputs in both Create and Edit Detailed Equipment modals (persisted on server and offline engine), automatically shown whenever General Description is inferred or entered as \"Cable\" or \"کابل\"",
+        "Seeded the built-in Neka (\"نکا\") default project under MAPNA MD1 (contractRef 1401-430-1-027, prefix plant abbreviation NK, code NEKA) across both PostgreSQL/JSON server and client offline engine",
+        "Implemented 6 strictly isolated Neka-only official forms (never exposed in any other project or employer): Storage Label (MD1EX-FQP02/16-01 with Quantity, (FOR CABLE)START & END), OPI Invitation (MD1EX-FQP02/02-03-NK with dual logos & 5 separated signature columns), Direct Consumption Receipt (MD1EX-FQP02/11-04-NK), Site Entry Minutes (MD1EX-FQP02/15-01-02-NK with Security Permit No., no Goods Usage & Neka signatory block), OPI Minutes (MD1EX-FQP02/06-03-NK), and Material Exceptions Report (MD1EX-FQP02/12-04-NK)"
+      ]
+    },
     {
       "version": "2.24.0",
       "buildId": "2026.06.13-1",

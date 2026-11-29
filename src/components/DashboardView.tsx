@@ -880,52 +880,6 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
           />
         </div>
       )}
-
-      {/* Damaged Items Summary if any */}
-      {data.topDamaged.length > 0 && (
-        <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between">
-            <div className="flex items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
-              <span className="w-2 h-2 rounded-full bg-[var(--status-warning)]" />
-              <AlertTriangle className="w-4 h-4 text-[var(--status-warning)]" />
-              <span>{isFa ? 'اقلام آسیب‌دیده ثبت‌شده' : 'Damaged Items'}</span>
-            </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('detailed')}
-              className="text-xs font-medium text-[var(--accent-primary)] hover:underline flex items-center gap-1"
-            >
-              <span>{isFa ? 'مشاهده همه' : 'View All'}</span>
-              <ArrowUpRight className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          <div className="divide-y divide-[var(--border-subtle)]">
-            {data.topDamaged.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => onInspectDetailedShipment(item.shipmentNo)}
-                className="w-full px-5 py-3 text-start hover:bg-[var(--bg-subtle)]/60 flex items-center justify-between gap-4 transition-colors"
-              >
-                <div className="min-w-0">
-                  <div className="text-xs font-semibold truncate">
-                    {item.description || item.generalDescription}
-                  </div>
-                  <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
-                    {item.shipmentNo}
-                    {item.packageNo ? ` · ${item.packageNo}` : ''}
-                    {item.arrivalDate ? ` · ${formatDate(item.arrivalDate)}` : ''}
-                  </div>
-                </div>
-                <span className="shrink-0 px-2 py-0.5 rounded-md bg-[var(--status-warning-bg)] text-[var(--status-warning)] text-xs font-bold tabular-nums">
-                  {t.headers.damagedQty}: {fmt(item.damagedQty || 0)}
-                  {item.countingUnit ? ` ${formatCountingUnit(item.countingUnit, prefs.language)}` : ''}
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
     </div>
   );
 };
