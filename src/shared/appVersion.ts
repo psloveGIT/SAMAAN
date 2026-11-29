@@ -16,11 +16,49 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.22.0';
-export const APP_BUILD_ID = '2026.06.11-1';
-export const APP_RELEASED_AT = '2026-06-11';
+export const APP_VERSION = '2.24.0';
+export const APP_BUILD_ID = '2026.06.13-1';
+export const APP_RELEASED_AT = '2026-06-13';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.24.0',
+    buildId: '2026.06.13-1',
+    releasedAt: '2026-06-13',
+    titleFa: 'بسته استقرار تولیدی داکر (Docker) ویژه سرور ایرانی اوبونتو برای دامنه samaanapp.ir با پشتیبان‌گیری ساعتی رمزنگاری‌شده',
+    titleEn: 'Production Ubuntu VPS Docker Deployment Package for https://samaanapp.ir with Nginx TLS & Hourly Encrypted Backups',
+    changesFa: [
+      'آماده‌سازی کامل سرور Express و بیلد Vite PWA برای استقرار روی دامنه اصلی https://samaanapp.ir با فعال‌سازی trust proxy، هدرهای امنیتی تولیدی، خاموش‌سازی ایمن کانتینر (SIGTERM/SIGINT)، جداسازی کامل Vite در محیط تولید و خودمیزبان‌سازی ۱۰۰ درصدی Workbox، فونت‌های @fontsource و آیکون‌ها بدون هیچ آدرس خارجی (و عدم کش مسیرهای /api/* و app-version.json)',
+      'ساخت Dockerfile چندمرحله‌ای بر پایه Node 20 Alpine (بدون Prisma و بدون دانلود باینری خارجی) برای کامپایل همزمان React PWA و باندل سرور Express با esbuild، اجرا با کاربر غیرریشه (non-root)، پوشه قابل‌نوشتن /app/uploads و HEALTHCHECK داخلی روی /api/health همراه با فایل .dockerignore بهینه',
+      'ایجاد docker-compose.yml چهارسرویسی روی شبکه خصوصی samaan_internal شامل postgres:16-alpine بدون بازکردن پورت عمومی ۵۴۳۲، سرویس app متصل به حجم پایدار samaan_uploads، سرویس nginx:1.27-alpine با پیکربندی‌های samaanapp-http-init.conf (تایید Certbot) و samaanapp-https.conf (TLS، HSTS، محدودیت آپلود ۲۵ مگابایت، ریدایرکت ۳۰۱ از www و حذف کش پروکسی روی API و نسخه)',
+      'افزودن سرویس پشتیبان‌گیری ساعتی (Dockerfile.backup و scripts/backup-hourly.sh) با اجرای کران رأس هر ساعت برای pg_dump و آرشیو /app/uploads با رمزنگاری AES-256-CBC PBKDF2 و نگهداری ۷ روزه ساعتی و ۳۰ روزه روزانه، همراه با اسکریپت تعاملی بازیابی ایمن scripts/restore-backup.sh و فایل کامل .env.example',
+    ],
+    changesEn: [
+      'Prepared Express server.ts and Vite PWA build for root domain https://samaanapp.ir with trust proxy, production security headers, graceful SIGTERM/SIGINT shutdown, dev-only lazy Vite import, and 100% self-hosted Workbox, @fontsource fonts, and icons with strict NetworkOnly rules for /api/* and app-version.json',
+      'Added multi-stage Node 20 Alpine Dockerfile (zero Prisma or external binary downloads) building both Vite React PWA and esbuild Express server bundle, running as a dedicated non-root user with writable /app/uploads, built-in /api/health HEALTHCHECK, and hardened .dockerignore',
+      'Created 4-service docker-compose.yml on private samaan_internal network: internal-only postgres:16-alpine (port 5432 never exposed), app with persistent samaan_uploads volume, nginx:1.27-alpine with samaanapp-http-init.conf (Certbot ACME bootstrap) and samaanapp-https.conf (TLS 1.2/1.3, HSTS, 25M upload limit, www->apex 301 redirect, no proxy caching on /api/* and /app-version.json)',
+      'Added hourly encrypted backup container (Dockerfile.backup + scripts/backup-hourly.sh) running every hour on minute 0 to dump PostgreSQL + /app/uploads, encrypt with OpenSSL AES-256-CBC PBKDF2, and enforce 7-day hourly / 30-day daily retention, plus interactive scripts/restore-backup.sh and complete .env.example',
+    ],
+  },
+  {
+    version: '2.23.0',
+    buildId: '2026.06.12-1',
+    releasedAt: '2026-06-12',
+    titleFa: 'ارتقای موتور آفلاین کلاینت: پایگاه‌داده ایزوله هر پروژه، ذخیره‌سازی سه‌لایه رمزنگاری‌شده، پشتیبان ۱۵ دقیقه‌ای و حل تعارض دستی',
+    titleEn: 'Client Offline Engine Upgrade: Per-Project Isolated DBs, 3-Layer Encrypted Multi-Storage, 15-Min Backups & Manual Conflict Diff Modal',
+    changesFa: [
+      'جایگزینی پایگاه‌داده مشترک قدیمی با پایگاه‌داده کاملاً ایزوله به ازای هر پروژه (samaan_project_<projectId> شامل کلکسیون‌ها، پیوست‌های باینری attachments_blobs، صف همگام‌سازی sync_queue و متادیتا) همراه با رجیستری سبک samaan_registry_db و مهاجرت خودکار داده‌های قبلی',
+      'پیاده‌سازی موتور ذخیره‌سازی همزمان سه‌لایه (Multi-Method Storage) با درخواست حافظه ماندگار مرورگر (navigator.storage.persist): لایه اول IndexedDB ایزوله پروژه، لایه دوم آینه رمزنگاری‌شده AES-GCM روی فایل‌سیستم خصوصی OPFS (با کلید PBKDF2 مشتق از نشست کاربر و شناسه پروژه) و لایه سوم خلاصه متنی رمزنگاری‌شده زیر ۱.۵ مگابایت در localStorage به‌همراه Cache API اختصاصی پیوست‌ها و روال بازیابی خودکار از OPFS در صورت خرابی یا خالی شدن IndexedDB',
+      'ارتقای پشتیبان‌گیری خودکار کلاینت به بازه ۱۵ دقیقه‌ای هوشمند (فقط در صورت تغییر داده‌ها پس از آخرین پشتیبان) با نگهداری تا ۲۴ نسخه چرخشی (۶ ساعت) به‌طور همزمان در IndexedDB و پوشه رمزنگاری‌شده OPFS همراه با پنل پایش سلامت سه‌لایه و بازیابی/دانلود تک‌کلیکی در صفحه پشتیبان‌گیری',
+      'راه‌اندازی همگام‌سازی ایمن بدون بازنویسی خودکار هنگام اتصال مجدد به سرور: ایجاد اجباری نسخه پشتیبان امن پیش‌ازهمگام‌سازی (pre_sync) در OPFS و IndexedDB، نمایش پنجره تایید فارسی برای ارسال تغییرات، بارگذاری ابتدا‌یی پیوست‌های باینری آفلاین (POST /api/files/:projectId) و پنجره مقایسه کنارهم تعارض‌ها (ConflictDiffModal) با انتخاب نسخه سرور، نسخه من یا ترکیب دستی فیلدها',
+    ],
+    changesEn: [
+      'Replaced the shared legacy bucket with per-project isolated IndexedDB databases (samaan_project_<projectId> with collections, attachments_blobs, sync_queue, and meta stores) paired with a lightweight samaan_registry_db and automatic legacy migration',
+      'Implemented the simultaneous 3-layer MultiStorageManager with navigator.storage.persist(): Layer 1 project-isolated IndexedDB, Layer 2 AES-GCM encrypted OPFS mirror (PBKDF2 key derived from session secret + projectId), Layer 3 capped (< 1.5 MB) binary-free encrypted localStorage summary + per-project Cache API, and automatic integrity recovery from OPFS when IndexedDB is empty or corrupted',
+      'Upgraded automated client-side backups to a dirty-checked 15-minute schedule retaining up to 24 rolling 6-hour encrypted snapshots across both IndexedDB and OPFS, displayed alongside a live 3-Layer Multi-Storage Health Panel with one-click download, restore, and OPFS mirror recovery in BackupView',
+      'Implemented fail-safe reconnect sync without silent overwrites: creates a mandatory Pre-Sync Backup (pre_sync_<ts>.enc) in OPFS and IndexedDB, prompts for explicit confirmation before syncing, uploads queued offline binary attachments first (POST /api/files/:projectId), and opens the RTL side-by-side ConflictDiffModal for per-record or per-field conflict resolution',
+    ],
+  },
   {
     version: '2.22.0',
     buildId: '2026.06.11-1',

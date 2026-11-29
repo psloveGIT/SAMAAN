@@ -1,0 +1,16 @@
+# ==============================================================================
+# SAMAAN Hourly Encrypted Backup Sidecar (PostgreSQL 16 Alpine + OpenSSL + Cron)
+# Runs /usr/local/bin/backup-hourly.sh every hour at minute 0 (0 * * * *)
+# ==============================================================================
+FROM postgres:16-alpine
+
+RUN apk add --no-cache bash openssl tzdata \
+ && mkdir -p /backups/hourly /backups/daily
+
+ENV TZ=Asia/Tehran
+
+COPY scripts/backup-hourly.sh /usr/local/bin/backup-hourly.sh
+RUN chmod +x /usr/local/bin/backup-hourly.sh \
+ && printf '0 * * * * /usr/local/bin/backup-hourly.sh >> /proc/1/fd/1 2>&1\n' > /etc/crontabs/root
+
+CMD ["crond", "-f", "-l", "2"]

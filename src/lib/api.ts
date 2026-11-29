@@ -6,6 +6,10 @@ import {
   type NetworkModeState,
 } from '../shared/networkStatus.ts';
 import { recordDiagnosticEvent } from './diagnostics.ts';
+import {
+  markProjectModifiedNow,
+  requestPersistentStorage,
+} from './multiStorageManager.ts';
 
 export type { NetworkModeState };
 
@@ -58,6 +62,7 @@ export function getNetworkModeState(): NetworkModeState {
 }
 
 function emitNetworkModeStateIfChanged(): void {
+  const prevServerReachable = lastEmittedState.serverReachable;
   const next = getNetworkModeState();
   if (networkModeStatesEqual(lastEmittedState, next)) {
     return;
@@ -69,6 +74,15 @@ function emitNetworkModeStateIfChanged(): void {
     } catch {
       // Ignore listener errors
     }
+  }
+  // When transitioning from offline -> online (server reachable again), notify listeners so
+  // OfflineIndicator can run mandatory Pre-Sync Backup & ask the user before syncing queued edits.
+  if (!prevServerReachable && next.serverReachable && typeof window !== 'undefined') {
+    window.dispatchEvent(
+      new CustomEvent('samaan:server-reconnected', {
+        detail: { projectId: getActiveProjectId(), reconnectedAt: new Date().toISOString() },
+      }),
+    );
   }
 }
 
@@ -127,6 +141,9 @@ export async function probeServerConnection(force = false): Promise<boolean> {
 }
 
 if (typeof window !== 'undefined') {
+  // Request persistent storage at app startup so browsers protect local warehouse data
+  void requestPersistentStorage();
+
   window.addEventListener('online', () => {
     probeSeq += 1;
     // Reflect browser reconnect immediately, then confirm live host/API reachability
@@ -205,10 +222,12 @@ function notifyIfMutated(url: string, options: RequestInit): void {
   if (
     url.startsWith('/api/auth/') ||
     url.startsWith('/api/ai/') ||
-    url.startsWith('/api/history/')
+    url.startsWith('/api/history/') ||
+    url.startsWith('/api/sync/')
   ) {
     return;
   }
+  void markProjectModifiedNow(getActiveProjectId());
   window.dispatchEvent(new CustomEvent('samaan:mutation-done', { detail: { url, method } }));
 }
 
@@ -250,7 +269,8 @@ function getTimeoutMs(url: string): number {
   if (
     url.startsWith('/api/import/') ||
     url.startsWith('/api/backup/') ||
-    url.startsWith('/api/database/')
+    url.startsWith('/api/database/') ||
+    url.startsWith('/api/sync/')
   ) {
     return 120000;
   }
@@ -265,11 +285,26 @@ export async function apiRequest<T>(
   options: RequestInit = {},
 ): Promise<T> {
   const isAiRoute = url.startsWith('/api/ai/');
+  const isSyncRoute = url.startsWith('/api/sync/');
   const isHeavyRoute =
     url.startsWith('/api/import/') ||
     url.startsWith('/api/backup/') ||
-    url.startsWith('/api/database/');
+    url.startsWith('/api/database/') ||
+    isSyncRoute;
   const browserOnline = isBrowserOnline();
+
+  // Sync routes MUST communicate with the live backend — never fake them in the offline engine
+  if (isSyncRoute && !browserOnline) {
+    setConnectivity(false, false);
+    const lang = getActiveLang();
+    throw new ApiError(
+      lang === 'en'
+        ? 'Cannot synchronize while offline. Reconnect to the server and try again.'
+        : 'همگام‌سازی در حالت آفلاین امکان‌پذیر نیست. پس از اتصال به سرور دوباره تلاش کنید.',
+      503,
+      'OFFLINE_SYNC_UNAVAILABLE',
+    );
+  }
 
   // Immediate offline bypass — never hang waiting on fetch when the device is offline
   if (!browserOnline) {
@@ -277,7 +312,7 @@ export async function apiRequest<T>(
     return runFallback<T>(url, options, 'none');
   }
 
-  if (!apiReachable && !isAiRoute) {
+  if (!apiReachable && !isAiRoute && !isSyncRoute) {
     return runFallback<T>(url, options, 'none');
   }
 
@@ -308,8 +343,17 @@ export async function apiRequest<T>(
     });
   } catch (err) {
     if (timer) clearTimeout(timer);
-    // If a large online import/backup/AI request timed out while device is online, throw a clear timeout error
-    // instead of hanging the main browser thread inside the local fallback engine.
+    if (isSyncRoute) {
+      setConnectivity(false, false);
+      const lang = getActiveLang();
+      throw new ApiError(
+        lang === 'en'
+          ? 'Server connection lost during sync. Your offline queue and pre-sync backup remain safe.'
+          : 'ارتباط با سرور حین همگام‌سازی قطع شد. صف تغییرات و نسخه پشتیبان پیش‌ازهمگام‌سازی محفوظ است.',
+        503,
+        'SYNC_NETWORK_ERROR',
+      );
+    }
     if (timedOut && isBrowserOnline() && (isHeavyRoute || isAiRoute)) {
       recordDiagnosticEvent({
         kind: 'api_error',
@@ -326,7 +370,6 @@ export async function apiRequest<T>(
         'REQUEST_TIMEOUT',
       );
     }
-    // User-initiated external abort
     if (options.signal?.aborted && err instanceof Error && err.name === 'AbortError') {
       throw err;
     }
@@ -338,6 +381,9 @@ export async function apiRequest<T>(
 
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
+    if (isSyncRoute) {
+      throw new ApiError('Invalid non-JSON response from sync endpoint', res.status || 502);
+    }
     return runFallback<T>(url, options, 'static_host');
   }
 
@@ -346,6 +392,9 @@ export async function apiRequest<T>(
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
+    if (isSyncRoute) {
+      throw new ApiError('Malformed JSON response from sync endpoint', res.status || 502);
+    }
     return runFallback<T>(url, options, 'static_host');
   }
 

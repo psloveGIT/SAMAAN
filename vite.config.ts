@@ -5,13 +5,16 @@ import { defineConfig } from 'vite';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
+  const basePath = process.env.VITE_BASE_PATH || '/';
+
   return {
-    base: './',
+    base: basePath,
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
         registerType: 'prompt',
+        injectRegister: 'auto',
         includeAssets: [
           'favicon.svg',
           'apple-touch-icon.png',
@@ -23,7 +26,7 @@ export default defineConfig(() => {
           'assets/aistudio/______________5185c558.png',
         ],
         manifest: {
-          id: './',
+          id: '/',
           name: 'SAMAAN - سامانه مدیریت انبارهای نیروگاهی',
           short_name: 'SAMAAN',
           description: 'سمان - سامانه مدیریت انبارهای نیروگاهی | Power Plant Warehouse Management System',
@@ -34,25 +37,25 @@ export default defineConfig(() => {
           display: 'standalone',
           display_override: ['standalone', 'minimal-ui'],
           orientation: 'any',
-          start_url: './',
-          scope: './',
+          start_url: '/',
+          scope: '/',
           prefer_related_applications: false,
           categories: ['business', 'productivity', 'utilities'],
           icons: [
             {
-              src: './pwa-192x192.png',
+              src: '/pwa-192x192.png',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: './pwa-512x512.png',
+              src: '/pwa-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: './pwa-maskable-512x512.png',
+              src: '/pwa-maskable-512x512.png',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -60,13 +63,26 @@ export default defineConfig(() => {
           ],
         },
         workbox: {
+          // 100% self-hosted Workbox bundle (zero external CDN scripts or Google Fonts requests)
           skipWaiting: false,
           clientsClaim: false,
           cleanupOutdatedCaches: true,
-          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/app-version.json'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /app-version\.json$/],
+          navigateFallback: '/index.html',
+          navigateFallbackDenylist: [/^\/api\//, /\/app-version\.json$/i, /^\/app-version\.json$/i],
+          runtimeCaching: [
+            {
+              urlPattern: ({ url }) => url.pathname.startsWith('/api/'),
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: ({ url }) =>
+                url.pathname === '/app-version.json' || url.pathname.endsWith('/app-version.json'),
+              handler: 'NetworkOnly',
+            },
+          ],
         },
         devOptions: {
           enabled: false,
@@ -75,7 +91,7 @@ export default defineConfig(() => {
     ],
     resolve: {
       alias: {
-        '@': path.resolve(__dirname, '.'),
+        '@': path.resolve(import.meta.dirname, '.'),
       },
     },
     build: {

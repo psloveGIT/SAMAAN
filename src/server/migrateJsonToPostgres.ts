@@ -463,8 +463,10 @@ export async function migrateJsonToPostgres(options?: {
 }
 
 // Allow standalone CLI execution: `npx tsx src/server/migrateJsonToPostgres.ts`
+// Check filename explicitly so bundling into `dist-server/server.mjs` never triggers CLI execution on boot.
 const isDirectExecution =
-  process.argv[1] &&
+  Boolean(process.argv[1]) &&
+  path.basename(process.argv[1]).toLowerCase().startsWith('migratejsontopostgres') &&
   path.resolve(process.argv[1]) === path.resolve(fileURLToPath(import.meta.url));
 
 if (isDirectExecution) {

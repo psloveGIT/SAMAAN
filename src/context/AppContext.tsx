@@ -1,7 +1,11 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { apiRequest, getActiveProjectId, setActiveProjectId as persistActiveProjectId } from '../lib/api.ts';
 import { clearOfflineSessionUser, syncOfflineSessionUser } from '../lib/browserEngine.ts';
-import { saveSnapshotToIndexedDb } from '../lib/indexedDbBackup.ts';
+import {
+  runAutomated15MinBackupIfDirty,
+  saveSnapshotToIndexedDb,
+} from '../lib/indexedDbBackup.ts';
+import { requestPersistentStorage } from '../lib/multiStorageManager.ts';
 import { cloneBuiltInEmployers, ensureDefaultEmployers, resolveEmployerProfile } from '../shared/employers.ts';
 import type { ResolvedEmployerProfile } from '../shared/employers.ts';
 import { formatIsoDate, formatTimestampByCalendar } from '../shared/jalali.ts';
@@ -625,16 +629,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [user, activeProjectId],
   );
 
-  // Automatic periodic IndexedDB snapshot every 10 minutes while signed in
+  // Request persistent storage on app startup and run automated 15-minute dirty-checked encrypted backup
+  useEffect(() => {
+    void requestPersistentStorage();
+  }, []);
+
   useEffect(() => {
     if (!user) return;
+    const checkAndRun15MinBackup = async () => {
+      try {
+        await runAutomated15MinBackupIfDirty(
+          activeProjectId,
+          async () => {
+            try {
+              return await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
+            } catch {
+              return null;
+            }
+          },
+          prefs.language === 'fa' ? 'پشتیبان خودکار ۱۵ دقیقه‌ای' : 'Automated 15-Min Backup',
+        );
+      } catch {
+        // Silent background scheduler
+      }
+    };
+    // Poll every 60s; `runAutomated15MinBackupIfDirty` enforces both the dirty check
+    // (`lastModifiedAt > lastBackupAt`) and the 15-minute (900,000 ms) interval strictly.
     const timer = setInterval(() => {
-      triggerAutoSnapshot(
-        prefs.language === 'fa' ? 'پشتیبان‌گیری خودکار دوره‌ای' : 'Scheduled Auto Snapshot',
-      );
-    }, 1000 * 60 * 10);
+      void checkAndRun15MinBackup();
+    }, 60 * 1000);
     return () => clearInterval(timer);
-  }, [user, triggerAutoSnapshot, prefs.language]);
+  }, [user, activeProjectId, prefs.language]);
 
   const t = useMemo(() => getTranslations(prefs.language), [prefs.language]);
 

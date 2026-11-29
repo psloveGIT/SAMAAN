@@ -7,17 +7,20 @@ import {
   CheckCircle2,
   ClipboardList,
   Columns3,
+  Database,
   Download,
   FileSpreadsheet,
   HardDrive,
   Layers,
   Link2,
   Loader2,
+  Lock,
   Plus,
   PlusCircle,
   RefreshCw,
   RotateCcw,
   Save,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Upload,
@@ -34,6 +37,13 @@ import {
   saveSnapshotToIndexedDb,
 } from '../lib/indexedDbBackup.ts';
 import type { LocalBackupSnapshotMeta } from '../lib/indexedDbBackup.ts';
+import {
+  forceRecoverFromOpfsMirror,
+  getMultiStorageHealth,
+  requestPersistentStorage,
+} from '../lib/multiStorageManager.ts';
+import { invalidateLocalProjectCache } from '../lib/browserEngine.ts';
+import type { MultiStorageHealthReport } from '../shared/offlineSync.ts';
 import type { ImportColumnDef } from '../shared/csvParser.ts';
 import {
   ALL_EXTENDED_SCOPES,
@@ -345,11 +355,14 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
   const isAdmin = user?.role === 'admin';
   const canImport = user?.role === 'admin' || user?.role === 'operator';
 
-  // Offline Backup & Restore state (lightweight metadata only — instant render!)
+  // Offline Backup & Multi-Storage Health state (lightweight metadata only — instant render!)
   const [snapshots, setSnapshots] = useState<LocalBackupSnapshotMeta[]>([]);
   const [snapshotsLoading, setSnapshotsLoading] = useState(true);
   const [loadingSnapId, setLoadingSnapId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [storageHealth, setStorageHealth] = useState<MultiStorageHealthReport | null>(null);
+  const [healthLoading, setHealthLoading] = useState(false);
+  const [recoveringOpfs, setRecoveringOpfs] = useState(false);
 
   // Unified 3-Step Guided Spreadsheet / CSV / JSON Import Wizard State
   const [importStep, setImportStep] = useState<0 | 1 | 2 | 3>(0);
@@ -436,6 +449,18 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
     }
   }, [pendingRejected, pendingStorageKey]);
 
+  const loadStorageHealth = useCallback(async () => {
+    setHealthLoading(true);
+    try {
+      const report = await getMultiStorageHealth(activeProjectId);
+      setStorageHealth(report);
+    } catch {
+      // Ignore storage inspection errors
+    } finally {
+      setHealthLoading(false);
+    }
+  }, [activeProjectId]);
+
   const loadSnapshots = useCallback(async () => {
     setSnapshotsLoading(true);
     try {
@@ -450,7 +475,8 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
 
   useEffect(() => {
     void loadSnapshots();
-  }, [loadSnapshots]);
+    void loadStorageHealth();
+  }, [loadSnapshots, loadStorageHealth]);
 
   const loadTaskPreview = useCallback(
     async (
@@ -1200,12 +1226,42 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
         isFa ? 'اسنپ‌شات دستی مدیر/کاربر' : 'Manual Snapshot',
         activeProjectId,
       );
-      notify('success', isFa ? 'نسخه پشتیبان ذخیره شد.' : 'Snapshot saved.');
+      notify('success', isFa ? 'نسخه پشتیبان همزمان در IndexedDB و OPFS رمزنگاری‌شده ذخیره شد.' : 'Snapshot saved to IndexedDB & encrypted OPFS.');
       void loadSnapshots();
+      void loadStorageHealth();
     } catch (err) {
       if (err instanceof ApiError) notify('error', err.message);
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handleOpfsMirrorRecover = async () => {
+    if (!isAdmin) return;
+    setRecoveringOpfs(true);
+    try {
+      await requestPersistentStorage();
+      const res = await forceRecoverFromOpfsMirror(activeProjectId);
+      if (res.ok) {
+        invalidateLocalProjectCache(activeProjectId);
+        notify(
+          'success',
+          isFa
+            ? 'بازیابی یکپارچگی از آینه رمزنگاری‌شده OPFS با موفقیت انجام شد.'
+            : 'Integrity restore from encrypted OPFS mirror succeeded.',
+        );
+        void loadStorageHealth();
+        onRestored();
+      } else {
+        notify(
+          'warning',
+          isFa
+            ? 'هنوز آینه رمزنگاری‌شده OPFS برای این پروژه ثبت نشده است. یک اسنپ‌شات یا ذخیره انجام دهید.'
+            : res.error || 'No encrypted OPFS mirror found yet for this project.',
+        );
+      }
+    } finally {
+      setRecoveringOpfs(false);
     }
   };
 
@@ -1226,12 +1282,12 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
   const handleDownloadSnapshotById = async (snapId: string) => {
     setLoadingSnapId(snapId);
     try {
-      const payload = await getIndexedDbSnapshotPayload(snapId);
+      const payload = await getIndexedDbSnapshotPayload(snapId, activeProjectId);
       if (!payload) {
         notify('error', isFa ? 'محتوای این نسخه پشتیبان یافت نشد.' : 'Snapshot payload not found.');
         return;
       }
-      downloadJsonBackup(payload, 'samaan-snapshot');
+      downloadJsonBackup(payload, `samaan-snapshot-${activeProjectId}`);
     } catch {
       notify('error', isFa ? 'خطا در خواندن نسخه پشتیبان.' : 'Failed to load snapshot payload.');
     } finally {
@@ -1248,6 +1304,7 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
         body: JSON.stringify(snapshot),
       });
       notify('success', isFa ? 'اطلاعات از نسخه پشتیبان بازیابی شد.' : 'Data restored from backup.');
+      void loadStorageHealth();
       onRestored();
     } catch (err) {
       if (err instanceof ApiError) notify('error', err.message);
@@ -1260,7 +1317,7 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
     if (!isAdmin) return;
     setLoadingSnapId(snapId);
     try {
-      const payload = await getIndexedDbSnapshotPayload(snapId);
+      const payload = await getIndexedDbSnapshotPayload(snapId, activeProjectId);
       if (!payload) {
         notify('error', isFa ? 'محتوای این نسخه پشتیبان یافت نشد.' : 'Snapshot payload not found.');
         return;
@@ -2442,23 +2499,164 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
         </div>
       )}
 
-      {/* Section 2: Offline Backups & Full JSON Restore */}
+      {/* Section 2: Simultaneous 3-Layer Multi-Storage Engine & Isolated Project DB */}
+      <div
+        data-testid="multi-storage-health-panel"
+        className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] p-6 space-y-4"
+      >
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div className="space-y-1">
+            <h3 className="text-base font-bold flex items-center gap-2">
+              <Database className="w-4 h-4 text-[var(--accent-primary)]" />
+              <span>
+                {isFa
+                  ? 'موتور ذخیره‌سازی سه‌لایه همزمان و پایگاه‌داده ایزوله پروژه'
+                  : 'Simultaneous 3-Layer Multi-Storage & Isolated Project Database'}
+              </span>
+            </h3>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {isFa
+                ? 'هر پروژه در پایگاه‌داده مجزای samaan_project_<id> ذخیره می‌شود و به‌طور همزمان در IndexedDB، فایل‌سیستم رمزنگاری‌شده OPFS (AES-GCM) و خلاصه متنی localStorage + Cache API آینه‌سازی می‌گردد.'
+                : 'Each project runs in an isolated samaan_project_<id> database mirrored across IndexedDB, AES-GCM encrypted OPFS, and capped localStorage + Cache API.'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={healthLoading}
+              onClick={() => void loadStorageHealth()}
+              className="h-8 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-medium flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${healthLoading ? 'animate-spin' : ''}`} />
+              <span>{isFa ? 'بروزرسانی وضعیت' : 'Refresh Health'}</span>
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                disabled={recoveringOpfs}
+                onClick={() => void handleOpfsMirrorRecover()}
+                className="h-8 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs font-semibold flex items-center gap-1.5"
+              >
+                {recoveringOpfs ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)]" />
+                ) : (
+                  <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                )}
+                <span>{isFa ? 'بازیابی از آینه رمزنگاری‌شده OPFS' : 'Recover from OPFS Mirror'}</span>
+              </button>
+            )}
+          </div>
+        </div>
+
+        {storageHealth && (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+            {/* Layer 1: Project-Isolated IndexedDB */}
+            <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 font-bold text-[var(--text-primary)]">
+                <span>{isFa ? 'لایه ۱: IndexedDB ایزوله' : 'Layer 1: Isolated IndexedDB'}</span>
+                <span className={storageHealth.layer1Idb.available ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--status-danger)]'}>
+                  {storageHealth.layer1Idb.available ? (isFa ? 'فعال' : 'Active') : (isFa ? 'غیرفعال' : 'Unavailable')}
+                </span>
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] bidi-plaintext">
+                {isFa ? storageHealth.layer1Idb.detailFa : storageHealth.layer1Idb.detailEn}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                {isFa
+                  ? `صف همگام‌سازی: ${storageHealth.queuedMutationsCount.toLocaleString('fa-IR')} · پیوست آفلاین: ${storageHealth.queuedAttachmentsCount.toLocaleString('fa-IR')}`
+                  : `Sync queue: ${storageHealth.queuedMutationsCount} · Offline blobs: ${storageHealth.queuedAttachmentsCount}`}
+              </div>
+            </div>
+
+            {/* Layer 2: OPFS Encrypted Mirror */}
+            <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 font-bold text-[var(--text-primary)]">
+                <span className="flex items-center gap-1">
+                  <Lock className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                  <span>{isFa ? 'لایه ۲: آینه OPFS' : 'Layer 2: OPFS Mirror'}</span>
+                </span>
+                <span className={storageHealth.layer2Opfs.available ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600 dark:text-amber-400'}>
+                  {storageHealth.layer2Opfs.ok
+                    ? (isFa ? 'رمزنگاری‌شده' : 'Encrypted')
+                    : storageHealth.layer2Opfs.available
+                      ? (isFa ? 'آماده' : 'Ready')
+                      : (isFa ? 'محدود' : 'Limited')}
+                </span>
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)] bidi-plaintext">
+                {isFa ? storageHealth.layer2Opfs.detailFa : storageHealth.layer2Opfs.detailEn}
+              </div>
+              {typeof storageHealth.layer2Opfs.byteSize === 'number' && storageHealth.layer2Opfs.byteSize > 0 && (
+                <div className="text-[10px] text-[var(--text-muted)] tabular-nums text-end" dir="ltr">
+                  {formatBytes(storageHealth.layer2Opfs.byteSize)} · AES-256-GCM
+                </div>
+              )}
+            </div>
+
+            {/* Layer 3a: localStorage Encrypted Summary (<1.5MB) */}
+            <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 font-bold text-[var(--text-primary)]">
+                <span>{isFa ? 'لایه ۳: خلاصه localStorage' : 'Layer 3: localStorage Summary'}</span>
+                <span className={storageHealth.layer3LocalStorage.available ? 'text-emerald-600 dark:text-emerald-400' : 'text-amber-600'}>
+                  {storageHealth.layer3LocalStorage.ok ? (isFa ? 'ایمن' : 'Safe') : (isFa ? 'آماده' : 'Ready')}
+                </span>
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                {isFa ? storageHealth.layer3LocalStorage.detailFa : storageHealth.layer3LocalStorage.detailEn}
+              </div>
+              <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
+                {typeof storageHealth.layer3LocalStorage.byteSize === 'number' && storageHealth.layer3LocalStorage.byteSize > 0 ? (
+                  <span dir="ltr" className="inline-block">
+                    {formatBytes(storageHealth.layer3LocalStorage.byteSize)} / 1.5 MB
+                  </span>
+                ) : (
+                  isFa ? 'بدون باینری (حداکثر ۱.۵ مگابایت)' : 'Text-only (capped < 1.5 MB)'
+                )}
+              </div>
+            </div>
+
+            {/* Layer 3b: Cache API + Persistent Storage */}
+            <div className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-1.5">
+              <div className="flex items-center justify-between gap-2 font-bold text-[var(--text-primary)]">
+                <span>{isFa ? 'حافظه ماندگار و Cache API' : 'Persistent Storage & Cache'}</span>
+                <span className={storageHealth.persistentStorageGranted ? 'text-emerald-600 dark:text-emerald-400' : 'text-[var(--text-secondary)]'}>
+                  {storageHealth.persistentStorageGranted === true
+                    ? (isFa ? 'محافظت‌شده' : 'Protected')
+                    : storageHealth.persistentStorageGranted === false
+                      ? (isFa ? 'استاندارد' : 'Best-Effort')
+                      : (isFa ? 'در حال بررسی' : 'Checking')}
+                </span>
+              </div>
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                {isFa ? storageHealth.layer3CacheApi.detailFa : storageHealth.layer3CacheApi.detailEn}
+              </div>
+              {storageHealth.autoRecoveryPerformed && (
+                <div className="text-[10px] font-semibold text-emerald-700 dark:text-emerald-300">
+                  {isFa ? 'بازیابی خودکار از OPFS انجام شده است' : 'Auto-recovered from OPFS'}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Section 3: Offline Backups & Full JSON Restore */}
       <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <h3 className="text-base font-bold">
-              {isFa ? 'پشتیبان‌گیری و بازیابی کامل پروژه (JSON و اسنپ‌شات آفلاین)' : 'Full Project Backup & Restore (JSON & Offline Snapshots)'}
+              {isFa ? 'پشتیبان‌گیری خودکار ۱۵ دقیقه‌ای و بازیابی کامل پروژه' : 'Automated 15-Minute Backups & Full Project Restore'}
             </h3>
             <p className="text-xs text-[var(--text-secondary)] mt-1">
               {isFa
-                ? 'اسنپ‌شات‌ها به‌صورت خودکار پس از عملیات‌های مهم و هر ۱۰ دقیقه در حافظه آفلاین مرورگر ذخیره می‌شوند.'
-                : 'Snapshots are saved automatically to local browser IndexedDB after major actions and every 10 minutes.'}
+                ? 'در صورت تغییر داده‌های پروژه، هر ۱۵ دقیقه یک پشتیبان رمزنگاری‌شده همزمان در IndexedDB و OPFS ذخیره می‌شود (تا ۲۴ نسخه چرخشی معادل ۶ ساعت، به‌علاوه پشتیبان‌های امن پیش‌ازهمگام‌سازی و دستی).'
+                : 'Whenever project data changes, an encrypted backup is saved every 15 minutes to both IndexedDB and OPFS (retaining up to 24 rolling 6-hour snapshots, plus pre-sync and manual snapshots).'}
             </p>
             {isStaticFallbackMode() && (
               <p className="text-[11px] font-medium text-[var(--accent-primary)] mt-1.5">
                 {isFa
-                  ? 'در حال اجرا در حالت استاتیک مرورگر: برای انتقال یا اشتراک داده‌های پروژه، فایل پشتیبان JSON را دانلود کنید.'
-                  : 'Running in Static Browser Mode: Download a JSON backup to transfer project data.'}
+                  ? 'در حال اجرا در حالت آفلاین مرورگر: تمام تغییرات در پایگاه‌داده ایزوله پروژه و صف همگام‌سازی ذخیره می‌شوند.'
+                  : 'Running in Offline Browser Mode: All edits are saved to the isolated project DB and sync queue.'}
               </p>
             )}
           </div>
@@ -2492,12 +2690,16 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
         </div>
       </div>
 
-      {/* Saved Snapshots List (Instant metadata-only load; full payload fetched lazily on Restore/Download) */}
+      {/* Saved Snapshots List (Up to 24 rolling 15-min Auto + Pre-Sync + Manual Snapshots from IDB + OPFS) */}
       <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2 text-sm font-bold">
           <div className="flex items-center gap-2">
             <HardDrive className="w-4 h-4 text-[var(--accent-primary)]" />
-            <span>{isFa ? 'نسخه‌های ذخیره شده در حافظه مرورگر' : 'Saved Offline Snapshots'}</span>
+            <span>
+              {isFa
+                ? `نسخه‌های پشتیبان ذخیره‌شده روی دستگاه (${snapshots.length.toLocaleString('fa-IR')})`
+                : `Local Device Backups (${snapshots.length})`}
+            </span>
           </div>
           {snapshotsLoading && (
             <Loader2 className="w-4 h-4 animate-spin text-[var(--accent-primary)]" />
@@ -2511,29 +2713,58 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
           </div>
         ) : snapshots.length === 0 ? (
           <div className="p-8 text-center text-xs text-[var(--text-muted)]">
-            {isFa ? 'هنوز اسنپ‌شاتی ذخیره نشده است.' : 'No offline snapshots stored yet.'}
+            {isFa ? 'هنوز اسنپ‌شاتی برای این پروژه ذخیره نشده است.' : 'No offline snapshots stored yet for this project.'}
           </div>
         ) : (
           <div className="divide-y divide-[var(--border-subtle)]">
             {snapshots.map((snap) => {
               const isSnapLoading = loadingSnapId === snap.id;
+              const triggerLabel =
+                snap.trigger === 'pre_sync'
+                  ? isFa ? 'پیش‌ازهمگام‌سازی' : 'Pre-Sync'
+                  : snap.trigger === 'auto'
+                    ? isFa ? 'خودکار ۱۵ دقیقه‌ای' : '15-Min Auto'
+                    : isFa ? 'دستی' : 'Manual';
+              const triggerBadgeClass =
+                snap.trigger === 'pre_sync'
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : snap.trigger === 'auto'
+                    ? 'bg-sky-500/15 text-sky-700 dark:text-sky-300'
+                    : 'bg-[var(--bg-subtle)] text-[var(--text-secondary)]';
+              const layerLabel =
+                snap.storageLayers?.includes('opfs') && snap.storageLayers?.includes('idb')
+                  ? 'IDB + OPFS (.enc)'
+                  : snap.storageLayers?.includes('opfs')
+                    ? 'OPFS (.enc)'
+                    : 'IndexedDB';
+
               return (
                 <div
                   key={snap.id}
                   className="px-5 py-3.5 flex flex-wrap items-center justify-between gap-4 text-xs"
                 >
                   <div className="space-y-1">
-                    <div className="font-semibold flex items-center gap-2">
+                    <div className="font-semibold flex flex-wrap items-center gap-2">
                       <span>{snap.label}</span>
-                      <span className="text-[11px] text-[var(--text-muted)]">
-                        ({snap.trigger === 'auto' ? (isFa ? 'خودکار' : 'Auto') : (isFa ? 'دستی' : 'Manual')})
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${triggerBadgeClass}`}>
+                        {triggerLabel}
+                      </span>
+                      <span className="px-1.5 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] text-[10px] font-mono text-[var(--text-muted)]">
+                        {layerLabel}
                       </span>
                     </div>
-                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums">
-                      {formatTimestamp(snap.createdAt)} · {formatBytes(snap.byteSize)} ·{' '}
-                      {isFa
-                        ? `جنرال: ${snap.counts.general.toLocaleString('fa-IR')} · دیتیل: ${snap.counts.detailed.toLocaleString('fa-IR')} · در راه: ${snap.counts.transit.toLocaleString('fa-IR')}`
-                        : `General: ${snap.counts.general} · Detailed: ${snap.counts.detailed} · Transit: ${snap.counts.transit}`}
+                    <div className="text-[11px] text-[var(--text-muted)] tabular-nums flex flex-wrap items-center gap-2">
+                      <span>
+                        {formatTimestamp(snap.createdAt)} · {formatBytes(snap.byteSize)} ·{' '}
+                        {isFa
+                          ? `جنرال: ${snap.counts.general.toLocaleString('fa-IR')} · دیتیل: ${snap.counts.detailed.toLocaleString('fa-IR')} · در راه: ${snap.counts.transit.toLocaleString('fa-IR')}`
+                          : `General: ${snap.counts.general} · Detailed: ${snap.counts.detailed} · Transit: ${snap.counts.transit}`}
+                      </span>
+                      {snap.opfsFileName && (
+                        <span className="font-mono text-[10px] text-[var(--text-muted)]" dir="ltr">
+                          ({snap.opfsFileName})
+                        </span>
+                      )}
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
@@ -2561,7 +2792,7 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
                       type="button"
                       disabled={isSnapLoading}
                       onClick={async () => {
-                        await deleteIndexedDbSnapshot(snap.id);
+                        await deleteIndexedDbSnapshot(snap.id, activeProjectId, snap.opfsFileName);
                         void loadSnapshots();
                       }}
                       className="p-1.5 rounded-lg text-[var(--status-danger)] hover:bg-[var(--status-danger-bg)]"

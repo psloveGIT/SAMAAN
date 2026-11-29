@@ -18,6 +18,7 @@ import { Layout } from './components/Layout.tsx';
 import type { NavTabKey } from './components/Layout.tsx';
 import { MaterialEstimationView } from './components/MaterialEstimationView.tsx';
 import { MivView } from './components/MivView.tsx';
+import { OfflineIndicator } from './components/OfflineIndicator.tsx';
 import { OperationalFormGate } from './components/OperationalFormGate.tsx';
 import { OpiMinutesView } from './components/OpiMinutesView.tsx';
 import { OpiView } from './components/OpiView.tsx';
@@ -671,6 +672,7 @@ const SamaanWorkspace: React.FC = () => {
           ))}
         </div>
       )}
+      <OfflineIndicator onSyncCompleted={bumpRefresh} />
       <SpellCheckAssistant />
       <AppUpdateManager />
     </>

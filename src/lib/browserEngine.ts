@@ -10,6 +10,21 @@ import {
 } from '../shared/csvParser.ts';
 import type { ImportScope } from '../shared/csvParser.ts';
 import {
+  buildSyncQueueKey,
+  extractCollectionRecordDiffs,
+} from '../shared/offlineSync.ts';
+import {
+  deleteProjectIsolatedDb,
+  enqueueProjectMutations,
+  getProjectRecordVersions,
+  getRegistryValue,
+  loadProjectWithRecovery,
+  readLegacyStaticDbKey,
+  saveProjectMultiLayer,
+  setRegistryValue,
+  updateProjectRecordVersions,
+} from './multiStorageManager.ts';
+import {
   computeDetailedEntry,
   computeSelectionFormulaSummary,
   getExpiringChemicals,
@@ -221,10 +236,6 @@ interface StaticDatabase {
   customFormSubmissions: CustomFormSubmission[];
 }
 
-const DB_NAME = 'samaan_static_db';
-const DB_VERSION = 1;
-const STORE_NAME = 'state';
-const RECORD_KEY = 'primary';
 const PROJECTS_REGISTRY_KEY = 'projects_registry';
 const EMPLOYERS_REGISTRY_KEY = 'employers_registry';
 const DEFAULT_PROJECT_ID = 'default';
@@ -289,137 +300,18 @@ function createEmptyDb(): StaticDatabase {
 const cachedDbs = new Map<string, StaticDatabase>();
 let cachedProjects: ProjectInfo[] | null = null;
 let cachedEmployers: EmployerProfile[] | null = null;
-let idbUnavailable = false;
-
-function openDb(): Promise<IDBDatabase | null> {
-  if (idbUnavailable || typeof indexedDB === 'undefined') {
-    return Promise.resolve(null);
-  }
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (db: IDBDatabase | null, markUnavailable = false) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      if (markUnavailable) idbUnavailable = true;
-      resolve(db);
-    };
-    const timer = setTimeout(() => {
-      finish(null, true);
-    }, 3500);
-    try {
-      const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        try {
-          const db = req.result;
-          if (!db.objectStoreNames.contains(STORE_NAME)) {
-            db.createObjectStore(STORE_NAME);
-          }
-        } catch {
-          // Ignore upgrade error
-        }
-      };
-      req.onblocked = () => finish(null, false);
-      req.onsuccess = () => finish(req.result, false);
-      req.onerror = () => finish(null, true);
-    } catch {
-      finish(null, true);
-    }
-  });
-}
-
-function idbGet<T>(idb: IDBDatabase | null, key: string): Promise<T | null> {
-  if (!idb) return Promise.resolve(null);
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = (val: T | null) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        idb.close();
-      } catch {
-        // ignore
-      }
-      resolve(val);
-    };
-    const timer = setTimeout(() => finish(null), 3000);
-    try {
-      const tx = idb.transaction(STORE_NAME, 'readonly');
-      const req = tx.objectStore(STORE_NAME).get(key);
-      req.onsuccess = () => finish((req.result as T) ?? null);
-      req.onerror = () => finish(null);
-      tx.onabort = () => finish(null);
-    } catch {
-      finish(null);
-    }
-  });
-}
-
-function idbPut(idb: IDBDatabase | null, key: string, value: unknown): Promise<void> {
-  if (!idb) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        idb.close();
-      } catch {
-        // ignore
-      }
-      resolve();
-    };
-    const timer = setTimeout(finish, 3500);
-    try {
-      const tx = idb.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).put(value, key);
-      tx.oncomplete = finish;
-      tx.onerror = finish;
-      tx.onabort = finish;
-    } catch {
-      finish();
-    }
-  });
-}
-
-function idbDelete(idb: IDBDatabase | null, key: string): Promise<void> {
-  if (!idb) return Promise.resolve();
-  return new Promise((resolve) => {
-    let settled = false;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      try {
-        idb.close();
-      } catch {
-        // ignore
-      }
-      resolve();
-    };
-    const timer = setTimeout(finish, 3000);
-    try {
-      const tx = idb.transaction(STORE_NAME, 'readwrite');
-      tx.objectStore(STORE_NAME).delete(key);
-      tx.oncomplete = finish;
-      tx.onerror = finish;
-      tx.onabort = finish;
-    } catch {
-      finish();
-    }
-  });
-}
-
-function projectRecordKey(projectId: string): string {
-  return projectId === DEFAULT_PROJECT_ID ? RECORD_KEY : `project:${projectId}`;
-}
 
 async function getProjects(): Promise<ProjectInfo[]> {
   if (cachedProjects) return cachedProjects.map((p) => ({ ...p }));
-  const idb = await openDb();
-  const loaded = await idbGet<ProjectInfo[]>(idb, PROJECTS_REGISTRY_KEY);
+  let loaded = await getRegistryValue<ProjectInfo[]>(PROJECTS_REGISTRY_KEY);
+  if (!Array.isArray(loaded) || loaded.length === 0) {
+    // Seamless one-time migration from legacy samaan_static_db
+    const legacyLoaded = await readLegacyStaticDbKey<ProjectInfo[]>(PROJECTS_REGISTRY_KEY);
+    if (Array.isArray(legacyLoaded) && legacyLoaded.length > 0) {
+      loaded = legacyLoaded;
+      await setRegistryValue(PROJECTS_REGISTRY_KEY, legacyLoaded);
+    }
+  }
   if (Array.isArray(loaded) && loaded.length > 0) {
     cachedProjects = loaded.map((p) => ({
       ...p,
@@ -455,14 +347,19 @@ async function getProjects(): Promise<ProjectInfo[]> {
 
 async function saveProjects(list: ProjectInfo[]): Promise<void> {
   cachedProjects = list.map((p) => ({ ...p }));
-  const idb = await openDb();
-  await idbPut(idb, PROJECTS_REGISTRY_KEY, cachedProjects);
+  await setRegistryValue(PROJECTS_REGISTRY_KEY, cachedProjects);
 }
 
 async function getEmployers(): Promise<EmployerProfile[]> {
   if (cachedEmployers) return cachedEmployers.map((e) => structuredClone(e));
-  const idb = await openDb();
-  const loaded = await idbGet<EmployerProfile[]>(idb, EMPLOYERS_REGISTRY_KEY);
+  let loaded = await getRegistryValue<EmployerProfile[]>(EMPLOYERS_REGISTRY_KEY);
+  if (!Array.isArray(loaded) || loaded.length === 0) {
+    const legacyLoaded = await readLegacyStaticDbKey<EmployerProfile[]>(EMPLOYERS_REGISTRY_KEY);
+    if (Array.isArray(legacyLoaded) && legacyLoaded.length > 0) {
+      loaded = legacyLoaded;
+      await setRegistryValue(EMPLOYERS_REGISTRY_KEY, legacyLoaded);
+    }
+  }
   const sanitized = Array.isArray(loaded)
     ? loaded.map(sanitizeEmployerProfile).filter((e): e is EmployerProfile => Boolean(e))
     : [];
@@ -475,8 +372,7 @@ async function getEmployers(): Promise<EmployerProfile[]> {
 
 async function saveEmployers(list: EmployerProfile[]): Promise<void> {
   cachedEmployers = ensureDefaultEmployers(list).map((e) => structuredClone(e));
-  const idb = await openDb();
-  await idbPut(idb, EMPLOYERS_REGISTRY_KEY, cachedEmployers);
+  await setRegistryValue(EMPLOYERS_REGISTRY_KEY, cachedEmployers);
 }
 
 async function resolveProjectId(rawId?: string): Promise<string> {
@@ -507,12 +403,7 @@ function renumberScope(db: StaticDatabase, scope: 'general' | 'detailed' | 'tran
   }
 }
 
-async function getDb(projectId = DEFAULT_PROJECT_ID): Promise<StaticDatabase> {
-  const existing = cachedDbs.get(projectId);
-  if (existing) return existing;
-  const idb = await openDb();
-  const key = projectRecordKey(projectId);
-  const loaded = await idbGet<Partial<StaticDatabase>>(idb, key);
+function hydrateLoadedDb(loaded: Partial<StaticDatabase> | null): StaticDatabase {
   const empty = createEmptyDb();
   const mergedCats: CategoryStore = loaded
     ? {
@@ -552,21 +443,116 @@ async function getDb(projectId = DEFAULT_PROJECT_ID): Promise<StaticDatabase> {
   renumberScope(hydrated, 'detailed');
   renumberScope(hydrated, 'transit');
   rebuildCategories(hydrated);
+  return hydrated;
+}
+
+async function getDb(projectId = DEFAULT_PROJECT_ID): Promise<StaticDatabase> {
+  const existing = cachedDbs.get(projectId);
+  if (existing) return existing;
+  const loadedRes = await loadProjectWithRecovery(projectId);
+  const hydrated = hydrateLoadedDb(loadedRes.data as Partial<StaticDatabase> | null);
   cachedDbs.set(projectId, hydrated);
   return hydrated;
 }
 
-async function saveDb(db: StaticDatabase, projectId = DEFAULT_PROJECT_ID): Promise<void> {
+async function saveDb(
+  db: StaticDatabase,
+  projectId = DEFAULT_PROJECT_ID,
+  options?: { markModified?: boolean },
+): Promise<void> {
   cachedDbs.set(projectId, db);
-  const idb = await openDb();
-  await idbPut(idb, projectRecordKey(projectId), db);
+  await saveProjectMultiLayer(
+    projectId,
+    db as unknown as Record<string, unknown>,
+    options,
+  );
 }
 
 async function deleteProjectDb(projectId: string): Promise<void> {
   if (projectId === DEFAULT_PROJECT_ID) return;
   cachedDbs.delete(projectId);
-  const idb = await openDb();
-  await idbDelete(idb, projectRecordKey(projectId));
+  await deleteProjectIsolatedDb(projectId);
+}
+
+export function invalidateLocalProjectCache(projectId?: string): void {
+  if (projectId) {
+    cachedDbs.delete(projectId);
+  } else {
+    cachedDbs.clear();
+  }
+}
+
+export async function exportLocalProjectSnapshot(
+  projectId = DEFAULT_PROJECT_ID,
+): Promise<DatabaseSnapshot> {
+  const db = await getDb(projectId);
+  return structuredClone({
+    version: db.version,
+    exportedAt: new Date().toISOString(),
+    general: db.general,
+    detailed: db.detailed,
+    transit: db.transit,
+    packingMeta: db.packingMeta,
+    categories: db.categories,
+    auditLogs: db.auditLogs,
+    trash: db.trash,
+    opiInvitations: db.opiInvitations,
+    siteEntryMinutes: db.siteEntryMinutes,
+    opiMinutes: db.opiMinutes,
+    osdrReports: db.osdrReports,
+    substitutions: db.substitutions,
+    gcvDocuments: db.gcvDocuments,
+    mivDocuments: db.mivDocuments,
+    bmrDocuments: db.bmrDocuments,
+    materialEstimates: db.materialEstimates,
+    periodicInspections: db.periodicInspections,
+    customFormSubmissions: db.customFormSubmissions,
+  });
+}
+
+export async function hydrateLocalProjectFromServerSnapshot(
+  projectId: string,
+  snapshot: DatabaseSnapshot,
+  versionUpdates?: Record<string, number>,
+): Promise<void> {
+  const current = await getDb(projectId);
+  const merged = hydrateLoadedDb({
+    ...current,
+    general: snapshot.general || [],
+    detailed: snapshot.detailed || [],
+    transit: snapshot.transit || [],
+    packingMeta: snapshot.packingMeta || {},
+    categories: snapshot.categories || current.categories,
+    auditLogs: snapshot.auditLogs || current.auditLogs,
+    trash: snapshot.trash || [],
+    opiInvitations: snapshot.opiInvitations || [],
+    siteEntryMinutes: snapshot.siteEntryMinutes || [],
+    opiMinutes: snapshot.opiMinutes || [],
+    osdrReports: snapshot.osdrReports || [],
+    substitutions: snapshot.substitutions || [],
+    gcvDocuments: snapshot.gcvDocuments || [],
+    mivDocuments: snapshot.mivDocuments || [],
+    bmrDocuments: snapshot.bmrDocuments || [],
+    materialEstimates: snapshot.materialEstimates || [],
+    periodicInspections: snapshot.periodicInspections || [],
+    customFormSubmissions: snapshot.customFormSubmissions || [],
+  });
+  await saveDb(merged, projectId, { markModified: false });
+  if (versionUpdates && Object.keys(versionUpdates).length > 0) {
+    await updateProjectRecordVersions(projectId, versionUpdates);
+  }
+}
+
+export async function updateLocalVersionsFromSyncApplied(
+  projectId: string,
+  items: Array<{ collection: string; recordId: string; newVersion: number }>,
+): Promise<void> {
+  if (!items.length) return;
+  const updates: Record<string, number> = {};
+  for (const item of items) {
+    updates[buildSyncQueueKey(item.collection as never, item.recordId)] = item.newVersion;
+  }
+  await updateProjectRecordVersions(projectId, updates);
 }
 
 const OFFLINE_SESSION_CACHE_KEY = 'samaan_offline_session_user_v1';
@@ -970,6 +956,19 @@ export async function handleStaticApiRequest<T>(url: string, options: RequestIni
     }
   }
 
+  const isQueueableOfflineMutation =
+    method !== 'GET' &&
+    method !== 'HEAD' &&
+    !pathname.startsWith('/api/auth/') &&
+    !pathname.startsWith('/api/ai/') &&
+    !pathname.startsWith('/api/projects') &&
+    !pathname.startsWith('/api/employers') &&
+    !pathname.includes('/preview');
+
+  const beforeMutationSnapshot = isQueueableOfflineMutation
+    ? (structuredClone(db) as unknown as Record<string, unknown>)
+    : null;
+
   const autoUndoSpec = resolveAutoUndoSpec(method, pathname);
   const snapshot =
     autoUndoSpec && currentUserObj && ['admin', 'operator'].includes(currentUserObj.role)
@@ -994,6 +993,23 @@ export async function handleStaticApiRequest<T>(url: string, options: RequestIni
       currentUserObj?.fullName || currentUserObj?.username || 'system',
     );
   }
+
+  if (beforeMutationSnapshot) {
+    try {
+      const recordVersions = await getProjectRecordVersions(activeProjectId);
+      const diffs = extractCollectionRecordDiffs(
+        beforeMutationSnapshot,
+        db as unknown as Record<string, unknown>,
+        recordVersions,
+      );
+      if (diffs.length > 0) {
+        await enqueueProjectMutations(activeProjectId, diffs);
+      }
+    } catch {
+      // Do not fail user mutation if background queue capture encounters an edge case
+    }
+  }
+
   if (result === null || result === undefined || typeof result !== 'object') {
     return result;
   }

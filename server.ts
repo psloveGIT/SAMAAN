@@ -11,7 +11,6 @@ import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import type { Content, FunctionDeclaration, Part } from '@google/genai';
-import { createServer as createViteServer } from 'vite';
 import {
   appUserToAuthenticatedUser,
   appUserToStoredUser,
@@ -51,11 +50,12 @@ import type { ImportScope } from './src/server/csvImporter.ts';
 import { createEmptyCategories, normKey, projectManager, SamaanStore } from './src/server/store.ts';
 import {
   checkDatabaseHealth,
+  closePool,
   deleteGlobalLogFromDb,
   listGlobalLogsFromDb,
   upsertGlobalLogInDb,
 } from './src/server/db.ts';
-import { isValidImageValue, resolveSafeUploadFilePath } from './src/server/fileStorage.ts';
+import { isValidImageValue, resolveSafeUploadFilePath, saveBase64Attachment } from './src/server/fileStorage.ts';
 import {
   executeProjectSync,
   executeProjectSyncResolve,
@@ -638,16 +638,18 @@ async function startServer() {
   await authRepository.init({ mode: projectManager.getStorageMode() });
 
   const app = express();
+  // Trust the immediate reverse proxy (Nginx) so req.ip, req.secure, express-rate-limit,
+  // client IP audit logs, and Secure HttpOnly cookies work accurately in production.
   app.set('trust proxy', 1);
   app.disable('x-powered-by');
 
   const isProduction = process.env.NODE_ENV === 'production';
 
-  // Hardened security headers via Helmet (preserve Vite SPA & preview compatibility)
+  // Hardened security headers via Helmet (preserve Vite SPA & AI Studio iframe preview in dev)
   app.use(
     helmet({
       contentSecurityPolicy: false,
-      frameguard: false,
+      frameguard: isProduction ? { action: 'deny' } : false,
       crossOriginEmbedderPolicy: false,
       referrerPolicy: { policy: 'strict-origin-when-cross-origin' },
     }),
@@ -936,6 +938,57 @@ async function startServer() {
     res.setHeader('Content-Disposition', `inline; filename="${resolved.filename}"`);
     res.setHeader('Cache-Control', 'private, max-age=86400');
     res.sendFile(resolved.diskPath);
+  });
+
+  app.post('/api/files/:projectId', async (req: AuthedRequest, res: Response) => {
+    const access = await verifyUserProjectAccess(req, req.params.projectId);
+    if (!access.ok) {
+      res.status(access.status).json({ error: access.error });
+      return;
+    }
+    if (!['admin', 'operator'].includes(access.user.role)) {
+      res.status(403).json({
+        error: errMsg(req, 'سطح دسترسی برای بارگذاری فایل پیوست کافی نیست', 'Insufficient permissions to upload attachments'),
+      });
+      return;
+    }
+
+    const body = (req.body || {}) as {
+      dataUrl?: string;
+      base64?: string;
+      mimeType?: string;
+    };
+    const payload = typeof body.dataUrl === 'string' && body.dataUrl.trim()
+      ? body.dataUrl.trim()
+      : typeof body.base64 === 'string' && body.base64.trim()
+        ? body.base64.trim()
+        : '';
+
+    if (!payload) {
+      res.status(400).json({
+        error: errMsg(req, 'محتوای فایل پیوست ارسال نشده است', 'Attachment payload is required'),
+      });
+      return;
+    }
+
+    try {
+      const saved = saveBase64Attachment({
+        projectId: access.projectId,
+        base64OrDataUrl: payload,
+        mimeTypeHint: typeof body.mimeType === 'string' ? body.mimeType : undefined,
+      });
+      res.status(201).json({
+        ok: true,
+        url: saved.url,
+        filename: saved.filename,
+        mimeType: saved.mimeType,
+        sizeBytes: saved.sizeBytes,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : errMsg(req, 'فایل پیوست نامعتبر است', 'Invalid attachment file'),
+      });
+    }
   });
 
   // ---------------- CONFLICT-AWARE OFFLINE SYNC ----------------
@@ -10967,6 +11020,7 @@ self.addEventListener('activate', (event) => {
 });`);
     });
 
+    const { createServer: createViteServer } = await import('vite');
     const hmrDisabled = process.env.DISABLE_HMR === 'true';
     const vite = await createViteServer({
       server: {
@@ -11018,10 +11072,16 @@ self.addEventListener('activate', (event) => {
             if (
               base === 'index.html' ||
               base === 'sw.js' ||
+              base === 'registerSW.js' ||
               base === 'manifest.webmanifest' ||
               base === 'app-version.json'
             ) {
               res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate');
+            } else if (
+              filePath.includes(`${path.sep}assets${path.sep}`) &&
+              /\.[a-z0-9_-]{6,}\.(js|css|woff2?|png|svg|ico)$/i.test(base)
+            ) {
+              res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
             }
           },
         }),
@@ -11036,6 +11096,26 @@ self.addEventListener('activate', (event) => {
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`SAMAAN server running at http://0.0.0.0:${PORT}`);
   });
+
+  // Graceful shutdown for Docker / systemd container stops
+  let shuttingDown = false;
+  const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[server] Received ${signal}, shutting down gracefully...`);
+    httpServer.close(async () => {
+      try {
+        await closePool();
+      } catch (err) {
+        console.error('[server] Error closing PostgreSQL pool:', err);
+      } finally {
+        process.exit(0);
+      }
+    });
+    setTimeout(() => process.exit(1), 10_000).unref();
+  };
+  process.once('SIGTERM', () => gracefulShutdown('SIGTERM'));
+  process.once('SIGINT', () => gracefulShutdown('SIGINT'));
 }
 
 function queryLimit(val: unknown): number {

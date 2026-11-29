@@ -1,0 +1,122 @@
+# ==============================================================================
+# SAMAAN Production Docker Compose Stack — https://samaanapp.ir
+# 4 isolated services on private bridge network `samaan_internal`:
+#   1. postgres : PostgreSQL 16 Alpine (private internal network ONLY; port 5432 NOT exposed)
+#   2. app      : SAMAAN Express + self-hosted React PWA (non-root Node 20 Alpine)
+#   3. nginx    : Reverse proxy with TLS, Certbot volumes, strict headers & 25M upload limit
+#   4. backup   : Hourly encrypted pg_dump + /app/uploads backup cron with 7d/30d retention
+# ==============================================================================
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: samaan_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+      POSTGRES_USER: ${POSTGRES_USER:?POSTGRES_USER must be set in .env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      TZ: Asia/Tehran
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    networks:
+      - samaan_internal
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: samaan_app
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-3000}
+      SAMAAN_STORAGE_MODE: postgres
+      SAMAAN_UPLOADS_DIR: /app/uploads
+    volumes:
+      - samaan_uploads:/app/uploads
+      - samaan_data:/app/data
+    expose:
+      - "3000"
+    networks:
+      - samaan_internal
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "const p=process.env.PORT||'3000';fetch('http://127.0.0.1:'+p+'/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1));",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 25s
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: samaan_nginx
+    restart: unless-stopped
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      # For initial Certbot SSL certificate issuance before certificates exist on the VPS,
+      # temporarily mount ./nginx/samaanapp-http-init.conf:/etc/nginx/conf.d/default.conf:ro
+      # then switch back to ./nginx/samaanapp-https.conf after obtaining certificates.
+      - ./nginx/samaanapp-https.conf:/etc/nginx/conf.d/default.conf:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/www/certbot:/var/www/certbot:ro
+    networks:
+      - samaan_internal
+
+  backup:
+    build:
+      context: .
+      dockerfile: Dockerfile.backup
+    container_name: samaan_backup
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    env_file:
+      - .env
+    environment:
+      PGHOST: postgres
+      PGPORT: 5432
+      PGUSER: ${POSTGRES_USER:?POSTGRES_USER must be set in .env}
+      PGDATABASE: ${POSTGRES_DB:?POSTGRES_DB must be set in .env}
+      PGPASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be set in .env}
+      BACKUP_ENCRYPTION_KEY: ${BACKUP_ENCRYPTION_KEY:?BACKUP_ENCRYPTION_KEY must be set in .env}
+      SAMAAN_UPLOADS_DIR: /app/uploads
+      BACKUP_ROOT: /backups
+      TZ: Asia/Tehran
+    volumes:
+      - samaan_uploads:/app/uploads:ro
+      - ./server-backups:/backups
+      - ./scripts/backup-hourly.sh:/usr/local/bin/backup-hourly.sh:ro
+    networks:
+      - samaan_internal
+
+networks:
+  samaan_internal:
+    driver: bridge
+
+volumes:
+  pg_data:
+  samaan_uploads:
+  samaan_data:
