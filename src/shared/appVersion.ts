@@ -16,11 +16,28 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.25.0';
-export const APP_BUILD_ID = '2026.06.14-1';
-export const APP_RELEASED_AT = '2026-06-14';
+export const APP_VERSION = '2.26.0';
+export const APP_BUILD_ID = '2026.06.15-1';
+export const APP_RELEASED_AT = '2026-06-15';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.26.0',
+    buildId: '2026.06.15-1',
+    releasedAt: '2026-06-15',
+    titleFa: 'معرفی عمومی سامانه سامان در صفحه ورود، پارامتر پویا TYPE در پیامک OTP سامانه sms.ir و حذف پروژه‌های پیش‌فرض نمونه MD1، MD2 و MD3',
+    titleEn: 'Public Platform Overview on Landing/Login Page, Dynamic sms.ir Verify API TYPE Parameter & Removal of Legacy Default Placeholder Projects',
+    changesFa: [
+      'به‌روزرسانی عنوان HTML صفحه به «سامانه سامان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی» و افزودن بخش معرفی رسمی و عمومی «سامانه سامان» در کنار فرم ورود (قابل مشاهده بدون نیاز به ورود به حساب کاربری) شامل معرفی خدمات واقعی سامانه بدون هیچ عبارت آزمایشی یا در حال ساخت',
+      'افزودن Enum و نگاشت دقیق پارامتر پویا TYPE برای ارسال پیامک الگوی sms.ir (POST https://api.sms.ir/v1/send/verify) همراه با پارامتر CODE برای ۷ عملیات استاندارد (ثبتنام، ورود، تغییر رمز، بازیابی رمز، تغییر شماره، عملیات حساس و دعوتنامه) جهت حفظ پیامک در یک صفحه استاندارد ۷۰ کاراکتری فارسی',
+      'حذف کامل ۳ پروژه پیش‌فرض نمونه (MD1-DEFAULT، MD2-DEFAULT و MD3-DEFAULT) از بذرگذاری سرور، پایگاه‌داده، موتور آفلاین کلاینت و فهرست ثبت‌نام، و حفظ پروژه نکا به‌عنوان پروژه پیش‌فرض فعال',
+    ],
+    changesEn: [
+      'Updated the HTML page title to "سامانه سامان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی" and added a formal, publicly visible "سامانه سامان" introduction and real services overview alongside the sign-in panel without requiring authentication',
+      'Added a strict SmsOtpActionType enum and short Persian TYPE label mapping for the sms.ir Verify API (sending both TYPE and CODE parameters across all 7 OTP action types to stay within a single 70-character Persian SMS page)',
+      'Removed the 3 legacy placeholder default projects from MD1, MD2, and MD3 across PostgreSQL seeding, JSON registry, offline client storage, and registration catalog while retaining the built-in Neka project',
+    ],
+  },
   {
     version: '2.25.0',
     buildId: '2026.06.14-1',

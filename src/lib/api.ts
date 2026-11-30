@@ -174,23 +174,25 @@ if (typeof window !== 'undefined') {
 }
 
 const ACTIVE_PROJECT_KEY = 'samaan_active_project_v1';
+const FALLBACK_PROJECT_ID = 'neka-md1';
 
 export function getActiveProjectId(): string {
   try {
     if (typeof localStorage !== 'undefined') {
       const val = (localStorage.getItem(ACTIVE_PROJECT_KEY) || '').trim();
-      if (val) return val;
+      if (val && val !== 'default' && val !== 'default-md2' && val !== 'default-md3') return val;
     }
   } catch {
     // Ignore storage errors
   }
-  return 'default';
+  return FALLBACK_PROJECT_ID;
 }
 
 export function setActiveProjectId(projectId: string): void {
   try {
     if (typeof localStorage !== 'undefined') {
-      localStorage.setItem(ACTIVE_PROJECT_KEY, (projectId || 'default').trim() || 'default');
+      const clean = (projectId || '').trim();
+      localStorage.setItem(ACTIVE_PROJECT_KEY, clean || FALLBACK_PROJECT_ID);
     }
   } catch {
     // Ignore storage errors

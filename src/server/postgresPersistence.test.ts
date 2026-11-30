@@ -7,6 +7,7 @@ import type { Pool, PoolClient, QueryResult } from 'pg';
 import type { UserAccount } from '../shared/types.ts';
 import {
   DEFAULT_SEED_PROJECTS,
+  REMOVED_LEGACY_DEFAULT_PROJECT_IDS,
   resolveMigrationSqlPath,
   resolveStorageMode,
 } from './db.ts';
@@ -315,12 +316,23 @@ test('001_init.sql enforces strict 1:N employers -> projects FK (ON DELETE RESTR
   assert.match(sql, /ON project_records\s*\(updated_at\)/i);
   assert.match(sql, /CREATE TABLE IF NOT EXISTS global_logs/i);
 
-  // Verify 4 default seeded projects (MD1 default, Neka under MD1, MD2 default, MD3 default)
-  assert.equal(DEFAULT_SEED_PROJECTS.length, 4);
+  // Verify placeholder MD1/MD2/MD3 default projects are removed and only Neka under MD1 is seeded
+  assert.equal(DEFAULT_SEED_PROJECTS.length, 1);
   assert.deepEqual(
     DEFAULT_SEED_PROJECTS.map((p) => p.employerId),
-    ['mapna-md1', 'mapna-md1', 'mapna-md2', 'mapna-md3'],
+    ['mapna-md1'],
   );
+  assert.deepEqual(
+    [...REMOVED_LEGACY_DEFAULT_PROJECT_IDS],
+    ['default', 'default-md2', 'default-md3'],
+  );
+  for (const removedId of REMOVED_LEGACY_DEFAULT_PROJECT_IDS) {
+    assert.equal(
+      DEFAULT_SEED_PROJECTS.some((p) => p.id === removedId),
+      false,
+      `Legacy placeholder project "${removedId}" must not be seeded`,
+    );
+  }
   const nekaSeed = DEFAULT_SEED_PROJECTS.find((p) => p.id === 'neka-md1');
   assert.ok(nekaSeed, 'Built-in Neka project must be seeded');
   assert.equal(nekaSeed.name, 'نکا');

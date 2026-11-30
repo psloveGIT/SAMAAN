@@ -264,7 +264,7 @@ export const ProjectManagerModal: React.FC<ProjectManagerModalProps> = ({
                   const isActive = p.id === activeProjectId;
                   const isEditing = isSuperuser && editingId === p.id;
                   const isConfirmingDel = isSuperuser && confirmDeleteId === p.id;
-                  const isDefault = Boolean(p.isDefault || p.id === 'default');
+                  const isDefault = Boolean(p.isDefault);
                   const resolvedEmp = resolveEmployerProfile(p, employers);
 
                   return (

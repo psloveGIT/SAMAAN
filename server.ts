@@ -36,7 +36,8 @@ import {
 } from './src/server/auth.ts';
 import type { AuthedRequest, StoredUser } from './src/server/auth.ts';
 import { captchaService } from './src/server/captcha.ts';
-import { sendPatternOtpSms } from './src/server/smsService.ts';
+import { sendPatternOtpSms, SmsOtpActionType } from './src/server/smsService.ts';
+import { NEKA_PROJECT_ID } from './src/shared/nekaProject.ts';
 import {
   detectCsvScope,
   inspectMatrixColumns,
@@ -618,7 +619,7 @@ function sanitizeRequestAttachments(raw: unknown): DeveloperRequestAttachment[] 
 const projectAsyncStorage = new AsyncLocalStorage<SamaanStore>();
 
 function activeProjectStore(): SamaanStore {
-  return projectAsyncStorage.getStore() || projectManager.getStore('default');
+  return projectAsyncStorage.getStore() || projectManager.getStore(NEKA_PROJECT_ID);
 }
 
 const store = new Proxy({} as SamaanStore, {
@@ -810,7 +811,7 @@ async function startServer() {
       const rawProjectHeader = String(req.headers['x-samaan-project'] || '').trim();
       const rawToken = getSessionCookie(req);
 
-      let resolvedProjectId = projectManager.resolveProjectId(rawProjectHeader || 'default');
+      let resolvedProjectId = projectManager.resolveProjectId(rawProjectHeader || NEKA_PROJECT_ID);
       let projectAccessDenied = false;
 
       if (rawToken) {
@@ -1106,7 +1107,7 @@ async function startServer() {
   app.get('/api/projects', (req: AuthedRequest, res: Response) => {
     const rawProject = String(req.headers['x-samaan-project'] || '').trim();
     if (!req.user) {
-      res.json({ projects: [], activeProjectId: 'default' });
+      res.json({ projects: [], activeProjectId: NEKA_PROJECT_ID });
       return;
     }
     const allProjects = projectManager.listProjects();
@@ -1675,7 +1676,7 @@ async function startServer() {
       { ...userRecord, lastLoginAt: new Date().toISOString() },
       assignedProjectIds,
     );
-    const auditProjectId = assignedProjectIds[0] || 'default';
+    const auditProjectId = assignedProjectIds[0] || NEKA_PROJECT_ID;
     const auditStore = projectManager.getStore(auditProjectId);
     auditStore.addAudit({
       user: sanitizeUser(storedView),
@@ -2010,6 +2011,7 @@ async function startServer() {
         phone: phoneCheck.normalized,
         code: otp.code,
         purpose: 'LOGIN',
+        actionType: SmsOtpActionType.LOGIN,
       });
       res.json({
         ok: true,
@@ -2257,6 +2259,7 @@ async function startServer() {
         phone: validated.data.phone,
         code: otp.code,
         purpose: 'REGISTER',
+        actionType: SmsOtpActionType.REGISTER,
       });
       res.json({
         ok: true,

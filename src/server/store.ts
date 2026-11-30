@@ -56,12 +56,14 @@ import {
   ensureAuthSecretInDb,
   getPool,
   isDefaultProjectId,
+  isRemovedLegacyDefaultProjectId,
   resolveStorageMode,
   runMigrations,
   seedDefaultEmployersAndProjects,
   withTransaction,
   type StorageMode,
 } from './db.ts';
+import { NEKA_PROJECT_ID } from '../shared/nekaProject.ts';
 import { extractAttachmentsInRecord } from './fileStorage.ts';
 import {
   ALL_PROJECT_COLLECTIONS,
@@ -1184,7 +1186,7 @@ function ensureDefaultProjectsInList(
   for (const p of existing) {
     if (p && p.id) {
       const cleanId = sanitizeProjectId(p.id);
-      if (!cleanId) continue;
+      if (!cleanId || isRemovedLegacyDefaultProjectId(cleanId)) continue;
       const cleanAbbr = sanitizePlantAbbreviation(p.plantAbbreviation);
       const pos: PlantAbbreviationPosition =
         p.plantAbbreviationPosition === 'before_number' ? 'before_number' : 'prefix';
@@ -1389,7 +1391,10 @@ export class ProjectManager {
           projects,
           employers,
         };
-        if (rawEmployers.length !== employers.length || rawList.length !== projects.length) {
+        const idsChanged =
+          rawList.length !== projects.length ||
+          rawList.some((p, idx) => p?.id !== projects[idx]?.id);
+        if (rawEmployers.length !== employers.length || idsChanged) {
           this.saveRegistryDataJson(loaded);
         }
         return loaded;
@@ -1443,7 +1448,7 @@ export class ProjectManager {
     if (clean && this.registry.projects.some((p) => p.id === clean)) {
       return clean;
     }
-    return this.registry.projects[0]?.id || 'default';
+    return this.registry.projects[0]?.id || NEKA_PROJECT_ID;
   }
 
   public getStore(rawProjectId?: string | null): SamaanStore {

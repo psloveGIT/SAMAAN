@@ -205,7 +205,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const resolved =
         res.activeProjectId && list.some((p) => p.id === res.activeProjectId)
           ? res.activeProjectId
-          : list[0]?.id || 'default';
+          : list[0]?.id || 'neka-md1';
       persistActiveProjectId(resolved);
       setActiveProjectIdState(resolved);
     } catch {
@@ -239,7 +239,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             : visibleProjects.some((p) => p.id === storedProject)
               ? storedProject
               : visibleProjects[0].id
-          : projRes?.activeProjectId || storedProject || 'default';
+          : projRes?.activeProjectId || storedProject || 'neka-md1';
       if (projRes) {
         setProjects(visibleProjects);
         persistActiveProjectId(resolvedProject);
@@ -307,7 +307,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const switchProject = useCallback(
     async (projectId: string) => {
-      const target = (projectId || 'default').trim() || 'default';
+      const target = (projectId || 'neka-md1').trim() || 'neka-md1';
       persistActiveProjectId(target);
       setActiveProjectIdState(target);
       await refreshAuth();
@@ -386,9 +386,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           method: 'DELETE',
         },
       );
-      setProjects((res.projects || []).map((p) => ({ ...p })));
+      const remaining = (res.projects || []).map((p) => ({ ...p }));
+      setProjects(remaining);
       if (activeProjectId === id) {
-        await switchProject('default');
+        await switchProject(remaining[0]?.id || 'neka-md1');
       }
     },
     [activeProjectId, switchProject],

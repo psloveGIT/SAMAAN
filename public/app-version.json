@@ -1,27 +1,42 @@
 {
-  "version": "2.25.0",
-  "buildId": "2026.06.14-1",
-  "releasedAt": "2026-06-14",
+  "version": "2.26.0",
+  "buildId": "2026.06.15-1",
+  "releasedAt": "2026-06-15",
   "latestRelease": {
-    "version": "2.25.0",
-    "buildId": "2026.06.14-1",
-    "releasedAt": "2026-06-14",
-    "titleFa": "پروژه پیش‌فرض نکا با ۶ فرم اختصاصی ایزوله، فیلدهای شماره ابتدا و انتهای کابل در جزئیات تجهیزات و رفع باگ‌های داشبورد و کسری",
-    "titleEn": "Built-in Neka Project with 6 Isolated Official Forms, Cable Start/End Fields in Detailed Equipment & Dashboard/Shortage Bug Fixes",
+    "version": "2.26.0",
+    "buildId": "2026.06.15-1",
+    "releasedAt": "2026-06-15",
+    "titleFa": "معرفی عمومی سامانه سامان در صفحه ورود، پارامتر پویا TYPE در پیامک OTP سامانه sms.ir و حذف پروژه‌های پیش‌فرض نمونه MD1، MD2 و MD3",
+    "titleEn": "Public Platform Overview on Landing/Login Page, Dynamic sms.ir Verify API TYPE Parameter & Removal of Legacy Default Placeholder Projects",
     "changesFa": [
-      "رفع باگ‌های داشبورد و جزئیات تجهیزات: حذف کارت تکراری «اقلام آسیب‌دیده ثبت‌شده» از داشبورد تحلیلی و اصلاح عبارت «دارای کسری و یا آسیب» در نوار خلاصه ثبت جزئیات تجهیزات به «دارای کسری:»",
-      "افزودن فیلدهای اختیاری «شماره ابتدا» و «شماره انتها» در پنجره‌های ثبت و ویرایش جزئیات تجهیزات (با ذخیره‌سازی کامل سرور و آفلاین) که به‌محض تشخیص خودکار یا تایپ عبارت «Cable» یا «کابل» در کادر «شرح کلی» به‌طور خودکار نمایان می‌شوند",
-      "افزودن پروژه پیش‌فرض «نکا» (کد NEKA، شماره قرارداد 1401-430-1-027، مخفف نیروگاه NK به‌صورت پیشوند) زیرمجموعه کارفرمای مپنا توسعه یک (MD1) به‌طور یکپارچه در سرور PostgreSQL و موتور آفلاین کلاینت",
-      "پیاده‌سازی ۶ فرم رسمی اختصاصی پروژه نکا با ایزوله‌سازی ۱۰۰ درصدی (بدون هیچ‌گونه نمایش یا اثرگذاری در سایر پروژه‌ها و کارفرماها): برچسب انبارش کالا (MD1EX-FQP02/16-01 با ردیف‌های Quantity، (FOR CABLE)START و END)، دعوتنامه OPI (MD1EX-FQP02/02-03-NK با دو لوگو و ۵ ستون امضای تفکیک‌شده)، رسید مصرف مستقیم کالا (MD1EX-FQP02/11-04-NK)، صورتجلسه ورود به کارگاه (MD1EX-FQP02/15-01-02-NK با شماره مجوز حراست، حذف کاربرد کالا و بخش امضاهای نکا)، صورتجلسه OPI (MD1EX-FQP02/06-03-NK) و گزارش مغایرت MER (MD1EX-FQP02/12-04-NK)"
+      "به‌روزرسانی عنوان HTML صفحه به «سامانه سامان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی» و افزودن بخش معرفی رسمی و عمومی «سامانه سامان» در کنار فرم ورود (قابل مشاهده بدون نیاز به ورود به حساب کاربری) شامل معرفی خدمات واقعی سامانه بدون هیچ عبارت آزمایشی یا در حال ساخت",
+      "افزودن Enum و نگاشت دقیق پارامتر پویا TYPE برای ارسال پیامک الگوی sms.ir (POST https://api.sms.ir/v1/send/verify) همراه با پارامتر CODE برای ۷ عملیات استاندارد (ثبتنام، ورود، تغییر رمز، بازیابی رمز، تغییر شماره، عملیات حساس و دعوتنامه) جهت حفظ پیامک در یک صفحه استاندارد ۷۰ کاراکتری فارسی",
+      "حذف کامل ۳ پروژه پیش‌فرض نمونه (MD1-DEFAULT، MD2-DEFAULT و MD3-DEFAULT) از بذرگذاری سرور، پایگاه‌داده، موتور آفلاین کلاینت و فهرست ثبت‌نام، و حفظ پروژه نکا به‌عنوان پروژه پیش‌فرض فعال"
     ],
     "changesEn": [
-      "Fixed Dashboard and Detailed Equipment bugs: removed the duplicate \"Recorded Damaged Items\" card from Dashboard and renamed the Detailed Equipment summary label from \"With Shortage / Damage\" to \"With Shortage:\" (\"دارای کسری:\")",
-      "Added optional Cable Start No. (\"شماره ابتدا\") and Cable End No. (\"شماره انتها\") inputs in both Create and Edit Detailed Equipment modals (persisted on server and offline engine), automatically shown whenever General Description is inferred or entered as \"Cable\" or \"کابل\"",
-      "Seeded the built-in Neka (\"نکا\") default project under MAPNA MD1 (contractRef 1401-430-1-027, prefix plant abbreviation NK, code NEKA) across both PostgreSQL/JSON server and client offline engine",
-      "Implemented 6 strictly isolated Neka-only official forms (never exposed in any other project or employer): Storage Label (MD1EX-FQP02/16-01 with Quantity, (FOR CABLE)START & END), OPI Invitation (MD1EX-FQP02/02-03-NK with dual logos & 5 separated signature columns), Direct Consumption Receipt (MD1EX-FQP02/11-04-NK), Site Entry Minutes (MD1EX-FQP02/15-01-02-NK with Security Permit No., no Goods Usage & Neka signatory block), OPI Minutes (MD1EX-FQP02/06-03-NK), and Material Exceptions Report (MD1EX-FQP02/12-04-NK)"
+      "Updated the HTML page title to \"سامانه سامان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی\" and added a formal, publicly visible \"سامانه سامان\" introduction and real services overview alongside the sign-in panel without requiring authentication",
+      "Added a strict SmsOtpActionType enum and short Persian TYPE label mapping for the sms.ir Verify API (sending both TYPE and CODE parameters across all 7 OTP action types to stay within a single 70-character Persian SMS page)",
+      "Removed the 3 legacy placeholder default projects from MD1, MD2, and MD3 across PostgreSQL seeding, JSON registry, offline client storage, and registration catalog while retaining the built-in Neka project"
     ]
   },
   "changelog": [
+    {
+      "version": "2.26.0",
+      "buildId": "2026.06.15-1",
+      "releasedAt": "2026-06-15",
+      "titleFa": "معرفی عمومی سامانه سامان در صفحه ورود، پارامتر پویا TYPE در پیامک OTP سامانه sms.ir و حذف پروژه‌های پیش‌فرض نمونه MD1، MD2 و MD3",
+      "titleEn": "Public Platform Overview on Landing/Login Page, Dynamic sms.ir Verify API TYPE Parameter & Removal of Legacy Default Placeholder Projects",
+      "changesFa": [
+        "به‌روزرسانی عنوان HTML صفحه به «سامانه سامان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی» و افزودن بخش معرفی رسمی و عمومی «سامانه سامان» در کنار فرم ورود (قابل مشاهده بدون نیاز به ورود به حساب کاربری) شامل معرفی خدمات واقعی سامانه بدون هیچ عبارت آزمایشی یا در حال ساخت",
+        "افزودن Enum و نگاشت دقیق پارامتر پویا TYPE برای ارسال پیامک الگوی sms.ir (POST https://api.sms.ir/v1/send/verify) همراه با پارامتر CODE برای ۷ عملیات استاندارد (ثبتنام، ورود، تغییر رمز، بازیابی رمز، تغییر شماره، عملیات حساس و دعوتنامه) جهت حفظ پیامک در یک صفحه استاندارد ۷۰ کاراکتری فارسی",
+        "حذف کامل ۳ پروژه پیش‌فرض نمونه (MD1-DEFAULT، MD2-DEFAULT و MD3-DEFAULT) از بذرگذاری سرور، پایگاه‌داده، موتور آفلاین کلاینت و فهرست ثبت‌نام، و حفظ پروژه نکا به‌عنوان پروژه پیش‌فرض فعال"
+      ],
+      "changesEn": [
+        "Updated the HTML page title to \"سامانه سامان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی\" and added a formal, publicly visible \"سامانه سامان\" introduction and real services overview alongside the sign-in panel without requiring authentication",
+        "Added a strict SmsOtpActionType enum and short Persian TYPE label mapping for the sms.ir Verify API (sending both TYPE and CODE parameters across all 7 OTP action types to stay within a single 70-character Persian SMS page)",
+        "Removed the 3 legacy placeholder default projects from MD1, MD2, and MD3 across PostgreSQL seeding, JSON registry, offline client storage, and registration catalog while retaining the built-in Neka project"
+      ]
+    },
     {
       "version": "2.25.0",
       "buildId": "2026.06.14-1",

@@ -2,14 +2,19 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Building2,
   CheckCircle2,
+  ClipboardCheck,
+  Database,
   Eye,
   EyeOff,
+  FileSpreadsheet,
   Globe,
   KeyRound,
+  Layers,
   Lock,
   Mail,
   MessageSquareCode,
   Moon,
+  PackageCheck,
   Phone,
   RefreshCw,
   ShieldCheck,
@@ -550,41 +555,167 @@ export const AuthGate: React.FC = () => {
     </div>
   );
 
+  const platformServices = useMemo(
+    () =>
+      isFa
+        ? [
+            {
+              icon: PackageCheck,
+              text: 'ثبت و ردیابی کامل محموله‌ها، پکینگ‌لیست‌ها و مشخصات فنی تجهیزات نیروگاهی در مراحل در راه، کلی و جزئیات',
+            },
+            {
+              icon: FileSpreadsheet,
+              text: 'صدور و چاپ فرم‌های رسمی انبار و بازرسی از جمله صورتجلسه ورود به کارگاه، دعوتنامه و صورتجلسه گشایش (OPI)، گزارش مغایرت (MER)، رسید مصرف مستقیم، حواله انبار، ارجاع مازاد، موازنه مواد و برچسب انبارش',
+            },
+            {
+              icon: ClipboardCheck,
+              text: 'کنترل دقیق موجودی کارفرما و پیمانکار، ثبت کسری و آسیب‌دیدگی، جایگزینی تجهیزات و انبارگردانی دوره‌ای',
+            },
+            {
+              icon: Layers,
+              text: 'مدیریت چندپروژه‌ای و چندکارفرمایی با سطح دسترسی تفکیک‌شده کاربران، ورود پیامکی امن و تایید دو مرحله‌ای',
+            },
+            {
+              icon: Database,
+              text: 'کارکرد پایدار آنلاین و آفلاین با ذخیره‌سازی چندلایه، پشتیبان‌گیری خودکار و همگام‌سازی بدون تداخل',
+            },
+          ]
+        : [
+            {
+              icon: PackageCheck,
+              text: 'End-to-end tracking of shipments, packing lists, and power plant equipment across Transit, General, and Detailed registers.',
+            },
+            {
+              icon: FileSpreadsheet,
+              text: 'Official warehouse and inspection forms including Site Entry Minutes, OPI Invitation & Minutes, Material Exceptions Report (MER), Direct Consumption Voucher, Material Issue Voucher, Surplus Return, Balance of Material, and Storage Labels.',
+            },
+            {
+              icon: ClipboardCheck,
+              text: 'Accurate employer and contractor inventory control, shortage/damage reconciliation, equipment substitution, and periodic stocktaking.',
+            },
+            {
+              icon: Layers,
+              text: 'Multi-project, multi-employer role-based access control (RBAC) with SMS OTP verification and offline TOTP two-factor security.',
+            },
+            {
+              icon: Database,
+              text: 'Resilient online and offline operation with multi-layer local storage, automated backups, and conflict-safe server synchronization.',
+            },
+          ],
+    [isFa],
+  );
+
   return (
     <div
       dir={isFa ? 'rtl' : 'ltr'}
-      className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col justify-center items-center p-4 sm:p-6"
+      className="min-h-[100dvh] bg-[var(--bg-canvas)] text-[var(--text-primary)] flex flex-col justify-center items-center px-4 py-6 sm:px-6 sm:py-10"
     >
-      <div className="w-full max-w-lg rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden">
-        {/* Top Brand Header */}
-        <div className="px-6 pt-5 pb-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 flex items-center justify-between gap-3">
-          <SamaanLogo size="md" showWordmark showSubtitle />
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => setLanguage(isFa ? 'en' : 'fa')}
-              title={isFa ? 'English' : 'فارسی'}
-              className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs font-semibold flex items-center gap-1"
-            >
-              <Globe className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
-              <span>{isFa ? 'EN' : 'فا'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setTheme(prefs.theme === 'light' ? 'dark' : 'light')}
-              title={prefs.theme === 'light' ? 'Dark Mode' : 'Light Mode'}
-              className="h-8 w-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] flex items-center justify-center"
-            >
-              {prefs.theme === 'light' ? (
-                <Moon className="w-3.5 h-3.5" />
-              ) : (
-                <Sun className="w-3.5 h-3.5 text-amber-400" />
-              )}
-            </button>
-          </div>
-        </div>
+      <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch">
+        {/* Publicly Visible Formal Platform Introduction Section (No Login Required) */}
+        <section
+          aria-labelledby="samaan-landing-title"
+          data-testid="landing-platform-intro"
+          className="lg:col-span-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 sm:p-8 flex flex-col justify-between gap-6"
+        >
+          <div className="space-y-5">
+            <div className="flex items-center justify-between gap-3 pb-4 border-b border-[var(--border-subtle)]">
+              <SamaanLogo size="lg" showWordmark showSubtitle />
+              <span
+                dir="ltr"
+                className="text-xs font-mono font-semibold text-[var(--text-muted)] tracking-wide"
+              >
+                samaanapp.ir
+              </span>
+            </div>
 
-        <div className="p-6 space-y-5">
+            <div className="space-y-2.5">
+              <h1
+                id="samaan-landing-title"
+                className="text-2xl sm:text-[28px] font-extrabold tracking-tight text-[var(--text-primary)] leading-snug"
+              >
+                {isFa ? 'سامانه سامان' : 'SAMAAN Platform'}
+              </h1>
+              <p className="text-sm font-semibold text-[var(--accent-primary)] leading-relaxed">
+                {isFa
+                  ? 'بستر جامع مدیریت انبار، تدارکات و کنترل تجهیزات پروژه‌های نیروگاهی'
+                  : 'Comprehensive Power Plant Warehouse, Procurement & Equipment Control Platform'}
+              </p>
+              <p className="text-[13.5px] text-[var(--text-secondary)] leading-7">
+                {isFa
+                  ? 'سامانه سامان بستر تخصصی مدیریت یکپارچه انبارها، ردیابی محموله‌ها و کنترل تجهیزات در پروژه‌های نیروگاهی است که فرآیندهای ورود کالا، گشایش و بازرسی بسته‌ها، کنترل موجودی کارفرما و پیمانکار و صدور اسناد رسمی انبارداری را به‌صورت متمرکز و دقیق در اختیار تیم‌های اجرایی قرار می‌دهد.'
+                  : 'SAMAAN is an enterprise platform for unified warehouse management, shipment tracking, and equipment control across power plant projects—centralizing site arrival, package inspection, stock accounting, exception reporting, and official documentation.'}
+              </p>
+            </div>
+
+            <div className="space-y-3 pt-1">
+              <h2 className="text-xs font-bold text-[var(--text-primary)] tracking-wide">
+                {isFa ? 'خدمات و قابلیت‌های اصلی سامانه' : 'Core Platform Services'}
+              </h2>
+              <ul className="space-y-2.5">
+                {platformServices.map((item, idx) => {
+                  const Icon = item.icon;
+                  return (
+                    <li key={idx} className="flex items-start gap-2.5">
+                      <span className="mt-0.5 w-6 h-6 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--accent-primary)] flex items-center justify-center shrink-0">
+                        <Icon className="w-3.5 h-3.5" />
+                      </span>
+                      <span className="text-[13px] text-[var(--text-secondary)] leading-6">
+                        {item.text}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            </div>
+          </div>
+
+          <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <span>
+              {isFa
+                ? 'دسترسی به سامانه ویژه کارشناسان، انبارداران و مدیران تاییدشده پروژه‌های نیروگاهی است.'
+                : 'Platform access is restricted to verified power plant warehouse specialists and project managers.'}
+            </span>
+          </div>
+        </section>
+
+        {/* Authentication Card Column */}
+        <div className="lg:col-span-6 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-sm overflow-hidden flex flex-col">
+          {/* Top Brand Header */}
+          <div className="px-6 pt-5 pb-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/40 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-sm font-extrabold text-[var(--text-primary)] truncate">
+                {isFa ? 'ورود و ثبت‌نام کاربران' : 'User Sign In & Access Request'}
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)] mt-0.5 truncate">
+                {isFa ? 'احراز هویت امن با رمز عبور یا پیامک یک‌بارمصرف' : 'Secure login via password or SMS OTP'}
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setLanguage(isFa ? 'en' : 'fa')}
+                title={isFa ? 'English' : 'فارسی'}
+                className="h-8 px-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs font-semibold flex items-center gap-1"
+              >
+                <Globe className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+                <span>{isFa ? 'EN' : 'فا'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTheme(prefs.theme === 'light' ? 'dark' : 'light')}
+                title={prefs.theme === 'light' ? 'Dark Mode' : 'Light Mode'}
+                className="h-8 w-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] flex items-center justify-center"
+              >
+                {prefs.theme === 'light' ? (
+                  <Moon className="w-3.5 h-3.5" />
+                ) : (
+                  <Sun className="w-3.5 h-3.5 text-amber-400" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          <div className="p-6 space-y-5 flex-1">
           {/* First-Run Superuser Bootstrap (when no SUPERUSER is seeded via .env yet) */}
           {needsSetup ? (
             <form onSubmit={handleBootstrapSubmit} className="space-y-4" data-testid="superuser-bootstrap-form">
@@ -1327,6 +1458,18 @@ export const AuthGate: React.FC = () => {
               )}
             </>
           )}
+          </div>
+
+          <div className="px-6 py-4 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)]/30 flex items-center justify-between gap-2 text-xs text-[var(--text-muted)]">
+            <span className="flex items-center gap-1.5">
+              <ShieldCheck className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />
+              <span>
+                {isFa
+                  ? 'حفاظت‌شده با کپچا، پیامک OTP و تایید دو مرحله‌ای'
+                  : 'Protected with CAPTCHA, SMS OTP & 2FA'}
+              </span>
+            </span>
+          </div>
         </div>
       </div>
     </div>

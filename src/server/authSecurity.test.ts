@@ -16,7 +16,13 @@ import {
   verifyTotpCode,
 } from './auth.ts';
 import { CaptchaService } from './captcha.ts';
-import { sendPatternOtpSms } from './smsService.ts';
+import {
+  buildSmsIrVerifyPayload,
+  resolveSmsOtpTypeLabel,
+  sendPatternOtpSms,
+  SMS_OTP_TYPE_LABELS,
+  SmsOtpActionType,
+} from './smsService.ts';
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -118,12 +124,13 @@ test('Self-hosted CaptchaService is case-insensitive, single-use, and expires cl
   }
 });
 
-test('sendPatternOtpSms mock adapter works offline without external HTTP calls', async () => {
+test('sendPatternOtpSms mock adapter works offline without external HTTP calls and maps dynamic TYPE label', async () => {
   const res = await sendPatternOtpSms(
     {
       phone: '09120001122',
       code: '654321',
       purpose: 'REGISTER',
+      actionType: SmsOtpActionType.REGISTER,
     },
     {
       provider: 'mock',
@@ -133,7 +140,100 @@ test('sendPatternOtpSms mock adapter works offline without external HTTP calls',
   );
   assert.equal(res.sent, true);
   assert.equal(res.provider, 'mock');
+  assert.equal(res.actionType, SmsOtpActionType.REGISTER);
+  assert.equal(res.typeLabel, 'ثبتنام');
   assert.ok(res.messageId?.startsWith('mock-'));
+});
+
+test('SmsOtpActionType maps all 7 OTP actions to exact short Persian TYPE strings and sends TYPE + CODE to sms.ir verify API', async () => {
+  const expectedMappings: Array<[SmsOtpActionType, string]> = [
+    [SmsOtpActionType.REGISTER, 'ثبتنام'],
+    [SmsOtpActionType.LOGIN, 'ورود'],
+    [SmsOtpActionType.CHANGE_PASSWORD, 'تغییر رمز'],
+    [SmsOtpActionType.RESET_PASSWORD, 'بازیابی رمز'],
+    [SmsOtpActionType.CHANGE_PHONE, 'تغییر شماره'],
+    [SmsOtpActionType.SENSITIVE_ACTION, 'عملیات حساس'],
+    [SmsOtpActionType.INVITE, 'دعوتنامه'],
+  ];
+
+  assert.equal(Object.keys(SMS_OTP_TYPE_LABELS).length, 7);
+  for (const [actionType, expectedLabel] of expectedMappings) {
+    assert.equal(SMS_OTP_TYPE_LABELS[actionType], expectedLabel);
+    assert.equal(resolveSmsOtpTypeLabel(actionType), expectedLabel);
+
+    const payload = buildSmsIrVerifyPayload({
+      phone: '09123456789',
+      templateId: 123456,
+      actionType,
+      code: '482910',
+    });
+    assert.deepEqual(payload, {
+      mobile: '09123456789',
+      templateId: 123456,
+      parameters: [
+        { name: 'TYPE', value: expectedLabel },
+        { name: 'CODE', value: '482910' },
+      ],
+    });
+  }
+
+  // Fallback inference from legacy uppercase purpose strings
+  assert.equal(resolveSmsOtpTypeLabel('LOGIN'), 'ورود');
+  assert.equal(resolveSmsOtpTypeLabel('REGISTER'), 'ثبتنام');
+
+  // Verify live fetch request shape against https://api.sms.ir/v1/send/verify
+  const originalFetch = globalThis.fetch;
+  const capturedCalls: Array<{ url: string; headers: Record<string, string>; body: unknown }> = [];
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    capturedCalls.push({
+      url: String(input),
+      headers: (init?.headers || {}) as Record<string, string>,
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    });
+    return new Response(JSON.stringify({ status: 1, data: { messageId: 998877 } }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' },
+    });
+  }) as typeof fetch;
+
+  try {
+    for (const [actionType, expectedLabel] of expectedMappings) {
+      const result = await sendPatternOtpSms(
+        {
+          phone: '09123456789',
+          code: '135790',
+          actionType,
+        },
+        {
+          provider: 'smsir',
+          apiKey: 'test-smsir-key',
+          templateId: '777888',
+        },
+      );
+      assert.equal(result.sent, true);
+      assert.equal(result.provider, 'smsir');
+      assert.equal(result.actionType, actionType);
+      assert.equal(result.typeLabel, expectedLabel);
+      assert.equal(result.messageId, '998877');
+    }
+
+    assert.equal(capturedCalls.length, 7);
+    capturedCalls.forEach((call, index) => {
+      const [, expectedLabel] = expectedMappings[index];
+      assert.equal(call.url, 'https://api.sms.ir/v1/send/verify');
+      assert.equal(call.headers['X-API-KEY'], 'test-smsir-key');
+      assert.deepEqual(call.body, {
+        mobile: '09123456789',
+        templateId: 777888,
+        parameters: [
+          { name: 'TYPE', value: expectedLabel },
+          { name: 'CODE', value: '135790' },
+        ],
+      });
+    });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test('AuthRepository (JSON fallback) enforces Superuser seeding, Pending registration, M:N multi-project RBAC, SMS OTP, and session revocation', async () => {

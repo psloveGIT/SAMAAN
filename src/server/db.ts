@@ -20,36 +20,28 @@ export type GlobalLogType =
 const DEFAULT_SEED_TIMESTAMP = '2026-05-27T00:00:00.000Z';
 
 /**
- * Default built-in projects seeded on first boot — MD1 default, Neka (MD1), MD2 default, and MD3 default,
- * all linked via the 1:N `projects.employer_id -> employers(id)` foreign key.
+ * Legacy placeholder default project IDs previously seeded for MD1, MD2, and MD3.
+ * Removed per product requirements so only real built-in projects (Neka) and
+ * user-created projects appear under MD1/MD2/MD3.
+ */
+export const REMOVED_LEGACY_DEFAULT_PROJECT_IDS: ReadonlySet<string> = new Set([
+  'default',
+  'default-md2',
+  'default-md3',
+]);
+
+export function isRemovedLegacyDefaultProjectId(id: string | undefined | null): boolean {
+  const clean = (id || '').trim().toLowerCase();
+  return REMOVED_LEGACY_DEFAULT_PROJECT_IDS.has(clean);
+}
+
+/**
+ * Default built-in projects seeded on first boot — only Neka (`neka-md1` under `mapna-md1`),
+ * linked via the 1:N `projects.employer_id -> employers(id)` foreign key.
  */
 export const DEFAULT_SEED_PROJECTS: ProjectInfo[] = [
   {
-    id: 'default',
-    name: 'پروژه پیش‌فرض مپنا توسعه یک (MD1)',
-    code: 'MD1-DEFAULT',
-    employerId: 'mapna-md1',
-    isDefault: true,
-    createdAt: DEFAULT_SEED_TIMESTAMP,
-  },
-  {
     ...NEKA_DEFAULT_PROJECT,
-    createdAt: DEFAULT_SEED_TIMESTAMP,
-  },
-  {
-    id: 'default-md2',
-    name: 'پروژه پیش‌فرض مپنا توسعه دو (MD2)',
-    code: 'MD2-DEFAULT',
-    employerId: 'mapna-md2',
-    isDefault: true,
-    createdAt: DEFAULT_SEED_TIMESTAMP,
-  },
-  {
-    id: 'default-md3',
-    name: 'پروژه پیش‌فرض مپنا توسعه سه (MD3)',
-    code: 'MD3-DEFAULT',
-    employerId: 'mapna-md3',
-    isDefault: true,
     createdAt: DEFAULT_SEED_TIMESTAMP,
   },
 ];
@@ -229,6 +221,16 @@ export async function seedDefaultEmployersAndProjects(poolOverride?: Pool): Prom
         ],
       );
     }
+
+    // Remove legacy MD1/MD2/MD3 placeholder default projects if they have no stored records
+    await client.query(
+      `DELETE FROM projects p
+       WHERE p.id = ANY($1::text[])
+         AND NOT EXISTS (
+           SELECT 1 FROM project_records r WHERE r.project_id = p.id
+         )`,
+      [Array.from(REMOVED_LEGACY_DEFAULT_PROJECT_IDS)],
+    );
   }, poolOverride);
 }
 

@@ -239,7 +239,8 @@ interface StaticDatabase {
 
 const PROJECTS_REGISTRY_KEY = 'projects_registry';
 const EMPLOYERS_REGISTRY_KEY = 'employers_registry';
-const DEFAULT_PROJECT_ID = 'default';
+const DEFAULT_PROJECT_ID = NEKA_PROJECT_ID;
+const REMOVED_LEGACY_PROJECT_IDS = new Set(['default', 'default-md2', 'default-md3']);
 
 const DEFAULT_PREFERENCES: UserPreferences = {
   language: 'fa',
@@ -314,41 +315,26 @@ async function getProjects(): Promise<ProjectInfo[]> {
     }
   }
   if (Array.isArray(loaded) && loaded.length > 0) {
-    cachedProjects = loaded.map((p) => ({
+    const filtered = loaded.filter(
+      (p) => p && typeof p.id === 'string' && !REMOVED_LEGACY_PROJECT_IDS.has(p.id.trim().toLowerCase()),
+    );
+    cachedProjects = filtered.map((p) => ({
       ...p,
       contractRef: typeof p.contractRef === 'string' && p.contractRef.trim() ? p.contractRef.trim() : undefined,
       employerId: typeof p.employerId === 'string' && p.employerId.trim() ? p.employerId.trim() : DEFAULT_EMPLOYER_ID,
       employerConfig: sanitizeEmployerConfig(p.employerConfig),
     }));
-    if (!cachedProjects.some((p) => p.id === DEFAULT_PROJECT_ID)) {
-      cachedProjects.unshift({
-        id: DEFAULT_PROJECT_ID,
-        name: 'پروژه پیش‌فرض مپنا توسعه یک (MD1)',
-        code: 'MD1-DEFAULT',
-        contractRef: undefined,
-        employerId: DEFAULT_EMPLOYER_ID,
-        isDefault: true,
-        createdAt: new Date().toISOString(),
-      });
+    const hadRemoved = filtered.length !== loaded.length;
+    const addedNeka = !cachedProjects.some((p) => p.id === NEKA_PROJECT_ID);
+    if (addedNeka) {
+      cachedProjects.unshift({ ...NEKA_DEFAULT_PROJECT });
     }
-    if (!cachedProjects.some((p) => p.id === NEKA_PROJECT_ID)) {
-      cachedProjects.splice(1, 0, { ...NEKA_DEFAULT_PROJECT });
+    if (hadRemoved || addedNeka) {
       await saveProjects(cachedProjects);
     }
     return cachedProjects.map((p) => ({ ...p }));
   }
-  cachedProjects = [
-    {
-      id: DEFAULT_PROJECT_ID,
-      name: 'پروژه پیش‌فرض مپنا توسعه یک (MD1)',
-      code: 'MD1-DEFAULT',
-      contractRef: undefined,
-      employerId: DEFAULT_EMPLOYER_ID,
-      isDefault: true,
-      createdAt: new Date().toISOString(),
-    },
-    { ...NEKA_DEFAULT_PROJECT },
-  ];
+  cachedProjects = [{ ...NEKA_DEFAULT_PROJECT }];
   await saveProjects(cachedProjects);
   return cachedProjects.map((p) => ({ ...p }));
 }
