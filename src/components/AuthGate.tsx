@@ -633,7 +633,7 @@ export const AuthGate: React.FC = () => {
                 id="samaan-landing-title"
                 className="text-2xl sm:text-[28px] font-extrabold tracking-tight text-[var(--text-primary)] leading-snug"
               >
-                {isFa ? 'سامانه سامان' : 'SAMAAN Platform'}
+                {isFa ? 'سامانه سمان' : 'SAMAAN Platform'}
               </h1>
               <p className="text-sm font-semibold text-[var(--accent-primary)] leading-relaxed">
                 {isFa
@@ -642,7 +642,7 @@ export const AuthGate: React.FC = () => {
               </p>
               <p className="text-[13.5px] text-[var(--text-secondary)] leading-7">
                 {isFa
-                  ? 'سامانه سامان بستر تخصصی مدیریت یکپارچه انبارها، ردیابی محموله‌ها و کنترل تجهیزات در پروژه‌های نیروگاهی است که فرآیندهای ورود کالا، گشایش و بازرسی بسته‌ها، کنترل موجودی کارفرما و پیمانکار و صدور اسناد رسمی انبارداری را به‌صورت متمرکز و دقیق در اختیار تیم‌های اجرایی قرار می‌دهد.'
+                  ? 'سامانه سمان بستر تخصصی مدیریت یکپارچه انبارها، ردیابی محموله‌ها و کنترل تجهیزات در پروژه‌های نیروگاهی است که فرآیندهای ورود کالا، گشایش و بازرسی بسته‌ها، کنترل موجودی کارفرما و پیمانکار و صدور اسناد رسمی انبارداری را به‌صورت متمرکز و دقیق در اختیار تیم‌های اجرایی قرار می‌دهد.'
                   : 'SAMAAN is an enterprise platform for unified warehouse management, shipment tracking, and equipment control across power plant projects—centralizing site arrival, package inspection, stock accounting, exception reporting, and official documentation.'}
               </p>
             </div>

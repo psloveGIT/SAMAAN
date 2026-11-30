@@ -231,7 +231,7 @@ test('Web Crypto AES-GCM + PBKDF2 encryption roundtrips and rejects wrong projec
   const secret = 'test-session-secret-0123456789abcdef';
   const payload = JSON.stringify({
     projectId: 'proj-mapna-1',
-    general: [{ id: 'g1', packingListNo: 'PL-900', notes: 'تست رمزنگاری سامانه سامان' }],
+    general: [{ id: 'g1', packingListNo: 'PL-900', notes: 'تست رمزنگاری سامانه سمان' }],
   });
 
   const encrypted = await encryptPayloadAesGcm(payload, secret, 'proj-mapna-1');
