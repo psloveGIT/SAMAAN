@@ -1,25 +1,38 @@
 {
-  "version": "2.26.0",
-  "buildId": "2026.06.15-1",
+  "version": "2.26.1",
+  "buildId": "2026.06.15-2",
   "releasedAt": "2026-06-15",
   "latestRelease": {
-    "version": "2.26.0",
-    "buildId": "2026.06.15-1",
+    "version": "2.26.1",
+    "buildId": "2026.06.15-2",
     "releasedAt": "2026-06-15",
-    "titleFa": "معرفی عمومی سامانه سمان در صفحه ورود، پارامتر پویا TYPE در پیامک OTP سامانه sms.ir و حذف پروژه‌های پیش‌فرض نمونه MD1، MD2 و MD3",
-    "titleEn": "Public Platform Overview on Landing/Login Page, Dynamic sms.ir Verify API TYPE Parameter & Removal of Legacy Default Placeholder Projects",
+    "titleFa": "ساده‌سازی غیرفنی بخش «پشتیبان‌گیری و بازیابی» برای کاربران عادی و حفظ جزئیات فنی ویژه مدیر ارشد",
+    "titleEn": "Role-Aware Simplification of Backup & Restore Storage Status (Plain Copy for Regular Users, Technical Diagnostics for Superuser)",
     "changesFa": [
-      "به‌روزرسانی عنوان HTML صفحه به «سامانه سمان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی» و افزودن بخش معرفی رسمی و عمومی «سامانه سمان» در کنار فرم ورود (قابل مشاهده بدون نیاز به ورود به حساب کاربری) شامل معرفی خدمات واقعی سامانه بدون هیچ عبارت آزمایشی یا در حال ساخت",
-      "افزودن Enum و نگاشت دقیق پارامتر پویا TYPE برای ارسال پیامک الگوی sms.ir (POST https://api.sms.ir/v1/send/verify) همراه با پارامتر CODE برای ۷ عملیات استاندارد (ثبتنام، ورود، تغییر رمز، بازیابی رمز، تغییر شماره، عملیات حساس و دعوتنامه) جهت حفظ پیامک در یک صفحه استاندارد ۷۰ کاراکتری فارسی",
-      "حذف کامل ۳ پروژه پیش‌فرض نمونه (MD1-DEFAULT، MD2-DEFAULT و MD3-DEFAULT) از بذرگذاری سرور، پایگاه‌داده، موتور آفلاین کلاینت و فهرست ثبت‌نام، و حفظ پروژه نکا به‌عنوان پروژه پیش‌فرض فعال"
+      "بازنویسی تیتر و توضیحات بخش «حفاظت خودکار از اطلاعات پروژه و ذخیره‌سازی امن روی دستگاه» به زبان ساده فارسی و حذف نام‌های داخلی و اصطلاحات فنی (مانند samaan_project_<id>، IndexedDB، OPFS، AES-GCM و localStorage) برای خوانایی بهتر",
+      "تفکیک نمایش وضعیت لایه‌های ذخیره‌سازی، توضیحات پشتیبان‌گیری ۱۵ دقیقه‌ای و فهرست نسخه‌های ذخیره‌شده بر اساس نقش کاربر: نمایش ساده و شفاف برای کاربران عادی، و حفظ جزئیات فنی لایه‌ها، نام فایل‌های رمزنگاری‌شده و دکمه بازیابی مستقیم از آینه OPFS به‌صورت اختصاصی برای مدیر ارشد سامانه"
     ],
     "changesEn": [
-      "Updated the HTML page title to \"سامانه سمان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی\" and added a formal, publicly visible \"سامانه سمان\" introduction and real services overview alongside the sign-in panel without requiring authentication",
-      "Added a strict SmsOtpActionType enum and short Persian TYPE label mapping for the sms.ir Verify API (sending both TYPE and CODE parameters across all 7 OTP action types to stay within a single 70-character Persian SMS page)",
-      "Removed the 3 legacy placeholder default projects from MD1, MD2, and MD3 across PostgreSQL seeding, JSON registry, offline client storage, and registration catalog while retaining the built-in Neka project"
+      "Rewrote the Project Data Protection heading and description in Backup & Restore into clear, non-technical language without internal database or browser API identifiers",
+      "Applied role-aware visibility across storage status tiles, 15-minute backup descriptions, and local snapshot rows: plain human-readable labels for regular users, while keeping technical storage diagnostics, encrypted mirror filenames, and OPFS recovery exclusively for the Superuser"
     ]
   },
   "changelog": [
+    {
+      "version": "2.26.1",
+      "buildId": "2026.06.15-2",
+      "releasedAt": "2026-06-15",
+      "titleFa": "ساده‌سازی غیرفنی بخش «پشتیبان‌گیری و بازیابی» برای کاربران عادی و حفظ جزئیات فنی ویژه مدیر ارشد",
+      "titleEn": "Role-Aware Simplification of Backup & Restore Storage Status (Plain Copy for Regular Users, Technical Diagnostics for Superuser)",
+      "changesFa": [
+        "بازنویسی تیتر و توضیحات بخش «حفاظت خودکار از اطلاعات پروژه و ذخیره‌سازی امن روی دستگاه» به زبان ساده فارسی و حذف نام‌های داخلی و اصطلاحات فنی (مانند samaan_project_<id>، IndexedDB، OPFS، AES-GCM و localStorage) برای خوانایی بهتر",
+        "تفکیک نمایش وضعیت لایه‌های ذخیره‌سازی، توضیحات پشتیبان‌گیری ۱۵ دقیقه‌ای و فهرست نسخه‌های ذخیره‌شده بر اساس نقش کاربر: نمایش ساده و شفاف برای کاربران عادی، و حفظ جزئیات فنی لایه‌ها، نام فایل‌های رمزنگاری‌شده و دکمه بازیابی مستقیم از آینه OPFS به‌صورت اختصاصی برای مدیر ارشد سامانه"
+      ],
+      "changesEn": [
+        "Rewrote the Project Data Protection heading and description in Backup & Restore into clear, non-technical language without internal database or browser API identifiers",
+        "Applied role-aware visibility across storage status tiles, 15-minute backup descriptions, and local snapshot rows: plain human-readable labels for regular users, while keeping technical storage diagnostics, encrypted mirror filenames, and OPFS recovery exclusively for the Superuser"
+      ]
+    },
     {
       "version": "2.26.0",
       "buildId": "2026.06.15-1",

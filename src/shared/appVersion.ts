@@ -16,11 +16,26 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.26.0';
-export const APP_BUILD_ID = '2026.06.15-1';
+export const APP_VERSION = '2.26.1';
+export const APP_BUILD_ID = '2026.06.15-2';
 export const APP_RELEASED_AT = '2026-06-15';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.26.1',
+    buildId: '2026.06.15-2',
+    releasedAt: '2026-06-15',
+    titleFa: 'ساده‌سازی غیرفنی بخش «پشتیبان‌گیری و بازیابی» برای کاربران عادی و حفظ جزئیات فنی ویژه مدیر ارشد',
+    titleEn: 'Role-Aware Simplification of Backup & Restore Storage Status (Plain Copy for Regular Users, Technical Diagnostics for Superuser)',
+    changesFa: [
+      'بازنویسی تیتر و توضیحات بخش «حفاظت خودکار از اطلاعات پروژه و ذخیره‌سازی امن روی دستگاه» به زبان ساده فارسی و حذف نام‌های داخلی و اصطلاحات فنی (مانند samaan_project_<id>، IndexedDB، OPFS، AES-GCM و localStorage) برای خوانایی بهتر',
+      'تفکیک نمایش وضعیت لایه‌های ذخیره‌سازی، توضیحات پشتیبان‌گیری ۱۵ دقیقه‌ای و فهرست نسخه‌های ذخیره‌شده بر اساس نقش کاربر: نمایش ساده و شفاف برای کاربران عادی، و حفظ جزئیات فنی لایه‌ها، نام فایل‌های رمزنگاری‌شده و دکمه بازیابی مستقیم از آینه OPFS به‌صورت اختصاصی برای مدیر ارشد سامانه',
+    ],
+    changesEn: [
+      'Rewrote the Project Data Protection heading and description in Backup & Restore into clear, non-technical language without internal database or browser API identifiers',
+      'Applied role-aware visibility across storage status tiles, 15-minute backup descriptions, and local snapshot rows: plain human-readable labels for regular users, while keeping technical storage diagnostics, encrypted mirror filenames, and OPFS recovery exclusively for the Superuser',
+    ],
+  },
   {
     version: '2.26.0',
     buildId: '2026.06.15-1',
