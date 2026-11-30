@@ -383,8 +383,45 @@ export async function apiRequest<T>(
 
   const contentType = res.headers.get('content-type') || '';
   if (!contentType.includes('application/json')) {
-    if (isSyncRoute) {
-      throw new ApiError('Invalid non-JSON response from sync endpoint', res.status || 502);
+    const snippet = await res.text().catch(() => '');
+    const status = res.status || 502;
+    const isProxyOrServerError = status >= 400;
+
+    // Never silently drop heavy/sync routes or HTTP 4xx/5xx proxy error pages (e.g. Nginx 413/502/504)
+    // into local offline fallback — otherwise huge imports silently queue 25,000+ offline mutations!
+    if (isSyncRoute || isHeavyRoute || isAiRoute || isProxyOrServerError) {
+      recordDiagnosticEvent({
+        kind: 'api_error',
+        severity: 'error',
+        message: `Non-JSON API Response (${status}): ${options.method || 'GET'} ${url}`,
+        details: `content-type="${contentType || 'none'}" snippet="${snippet.replace(/\s+/g, ' ').slice(0, 180)}"`,
+      });
+      const lang = getActiveLang();
+      if (status === 413) {
+        throw new ApiError(
+          lang === 'en'
+            ? 'Request payload exceeded the server limit (HTTP 413). Data will be split into smaller batches.'
+            : 'حجم بسته ارسالی بیش از سقف مجاز سرور بود (خطای ۴۱۳). لطفاً با بسته‌های کوچک‌تر مجدداً تلاش کنید.',
+          413,
+          'PAYLOAD_TOO_LARGE',
+        );
+      }
+      if (status === 502 || status === 503 || status === 504) {
+        throw new ApiError(
+          lang === 'en'
+            ? `Server gateway temporarily unavailable (HTTP ${status}). Retrying automatically or please try again shortly.`
+            : `سرور یا درگاه شبکه موقتاً پاسخ نداد (خطای ${status}). تلاش مجدد به‌صورت خودکار انجام می‌شود یا چند لحظه دیگر مجدداً امتحان کنید.`,
+          status,
+          'GATEWAY_TIMEOUT',
+        );
+      }
+      throw new ApiError(
+        lang === 'en'
+          ? `Unexpected non-JSON response from server (HTTP ${status}). Please verify server availability.`
+          : `پاسخ نامعتبر (غیر JSON) از سرور دریافت شد (کد وضعیت ${status}). لطفاً وضعیت اتصال سرور را بررسی کنید.`,
+        status,
+        isSyncRoute ? 'SYNC_NON_JSON_RESPONSE' : 'NON_JSON_RESPONSE',
+      );
     }
     return runFallback<T>(url, options, 'static_host');
   }
@@ -394,8 +431,16 @@ export async function apiRequest<T>(
   try {
     data = text ? JSON.parse(text) : null;
   } catch {
-    if (isSyncRoute) {
-      throw new ApiError('Malformed JSON response from sync endpoint', res.status || 502);
+    const status = res.status || 502;
+    if (isSyncRoute || isHeavyRoute || status >= 400) {
+      const lang = getActiveLang();
+      throw new ApiError(
+        lang === 'en'
+          ? `Malformed JSON response from server (HTTP ${status}).`
+          : `پاسخ ناقص از سرور دریافت شد (کد وضعیت ${status}). لطفاً دوباره تلاش کنید.`,
+        status,
+        isSyncRoute ? 'SYNC_MALFORMED_JSON' : 'MALFORMED_JSON',
+      );
     }
     return runFallback<T>(url, options, 'static_host');
   }

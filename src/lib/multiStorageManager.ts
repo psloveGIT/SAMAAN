@@ -18,6 +18,7 @@ import {
   ALL_SYNC_COLLECTIONS,
   LAYER3_MAX_BYTES,
   MAX_AUTO_BACKUPS_PER_PROJECT,
+  buildSyncQueueKey,
   capSummaryUnderLimit,
   coalesceSyncMutation,
   computeFastChecksum,
@@ -1422,7 +1423,7 @@ export async function listSyncQueue(projectId: string): Promise<QueuedSyncMutati
       }
       resolve(rows.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt)));
     };
-    const timer = setTimeout(() => finish([]), 3000);
+    const timer = setTimeout(() => finish([]), 20000);
     try {
       const tx = db.transaction(STORE_SYNC_QUEUE, 'readonly');
       const req = tx.objectStore(STORE_SYNC_QUEUE).getAll();
@@ -1435,8 +1436,31 @@ export async function listSyncQueue(projectId: string): Promise<QueuedSyncMutati
 }
 
 export async function getSyncQueueCount(projectId: string): Promise<number> {
-  const list = await listSyncQueue(projectId);
-  return list.length;
+  const db = await openProjectDb(projectId);
+  if (!db) return 0;
+  return new Promise<number>((resolve) => {
+    let settled = false;
+    const finish = (count: number) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        db.close();
+      } catch {
+        // ignore
+      }
+      resolve(count);
+    };
+    const timer = setTimeout(() => finish(0), 5000);
+    try {
+      const tx = db.transaction(STORE_SYNC_QUEUE, 'readonly');
+      const req = tx.objectStore(STORE_SYNC_QUEUE).count();
+      req.onsuccess = () => finish(typeof req.result === 'number' ? req.result : 0);
+      req.onerror = () => finish(0);
+    } catch {
+      finish(0);
+    }
+  });
 }
 
 async function replaceSyncQueue(projectId: string, nextQueue: QueuedSyncMutation[]): Promise<void> {
@@ -1487,8 +1511,19 @@ export async function enqueueProjectMutations(
     return listSyncQueue(projectId);
   }
   const cleanId = sanitizeProjectKey(projectId);
-  let queue = await listSyncQueue(cleanId);
-  for (const item of incoming) {
+  const existingQueue = await listSyncQueue(cleanId);
+
+  // O(N) Map-based coalescing (avoids O(N^2) array cloning/findIndex on 25,000+ row imports)
+  const queueMap = new Map<string, QueuedSyncMutation>();
+  for (const existing of existingQueue) {
+    queueMap.set(existing.id, existing);
+  }
+
+  const keysToPut = new Set<string>();
+  const keysToDelete = new Set<string>();
+
+  for (let i = 0; i < incoming.length; i += 1) {
+    const item = incoming[i];
     let attachmentRefs: QueuedAttachmentRef[] | undefined;
     if (item.action === 'upsert' && item.data && typeof item.data === 'object') {
       const extracted = await extractOfflineAttachmentsFromMutationData(
@@ -1501,7 +1536,10 @@ export async function enqueueProjectMutations(
         attachmentRefs = extracted;
       }
     }
-    queue = coalesceSyncMutation(queue, {
+
+    const key = buildSyncQueueKey(item.collection, item.recordId);
+    const existing = queueMap.get(key);
+    const coalescedList = coalesceSyncMutation(existing ? [existing] : [], {
       projectId: cleanId,
       collection: item.collection,
       recordId: item.recordId,
@@ -1510,17 +1548,107 @@ export async function enqueueProjectMutations(
       data: item.data,
       attachmentRefs,
     });
+
+    if (coalescedList.length === 0) {
+      queueMap.delete(key);
+      keysToPut.delete(key);
+      keysToDelete.add(key);
+    } else {
+      const merged = coalescedList[0];
+      queueMap.set(key, merged);
+      keysToDelete.delete(key);
+      keysToPut.add(key);
+    }
+
+    // Yield periodically on huge bulk imports so the UI remains responsive
+    if (i > 0 && i % 1000 === 0) {
+      await new Promise<void>((r) => setTimeout(r, 0));
+    }
   }
-  await replaceSyncQueue(cleanId, queue);
-  return queue;
+
+  const db = await openProjectDb(cleanId);
+  if (db) {
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_SYNC_QUEUE, 'readwrite');
+        const store = tx.objectStore(STORE_SYNC_QUEUE);
+        for (const delKey of keysToDelete) {
+          store.delete(delKey);
+        }
+        for (const putKey of keysToPut) {
+          const rec = queueMap.get(putKey);
+          if (rec) store.put(rec);
+        }
+        tx.oncomplete = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          resolve();
+        };
+        tx.onerror = () => {
+          try {
+            db.close();
+          } catch {
+            // ignore
+          }
+          resolve();
+        };
+      } catch {
+        resolve();
+      }
+    });
+  }
+
+  const resultQueue = Array.from(queueMap.values());
+  emitSyncQueueChange(cleanId, resultQueue.length);
+  return resultQueue;
 }
 
 export async function removeSyncQueueItems(projectId: string, ids: string[]): Promise<number> {
-  const idSet = new Set(ids);
-  const current = await listSyncQueue(projectId);
-  const remaining = current.filter((item) => !idSet.has(item.id));
-  await replaceSyncQueue(projectId, remaining);
-  return remaining.length;
+  if (!ids.length) {
+    return getSyncQueueCount(projectId);
+  }
+  const cleanId = sanitizeProjectKey(projectId);
+  const db = await openProjectDb(cleanId);
+  if (!db) return 0;
+
+  const remainingCount = await new Promise<number>((resolve) => {
+    let countResult = 0;
+    try {
+      const tx = db.transaction(STORE_SYNC_QUEUE, 'readwrite');
+      const store = tx.objectStore(STORE_SYNC_QUEUE);
+      for (const id of ids) {
+        store.delete(id);
+      }
+      const countReq = store.count();
+      countReq.onsuccess = () => {
+        countResult = typeof countReq.result === 'number' ? countReq.result : 0;
+      };
+      tx.oncomplete = () => {
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+        resolve(countResult);
+      };
+      tx.onerror = () => {
+        try {
+          db.close();
+        } catch {
+          // ignore
+        }
+        resolve(countResult);
+      };
+    } catch {
+      resolve(0);
+    }
+  });
+
+  emitSyncQueueChange(cleanId, remainingCount);
+  return remainingCount;
 }
 
 export async function clearSyncQueue(projectId: string): Promise<void> {

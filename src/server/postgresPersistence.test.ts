@@ -225,6 +225,24 @@ class FakePostgresPool {
       return { rows: [], rowCount: exists ? 0 : 1 } as unknown as QueryResult;
     }
 
+    if (/^SELECT r\.collection_name, r\.record_id, r\.data, r\.version, r\.deleted_at FROM project_records r JOIN UNNEST/i.test(q)) {
+      const [projectId, cols, recIds] = params as [string, string[], string[]];
+      const rows: Array<Record<string, unknown>> = [];
+      for (let i = 0; i < cols.length; i += 1) {
+        const row = this.records.get(this.makeKey(projectId, cols[i], recIds[i]));
+        if (row) {
+          rows.push({
+            collection_name: row.collection_name,
+            record_id: row.record_id,
+            data: row.data,
+            version: row.version,
+            deleted_at: row.deleted_at,
+          });
+        }
+      }
+      return { rows, rowCount: rows.length } as unknown as QueryResult;
+    }
+
     if (/^SELECT data, version, deleted_at FROM project_records WHERE project_id = \$1 AND collection_name = \$2 AND record_id = \$3/i.test(q)) {
       const [projectId, col, recId] = params as [string, string, string];
       const row = this.records.get(this.makeKey(projectId, col, recId));
@@ -232,6 +250,56 @@ class FakePostgresPool {
         rows: row ? [{ data: row.data, version: row.version, deleted_at: row.deleted_at }] : [],
         rowCount: row ? 1 : 0,
       } as unknown as QueryResult;
+    }
+
+    if (/^INSERT INTO project_records .* SELECT \$1, u\.col, u\.rid, u\.payload::jsonb/i.test(q)) {
+      if (this.failNextRecordWrite) {
+        this.failNextRecordWrite = false;
+        throw new Error('Simulated PostgreSQL write failure');
+      }
+      const [projectId, cols, recIds, payloads, actor] = params as [
+        string,
+        string[],
+        string[],
+        string[],
+        string,
+      ];
+      const rows: Array<{ collection_name: string; record_id: string; version: number }> = [];
+      for (let i = 0; i < cols.length; i += 1) {
+        const key = this.makeKey(projectId, cols[i], recIds[i]);
+        const prev = this.records.get(key);
+        const nextVersion = prev ? prev.version + 1 : 1;
+        this.records.set(key, {
+          project_id: projectId,
+          collection_name: cols[i],
+          record_id: recIds[i],
+          data: JSON.parse(payloads[i]),
+          version: nextVersion,
+          updated_by: actor,
+          deleted_at: null,
+        });
+        rows.push({ collection_name: cols[i], record_id: recIds[i], version: nextVersion });
+      }
+      return { rows, rowCount: rows.length } as unknown as QueryResult;
+    }
+
+    if (/^INSERT INTO project_records .* SELECT \$1, d\.col, d\.rid, '\{\}'::jsonb/i.test(q)) {
+      const [projectId, cols, recIds, actor] = params as [string, string[], string[], string];
+      const rows: Array<{ collection_name: string; record_id: string; version: number }> = [];
+      for (let i = 0; i < cols.length; i += 1) {
+        const key = this.makeKey(projectId, cols[i], recIds[i]);
+        this.records.set(key, {
+          project_id: projectId,
+          collection_name: cols[i],
+          record_id: recIds[i],
+          data: {},
+          version: 1,
+          updated_by: actor,
+          deleted_at: new Date().toISOString(),
+        });
+        rows.push({ collection_name: cols[i], record_id: recIds[i], version: 1 });
+      }
+      return { rows, rowCount: rows.length } as unknown as QueryResult;
     }
 
     if (/^INSERT INTO project_records/i.test(q)) {
@@ -274,6 +342,20 @@ class FakePostgresPool {
         deleted_at: isDeletedTombstone ? new Date().toISOString() : null,
       });
       return { rows: [{ version: nextVersion }], rowCount: 1 } as unknown as QueryResult;
+    }
+
+    if (/^UPDATE project_records r SET deleted_at = NOW\(\) .* FROM UNNEST/i.test(q)) {
+      const [projectId, cols, recIds, actor] = params as [string, string[], string[], string];
+      const rows: Array<{ collection_name: string; record_id: string; version: number }> = [];
+      for (let i = 0; i < cols.length; i += 1) {
+        const prev = this.records.get(this.makeKey(projectId, cols[i], recIds[i]));
+        if (!prev) continue;
+        prev.deleted_at = new Date().toISOString();
+        prev.version += 1;
+        prev.updated_by = actor;
+        rows.push({ collection_name: cols[i], record_id: recIds[i], version: prev.version });
+      }
+      return { rows, rowCount: rows.length } as unknown as QueryResult;
     }
 
     if (/^UPDATE project_records SET deleted_at = NOW\(\)/i.test(q)) {

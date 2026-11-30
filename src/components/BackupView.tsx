@@ -59,7 +59,16 @@ import {
   type ImportDeltaSummary,
 } from '../shared/importDelta.ts';
 import { formatIsoDate } from '../shared/jalali.ts';
-import { parseSpreadsheetFile, type StructuredSheetPayload } from '../shared/spreadsheetImport.ts';
+import {
+  chunkItemsByCountAndBytes,
+  chunkSpreadsheetMatrix,
+  executeWithRetry,
+} from '../shared/batchTransfer.ts';
+import {
+  parseSpreadsheetFile,
+  type SpreadsheetParseProgress,
+  type StructuredSheetPayload,
+} from '../shared/spreadsheetImport.ts';
 import type {
   CalendarMode,
   DatabaseSnapshot,
@@ -393,7 +402,16 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
   const [dirtyEditedTasks, setDirtyEditedTasks] = useState<Record<string, boolean>>({});
   const [mappingExpanded, setMappingExpanded] = useState(true);
   const [rowsConfirmed, setRowsConfirmed] = useState(false);
+  const [parsingFile, setParsingFile] = useState(false);
+  const [parseProgressText, setParseProgressText] = useState('');
   const [importing, setImporting] = useState(false);
+  const [commitProgress, setCommitProgress] = useState<{
+    label: string;
+    completed: number;
+    total: number;
+    currentBatch: number;
+    totalBatches: number;
+  } | null>(null);
   const [autoWorkbookResult, setAutoWorkbookResult] = useState<AutoWorkbookCommitSummary | null>(null);
 
   // Import Log & Rejected Records Recovery State (persisted per active project in sessionStorage)
@@ -493,28 +511,60 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
       if (matrix.length === 0 && !hasStruct) return;
       setLoadingTaskKey(taskKey);
       try {
+        const isLargeMatrix = matrix.length > 1500;
+        const previewMatrixPayload = isLargeMatrix
+          ? buildFastDetectionPayload(sheetNameParam, matrix, formulaMap)
+          : {
+              matrix,
+              ...(formulaMap && Object.keys(formulaMap).length > 0 ? { formulaMap } : {}),
+            };
+        const isLargeStruct = hasStruct && structPayload!.records.length > 1200;
+
         const res = await apiRequest<PreviewResponse>('/api/import/preview', {
           method: 'POST',
           body: JSON.stringify({
-            matrix,
-            ...(formulaMap && Object.keys(formulaMap).length > 0 ? { formulaMap } : {}),
-            ...(hasStruct ? { structuredRecords: structPayload!.records, sectionHint: structPayload!.sectionHint } : {}),
+            matrix: previewMatrixPayload.matrix,
+            ...(previewMatrixPayload.formulaMap ? { formulaMap: previewMatrixPayload.formulaMap } : {}),
+            ...(hasStruct
+              ? {
+                  structuredRecords: isLargeStruct
+                    ? structPayload!.records.slice(0, 1200)
+                    : structPayload!.records,
+                  sectionHint: structPayload!.sectionHint,
+                }
+              : {}),
             sheetName: sheetNameParam,
             scope: scopeVal,
             assumedCalendar: calVal,
             ...(explicitMapping ? { columnMapping: explicitMapping } : {}),
           }),
         });
-        setTaskPreviews((prev) => ({ ...prev, [taskKey]: res }));
-        if (res.columnInspection?.mapping || explicitMapping) {
+
+        const approxTotalRows = isLargeMatrix
+          ? Math.max(res.totalRows, Math.max(0, matrix.length - (res.columnInspection?.dataStartIndex || 1)))
+          : isLargeStruct
+            ? Math.max(res.totalRows, structPayload!.records.length)
+            : res.totalRows;
+
+        const normalizedRes: PreviewResponse =
+          isLargeMatrix || isLargeStruct
+            ? {
+                ...res,
+                totalRows: approxTotalRows,
+                parsedRowsTruncated: true,
+              }
+            : res;
+
+        setTaskPreviews((prev) => ({ ...prev, [taskKey]: normalizedRes }));
+        if (normalizedRes.columnInspection?.mapping || explicitMapping) {
           setTaskMappings((prev) => ({
             ...prev,
-            [taskKey]: res.columnInspection?.mapping || explicitMapping || {},
+            [taskKey]: normalizedRes.columnInspection?.mapping || explicitMapping || {},
           }));
         }
         setTaskEditedRows((prev) => ({
           ...prev,
-          [taskKey]: res.parsedRows || res.sample || [],
+          [taskKey]: normalizedRes.parsedRows || normalizedRes.sample || [],
         }));
         setDirtyEditedTasks((prev) => ({ ...prev, [taskKey]: false }));
       } catch (err) {
@@ -526,7 +576,7 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
     [notify, sheetsMap, sheetFormulasMap, structuredSheetsMap],
   );
 
-  // Step 0 -> Step 1: Parse file and ONLY ask user which sheet(s) to import (NEVER auto-preview/import Sheet 1!)
+  // Step 0 -> Step 1: Parse file in Web Worker (zero UI freeze) and ONLY ask user which sheet(s) to import
   const handleSelectDataFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -543,8 +593,32 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
     setRowsConfirmed(false);
     setCurrentFileFingerprint('');
     setPreviousUploadMatch(null);
+    setParsingFile(true);
+    setParseProgressText(
+      isFa ? 'در حال خواندن فایل در پس‌زمینه...' : 'Reading file in background...',
+    );
     try {
-      const parsed = await parseSpreadsheetFile(file);
+      const handleProgress = (progress: SpreadsheetParseProgress) => {
+        if (progress.phase === 'reading') {
+          setParseProgressText(
+            isFa ? 'در حال خواندن فایل ورودی...' : 'Reading input file...',
+          );
+        } else if (progress.phase === 'parsing_workbook') {
+          setParseProgressText(
+            isFa
+              ? 'در حال تحلیل ساختار شیت‌های فایل اکسل در پس‌زمینه (بدون توقف صفحه)...'
+              : 'Parsing Excel workbook structure in background...',
+          );
+        } else if (progress.phase === 'extracting_sheet') {
+          setParseProgressText(
+            isFa
+              ? `در حال استخراج شیت ${progress.sheetIndex.toLocaleString('fa-IR')} از ${progress.totalSheets.toLocaleString('fa-IR')}${progress.sheetName ? ` (${progress.sheetName})` : ''}...`
+              : `Extracting sheet ${progress.sheetIndex} of ${progress.totalSheets}${progress.sheetName ? ` (${progress.sheetName})` : ''}...`,
+          );
+        }
+      };
+
+      const parsed = await parseSpreadsheetFile(file, handleProgress);
       const nextStructMap = parsed.structuredSheets || {};
       const fingerprint = computeImportContentFingerprint(parsed.fileName, parsed.sheets);
       setCurrentFileFingerprint(fingerprint);
@@ -573,6 +647,9 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
             ? 'خطا در خواندن فایل ورودی.'
             : 'Failed to parse input file.',
       );
+    } finally {
+      setParsingFile(false);
+      setParseProgressText('');
     }
   };
 
@@ -916,16 +993,20 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
     setImportLogs((prev) => [entry, ...prev].slice(0, 20));
   };
 
-  // Step 3 Final Commit: executes ONLY user-confirmed (sheetName, scope) tasks in strict dependency order
+  // Step 3 Final Commit: executes ONLY user-confirmed (sheetName, scope) tasks in strict dependency order,
+  // automatically chunking large spreadsheets (> 1,000 rows or > 1.4 MB) with auto-retry and live progress bar
   const handleCommitWizardTasks = async () => {
     if (confirmedTasks.length === 0) return;
     const currentFile = fileName || (isFa ? 'فایل ورودی' : 'Uploaded File');
     setImporting(true);
+    setCommitProgress(null);
     try {
       const committedSections: AutoWorkbookCommitSummary['sections'] = [];
       const allRejected: ImportRejectedRecord[] = [];
+      const MAX_COLLECTED_REJECTS = 500;
 
-      for (const task of confirmedTasks) {
+      for (let taskIdx = 0; taskIdx < confirmedTasks.length; taskIdx += 1) {
+        const task = confirmedTasks[taskIdx];
         const matrix = sheetsMap[task.sheetName] || [];
         const formulaMap = sheetFormulasMap[task.sheetName];
         const structPayload = structuredSheetsMap[task.sheetName];
@@ -938,45 +1019,251 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
           Boolean(dirtyEditedTasks[task.taskKey]) &&
           !taskPreviews[task.taskKey]?.parsedRowsTruncated &&
           Boolean(edited && edited.length > 0);
+        const detectedHeaderRowCount = Math.max(
+          1,
+          taskPreviews[task.taskKey]?.columnInspection?.dataStartIndex || 1,
+        );
+        const taskScopeLabel = getScopeDisplayLabel(task.scope, isFa);
 
-        const res = await apiRequest<CommitResponse>('/api/import/commit', {
-          method: 'POST',
-          body: JSON.stringify({
-            matrix,
-            ...(formulaMap && Object.keys(formulaMap).length > 0 ? { formulaMap } : {}),
-            ...(hasStruct ? { structuredRecords: structPayload!.records, sectionHint: structPayload!.sectionHint } : {}),
-            sheetName: task.sheetName,
-            scope: task.scope,
-            assumedCalendar,
-            duplicateRecordPolicy: duplicatePolicy,
-            includeParserRejections: !isOp,
-            ...(!isOp && customMap ? { columnMapping: customMap } : {}),
-            ...(shouldSendEdited ? { editedRows: edited } : {}),
-          }),
-        });
+        const aggregatedRes: CommitResponse = {
+          scope: task.scope,
+          isOperational: isOp,
+          imported: 0,
+          replaced: 0,
+          skipped: 0,
+          unchangedSkipped: 0,
+          parseRejectedCount: 0,
+          blankRowsSkipped: 0,
+          transitAutoArrived: 0,
+          linkedGeneral: 0,
+          linkedDetailed: 0,
+          linkedTransit: 0,
+          warnings: [],
+          rejectedRecords: [],
+        };
 
-        if (res.rejectedRecords && res.rejectedRecords.length > 0) {
-          allRejected.push(...res.rejectedRecords);
+        const mergeChunkRes = (chunkRes: CommitResponse) => {
+          aggregatedRes.scope = chunkRes.scope;
+          aggregatedRes.imported += chunkRes.imported || 0;
+          aggregatedRes.replaced += chunkRes.replaced || 0;
+          aggregatedRes.skipped += chunkRes.skipped || 0;
+          aggregatedRes.unchangedSkipped =
+            (aggregatedRes.unchangedSkipped || 0) + (chunkRes.unchangedSkipped || 0);
+          aggregatedRes.parseRejectedCount =
+            (aggregatedRes.parseRejectedCount || 0) + (chunkRes.parseRejectedCount || 0);
+          aggregatedRes.blankRowsSkipped =
+            (aggregatedRes.blankRowsSkipped || 0) + (chunkRes.blankRowsSkipped || 0);
+          aggregatedRes.transitAutoArrived += chunkRes.transitAutoArrived || 0;
+          aggregatedRes.linkedGeneral =
+            (aggregatedRes.linkedGeneral || 0) + (chunkRes.linkedGeneral || 0);
+          aggregatedRes.linkedDetailed =
+            (aggregatedRes.linkedDetailed || 0) + (chunkRes.linkedDetailed || 0);
+          aggregatedRes.linkedTransit =
+            (aggregatedRes.linkedTransit || 0) + (chunkRes.linkedTransit || 0);
+          if (chunkRes.warnings?.length) {
+            const existingWarn = new Set(aggregatedRes.warnings || []);
+            for (const w of chunkRes.warnings) {
+              if (!existingWarn.has(w)) {
+                existingWarn.add(w);
+                aggregatedRes.warnings!.push(w);
+              }
+            }
+          }
+          if (chunkRes.rejectedRecords?.length && allRejected.length < MAX_COLLECTED_REJECTS) {
+            const room = MAX_COLLECTED_REJECTS - allRejected.length;
+            const slice = chunkRes.rejectedRecords.slice(0, room);
+            allRejected.push(...slice);
+            aggregatedRes.rejectedRecords!.push(...slice);
+          }
+        };
+
+        const canChunkMatrix = !shouldSendEdited && !hasStruct && matrix.length > 1;
+        const canChunkStruct = !shouldSendEdited && hasStruct && structPayload!.records.length > 1000;
+
+        if (canChunkMatrix) {
+          const chunks = chunkSpreadsheetMatrix(matrix, {
+            headerRowCount: detectedHeaderRowCount,
+            maxDataRows: 1000,
+            maxBytes: 1_400_000,
+            formulaMap,
+          });
+          const totalDataRows = Math.max(0, matrix.length - detectedHeaderRowCount);
+          let completedRows = 0;
+
+          for (let cIdx = 0; cIdx < chunks.length; cIdx += 1) {
+            const chunk = chunks[cIdx];
+            const batchNum = cIdx + 1;
+            const baseLabel =
+              chunks.length > 1
+                ? isFa
+                  ? `بخش «${taskScopeLabel}» — بسته ${batchNum.toLocaleString('fa-IR')} از ${chunks.length.toLocaleString('fa-IR')} (${completedRows.toLocaleString('fa-IR')} از ${totalDataRows.toLocaleString('fa-IR')} ردیف)`
+                  : `Section "${taskScopeLabel}" — batch ${batchNum}/${chunks.length} (${completedRows}/${totalDataRows} rows)`
+                : isFa
+                  ? `در حال ثبت بخش «${taskScopeLabel}»...`
+                  : `Importing section "${taskScopeLabel}"...`;
+
+            setCommitProgress({
+              label: baseLabel,
+              completed: completedRows,
+              total: Math.max(1, totalDataRows),
+              currentBatch: batchNum,
+              totalBatches: chunks.length,
+            });
+
+            const chunkRes = await executeWithRetry(
+              () =>
+                apiRequest<CommitResponse>('/api/import/commit', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    matrix: chunk.matrix,
+                    ...(chunk.formulaMap ? { formulaMap: chunk.formulaMap } : {}),
+                    sheetName: task.sheetName,
+                    scope: task.scope,
+                    assumedCalendar,
+                    duplicateRecordPolicy: duplicatePolicy,
+                    includeParserRejections: !isOp,
+                    ...(!isOp && customMap ? { columnMapping: customMap } : {}),
+                  }),
+                }),
+              {
+                maxRetries: 3,
+                baseDelayMs: 900,
+                onRetry: (attempt) => {
+                  setCommitProgress({
+                    label: isFa
+                      ? `خطای موقت در بسته ${batchNum.toLocaleString('fa-IR')} از ${chunks.length.toLocaleString('fa-IR')} — تلاش مجدد خودکار (${attempt.toLocaleString('fa-IR')} از ۳)...`
+                      : `Temporary error on batch ${batchNum}/${chunks.length} — retrying (${attempt}/3)...`,
+                    completed: completedRows,
+                    total: Math.max(1, totalDataRows),
+                    currentBatch: batchNum,
+                    totalBatches: chunks.length,
+                  });
+                },
+              },
+            );
+
+            mergeChunkRes(chunkRes);
+            completedRows += chunk.dataRowCount;
+            setCommitProgress({
+              label: baseLabel,
+              completed: completedRows,
+              total: Math.max(1, totalDataRows),
+              currentBatch: batchNum,
+              totalBatches: chunks.length,
+            });
+
+            if (cIdx < chunks.length - 1) {
+              await new Promise<void>((r) => setTimeout(r, 0));
+            }
+          }
+        } else if (canChunkStruct) {
+          const structChunks = chunkItemsByCountAndBytes(structPayload!.records, {
+            maxItems: 800,
+            maxBytes: 1_400_000,
+          });
+          const totalRecords = structPayload!.records.length;
+          let completedRecords = 0;
+
+          for (let cIdx = 0; cIdx < structChunks.length; cIdx += 1) {
+            const recChunk = structChunks[cIdx];
+            const batchNum = cIdx + 1;
+            const label = isFa
+              ? `بخش «${taskScopeLabel}» — بسته ${batchNum.toLocaleString('fa-IR')} از ${structChunks.length.toLocaleString('fa-IR')} (${completedRecords.toLocaleString('fa-IR')} از ${totalRecords.toLocaleString('fa-IR')} ردیف)`
+              : `Section "${taskScopeLabel}" — batch ${batchNum}/${structChunks.length} (${completedRecords}/${totalRecords} records)`;
+
+            setCommitProgress({
+              label,
+              completed: completedRecords,
+              total: Math.max(1, totalRecords),
+              currentBatch: batchNum,
+              totalBatches: structChunks.length,
+            });
+
+            const chunkRes = await executeWithRetry(
+              () =>
+                apiRequest<CommitResponse>('/api/import/commit', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    matrix: [],
+                    structuredRecords: recChunk,
+                    sectionHint: structPayload!.sectionHint,
+                    sheetName: task.sheetName,
+                    scope: task.scope,
+                    assumedCalendar,
+                    duplicateRecordPolicy: duplicatePolicy,
+                    includeParserRejections: !isOp,
+                  }),
+                }),
+              {
+                maxRetries: 3,
+                baseDelayMs: 900,
+              },
+            );
+
+            mergeChunkRes(chunkRes);
+            completedRecords += recChunk.length;
+            setCommitProgress({
+              label,
+              completed: completedRecords,
+              total: Math.max(1, totalRecords),
+              currentBatch: batchNum,
+              totalBatches: structChunks.length,
+            });
+          }
+        } else {
+          setCommitProgress({
+            label: isFa
+              ? `در حال ثبت بخش ${(taskIdx + 1).toLocaleString('fa-IR')} از ${confirmedTasks.length.toLocaleString('fa-IR')} («${taskScopeLabel}»)...`
+              : `Importing section ${taskIdx + 1}/${confirmedTasks.length} ("${taskScopeLabel}")...`,
+            completed: taskIdx,
+            total: confirmedTasks.length,
+            currentBatch: 1,
+            totalBatches: 1,
+          });
+
+          const singleRes = await executeWithRetry(
+            () =>
+              apiRequest<CommitResponse>('/api/import/commit', {
+                method: 'POST',
+                body: JSON.stringify({
+                  matrix,
+                  ...(formulaMap && Object.keys(formulaMap).length > 0 ? { formulaMap } : {}),
+                  ...(hasStruct ? { structuredRecords: structPayload!.records, sectionHint: structPayload!.sectionHint } : {}),
+                  sheetName: task.sheetName,
+                  scope: task.scope,
+                  assumedCalendar,
+                  duplicateRecordPolicy: duplicatePolicy,
+                  includeParserRejections: !isOp,
+                  ...(!isOp && customMap ? { columnMapping: customMap } : {}),
+                  ...(shouldSendEdited ? { editedRows: edited } : {}),
+                }),
+              }),
+            {
+              maxRetries: 3,
+              baseDelayMs: 900,
+            },
+          );
+          mergeChunkRes(singleRes);
         }
 
         recordLogSession(
-          res,
+          aggregatedRes,
           `${currentFile}${sheetNames.length > 1 ? ` [${task.sheetName}]` : ''}`,
           isFa,
         );
 
         committedSections.push({
           sheetName: task.sheetName,
-          scope: res.scope,
+          scope: aggregatedRes.scope,
           isOperational: isOp,
-          imported: res.imported,
-          replaced: res.replaced,
-          skipped: res.skipped,
-          unchangedSkipped: res.unchangedSkipped || 0,
-          linkedGeneral: res.linkedGeneral || 0,
-          linkedDetailed: res.linkedDetailed || 0,
-          linkedTransit: res.linkedTransit || res.transitAutoArrived || 0,
-          warnings: res.warnings || [],
+          imported: aggregatedRes.imported,
+          replaced: aggregatedRes.replaced,
+          skipped: aggregatedRes.skipped,
+          unchangedSkipped: aggregatedRes.unchangedSkipped || 0,
+          linkedGeneral: aggregatedRes.linkedGeneral || 0,
+          linkedDetailed: aggregatedRes.linkedDetailed || 0,
+          linkedTransit: aggregatedRes.linkedTransit || aggregatedRes.transitAutoArrived || 0,
+          warnings: aggregatedRes.warnings || [],
         });
       }
 
@@ -1053,9 +1340,14 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
       triggerAutoSnapshot(`Import (${committedSections.length} sections)`);
       onRestored();
     } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
+      if (err instanceof ApiError) {
+        notify('error', err.message);
+      } else if (err instanceof Error) {
+        notify('error', err.message);
+      }
     } finally {
       setImporting(false);
+      setCommitProgress(null);
     }
   };
 
@@ -1412,11 +1704,20 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
                   {isFa ? 'بستن فایل' : 'Close File'}
                 </button>
               )}
-              <label className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-1.5 cursor-pointer shadow-sm">
-                <Upload className="w-3.5 h-3.5" />
-                <span>{isFa ? 'انتخاب فایل اکسل / CSV / JSON' : 'Choose Excel / CSV / JSON'}</span>
+              <label
+                className={`h-9 px-4 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-1.5 shadow-sm ${
+                  parsingFile ? 'opacity-60 pointer-events-none' : 'cursor-pointer'
+                }`}
+              >
+                {parsingFile ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Upload className="w-3.5 h-3.5" />}
+                <span>
+                  {parsingFile
+                    ? isFa ? 'در حال خواندن فایل...' : 'Parsing File...'
+                    : isFa ? 'انتخاب فایل اکسل / CSV / JSON' : 'Choose Excel / CSV / JSON'}
+                </span>
                 <input
                   type="file"
+                  disabled={parsingFile}
                   accept=".xlsx,.xls,.ods,.csv,.tsv,.json,.txt"
                   onChange={handleSelectDataFile}
                   className="hidden"
@@ -1424,6 +1725,17 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
               </label>
             </div>
           </div>
+
+          {/* Non-blocking Web Worker File Parse Indicator */}
+          {parsingFile && (
+            <div
+              data-testid="excel-parse-progress"
+              className="flex items-center gap-2.5 px-4 py-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs font-semibold text-[var(--accent-primary)]"
+            >
+              <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+              <span>{parseProgressText || (isFa ? 'در حال خواندن فایل در پس‌زمینه...' : 'Parsing file in background...')}</span>
+            </div>
+          )}
 
           {/* Clean 3-Step Progress Indicator when a file is loaded */}
           {importStep > 0 && fileName && (
@@ -2213,7 +2525,7 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
                       {importing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <CheckCircle2 className="w-3.5 h-3.5" />}
                       <span>
                         {importing
-                          ? isFa ? 'در حال ثبت و ارتباط‌دهی...' : 'Importing...'
+                          ? isFa ? 'در حال ثبت بسته‌ای...' : 'Importing Batches...'
                           : isFa
                             ? `تأیید و ثبت نهایی (${confirmedTasks.length.toLocaleString('fa-IR')} بخش)`
                             : `Confirm & Import (${confirmedTasks.length})`}
@@ -2221,6 +2533,38 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
                     </button>
                   </div>
                 </div>
+
+                {importing && commitProgress && (
+                  <div
+                    data-testid="excel-commit-progress"
+                    className="pt-3 border-t border-[var(--border-subtle)] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs font-semibold text-[var(--accent-primary)]">
+                      <span className="flex items-center gap-2 min-w-0">
+                        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+                        <span className="truncate">{commitProgress.label}</span>
+                      </span>
+                      <span className="tabular-nums shrink-0 font-bold">
+                        {Math.min(
+                          100,
+                          Math.round((commitProgress.completed / Math.max(1, commitProgress.total)) * 100),
+                        ).toLocaleString(isFa ? 'fa-IR' : 'en-US')}
+                        {isFa ? '٪' : '%'}
+                      </span>
+                    </div>
+                    <div className="w-full h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--accent-primary)] transition-all duration-200 rounded-full"
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.round((commitProgress.completed / Math.max(1, commitProgress.total)) * 100),
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
           )}

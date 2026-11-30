@@ -329,6 +329,218 @@ export async function executeProjectSync(params: {
     await targetStore.awaitFlush();
 
     await withTransaction(async (client) => {
+      const seenBatchKeys = new Set<string>();
+      let hasDuplicateKeyInBatch = false;
+      for (const mut of normalized) {
+        const key = `${mut.collection}:${mut.recordId}`;
+        if (seenBatchKeys.has(key)) {
+          hasDuplicateKeyInBatch = true;
+          break;
+        }
+        seenBatchKeys.add(key);
+      }
+
+      if (!hasDuplicateKeyInBatch) {
+        // Fast path: 1 bulk parameterized SELECT FOR UPDATE + 1 bulk upsert + optional bulk deletes
+        const reqCols = normalized.map((m) => m.collection);
+        const reqIds = normalized.map((m) => m.recordId);
+
+        const existingRes = await client.query<{
+          collection_name: string;
+          record_id: string;
+          data: unknown;
+          version: number;
+          deleted_at: string | Date | null;
+        }>(
+          `SELECT r.collection_name, r.record_id, r.data, r.version, r.deleted_at
+           FROM project_records r
+           JOIN UNNEST($2::text[], $3::text[]) AS k(collection_name, record_id)
+             ON r.collection_name = k.collection_name AND r.record_id = k.record_id
+           WHERE r.project_id = $1
+           FOR UPDATE OF r`,
+          [projectId, reqCols, reqIds],
+        );
+
+        const existingMap = new Map<
+          string,
+          { data: unknown; version: number; deleted_at: string | Date | null }
+        >();
+        for (const row of existingRes.rows) {
+          existingMap.set(`${row.collection_name}:${row.record_id}`, {
+            data: row.data,
+            version: Number(row.version),
+            deleted_at: row.deleted_at,
+          });
+        }
+
+        const upsertsToRun: Array<{
+          collection: ProjectCollectionName;
+          recordId: string;
+          prepared: unknown;
+          fallbackVersion: number;
+        }> = [];
+        const deletesExistingToRun: Array<{
+          collection: ProjectCollectionName;
+          recordId: string;
+          fallbackVersion: number;
+        }> = [];
+        const deletesInsertToRun: Array<{
+          collection: ProjectCollectionName;
+          recordId: string;
+        }> = [];
+
+        for (const mut of normalized) {
+          const existingRow = existingMap.get(`${mut.collection}:${mut.recordId}`);
+          const serverVersion = existingRow ? existingRow.version : 0;
+
+          if (serverVersion !== mut.baseVersion) {
+            conflicts.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+              serverVersion,
+              clientVersion: mut.baseVersion,
+              serverData: existingRow && !existingRow.deleted_at ? existingRow.data : null,
+              clientData: mut.action === 'delete' ? null : mut.data,
+              serverDeleted: Boolean(existingRow?.deleted_at),
+            });
+            continue;
+          }
+
+          if (mut.action === 'upsert') {
+            const prepared = prepareUpsertPayload(
+              projectId,
+              mut.collection,
+              mut.recordId,
+              mut.data,
+              uploadsRootDir,
+            );
+            upsertsToRun.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+              prepared,
+              fallbackVersion: serverVersion + 1,
+            });
+          } else if (existingRow) {
+            deletesExistingToRun.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+              fallbackVersion: serverVersion + 1,
+            });
+          } else {
+            deletesInsertToRun.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+            });
+          }
+        }
+
+        if (upsertsToRun.length > 0) {
+          const uCols = upsertsToRun.map((u) => u.collection);
+          const uIds = upsertsToRun.map((u) => u.recordId);
+          const uPayloads = upsertsToRun.map((u) => JSON.stringify(u.prepared));
+          const res = await client.query<{
+            collection_name: string;
+            record_id: string;
+            version: number;
+          }>(
+            `INSERT INTO project_records (project_id, collection_name, record_id, data, version, updated_at, updated_by, deleted_at)
+             SELECT $1, u.col, u.rid, u.payload::jsonb, 1, NOW(), $5, NULL
+             FROM UNNEST($2::text[], $3::text[], $4::text[]) AS u(col, rid, payload)
+             ON CONFLICT (project_id, collection_name, record_id) DO UPDATE
+               SET data = EXCLUDED.data,
+                   version = project_records.version + 1,
+                   updated_at = NOW(),
+                   updated_by = EXCLUDED.updated_by,
+                   deleted_at = NULL
+             RETURNING collection_name, record_id, version`,
+            [projectId, uCols, uIds, uPayloads, actorUser.username],
+          );
+          const versionByKey = new Map<string, number>();
+          for (const r of res.rows) {
+            versionByKey.set(`${r.collection_name}:${r.record_id}`, Number(r.version));
+          }
+          for (const u of upsertsToRun) {
+            const nextVersion = versionByKey.get(`${u.collection}:${u.recordId}`) ?? u.fallbackVersion;
+            applied.push({
+              collection: u.collection,
+              recordId: u.recordId,
+              action: 'upsert',
+              version: nextVersion,
+              data: u.prepared,
+            });
+            touchedCollections.add(u.collection);
+          }
+        }
+
+        if (deletesExistingToRun.length > 0) {
+          const dCols = deletesExistingToRun.map((d) => d.collection);
+          const dIds = deletesExistingToRun.map((d) => d.recordId);
+          const res = await client.query<{
+            collection_name: string;
+            record_id: string;
+            version: number;
+          }>(
+            `UPDATE project_records r
+             SET deleted_at = NOW(),
+                 version = r.version + 1,
+                 updated_at = NOW(),
+                 updated_by = $4
+             FROM UNNEST($2::text[], $3::text[]) AS d(col, rid)
+             WHERE r.project_id = $1 AND r.collection_name = d.col AND r.record_id = d.rid
+             RETURNING r.collection_name, r.record_id, r.version`,
+            [projectId, dCols, dIds, actorUser.username],
+          );
+          const versionByKey = new Map<string, number>();
+          for (const r of res.rows) {
+            versionByKey.set(`${r.collection_name}:${r.record_id}`, Number(r.version));
+          }
+          for (const d of deletesExistingToRun) {
+            const nextVersion = versionByKey.get(`${d.collection}:${d.recordId}`) ?? d.fallbackVersion;
+            applied.push({
+              collection: d.collection,
+              recordId: d.recordId,
+              action: 'delete',
+              version: nextVersion,
+              data: null,
+            });
+            touchedCollections.add(d.collection);
+          }
+        }
+
+        if (deletesInsertToRun.length > 0) {
+          const diCols = deletesInsertToRun.map((d) => d.collection);
+          const diIds = deletesInsertToRun.map((d) => d.recordId);
+          const res = await client.query<{
+            collection_name: string;
+            record_id: string;
+            version: number;
+          }>(
+            `INSERT INTO project_records (project_id, collection_name, record_id, data, version, updated_at, updated_by, deleted_at)
+             SELECT $1, d.col, d.rid, '{}'::jsonb, 1, NOW(), $4, NOW()
+             FROM UNNEST($2::text[], $3::text[]) AS d(col, rid)
+             RETURNING collection_name, record_id, version`,
+            [projectId, diCols, diIds, actorUser.username],
+          );
+          const versionByKey = new Map<string, number>();
+          for (const r of res.rows) {
+            versionByKey.set(`${r.collection_name}:${r.record_id}`, Number(r.version));
+          }
+          for (const d of deletesInsertToRun) {
+            const nextVersion = versionByKey.get(`${d.collection}:${d.recordId}`) ?? 1;
+            applied.push({
+              collection: d.collection,
+              recordId: d.recordId,
+              action: 'delete',
+              version: nextVersion,
+              data: null,
+            });
+            touchedCollections.add(d.collection);
+          }
+        }
+        return;
+      }
+
+      // Sequential fallback only when a single batch intentionally contains duplicate keys
       for (const mut of normalized) {
         const existingRes = await client.query<{
           data: unknown;

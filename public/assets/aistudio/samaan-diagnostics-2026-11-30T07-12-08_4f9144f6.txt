@@ -1,0 +1,27 @@
+﻿============================================================
+SAMAAN Diagnostics & Error Report (v2.26.1)
+Generated At: 2026-11-30T07:12:08.147Z
+Project: نکا
+Client: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36
+============================================================
+
+--- User Error Reports (3) ---
+[2026-11-30T07:11:56.435Z] (CRITICAL) [freeze_crash] Section: dashboard | Synced: YES
+Title: ارسال خودکار لاگ‌های سیستم (2 مورد)
+Description: ارسال بسته لاگ عیب‌یابی خودکار شامل 2 رویداد ثبت‌شده در سامانه سمان.
+
+[2026-11-30T07:11:51.998Z] (HIGH) [bug] Section: backup | Synced: YES
+Title: همگام نشدن برنامه با سرور برای پشتیبانی
+Description: با سرور همگام‌سازی نمی‌شود
+
+[2026-11-30T07:06:40.431Z] (CRITICAL) [freeze_crash] Section: dashboard | Synced: YES
+Title: ارسال خودکار لاگ‌های سیستم (1 مورد)
+Description: ارسال بسته لاگ عیب‌یابی خودکار شامل 1 رویداد ثبت‌شده در سامانه سمان.
+
+--- Automatic Diagnostic Logs (2) ---
+[2026-11-30T07:08:02.652Z] [UI_FREEZE] [WARNING] Main thread freeze detected (3638ms)
+  Section: dashboard
+  Details: Expected 1000ms tick, actual 3638ms in section "dashboard"
+[2026-11-30T06:52:07.973Z] [UI_FREEZE] [CRITICAL] Main thread freeze detected (9019ms)
+  Section: backup
+  Details: Expected 1000ms tick, actual 9019ms in section "backup"

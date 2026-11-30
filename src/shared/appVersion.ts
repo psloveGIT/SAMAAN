@@ -16,11 +16,47 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.26.1';
-export const APP_BUILD_ID = '2026.06.15-2';
+export const APP_VERSION = '2.26.3';
+export const APP_BUILD_ID = '2026.06.15-4';
 export const APP_RELEASED_AT = '2026-06-15';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.26.3',
+    buildId: '2026.06.15-4',
+    releasedAt: '2026-06-15',
+    titleFa: 'رفع کامل هنگ اکسل‌های حجیم (+۲۰٬۰۰۰ ردیف) با پردازش پس‌زمینه و رفع خطای همگام‌سازی بسته‌ای با سرور',
+    titleEn: 'Non-Blocking Web Worker Excel Parsing (20,000+ Rows), Chunked Imports & Auto-Retrying Batched Server Sync',
+    changesFa: [
+      'انتقال کامل خواندن فایل‌های اکسل حجیم به پس‌زمینه مرورگر (Web Worker) همراه با اسکن سریع و خلوت فرمول‌ها و نمایش وضعیت استخراج هر شیت برای حذف کامل هنگ و ریست شدن صفحه',
+      'نمونه‌برداری هوشمند در مرحله پیش‌نمایش ستون‌ها (زیر ۱ ثانیه) و ارسال خودکار بسته‌بندی‌شده هنگام ثبت نهایی اکسل‌های بالای ۱٬۰۰۰ ردیف با نوار پیشرفت زنده و تلاش مجدد خودکار',
+      'بسته‌بندی هوشمند همگام‌سازی صف آفلاین (حداکثر ۴۰۰ تغییر و ۱.۴ مگابایت در هر بسته) با پاک‌سازی فوری هر بسته موفق از صف محلی، نوار پیشرفت زنده، تلاش مجدد خودکار و رفع خطای Invalid non-JSON response from sync endpoint',
+      'بهینه‌سازی چشمگیر تراکنش همگام‌سازی PostgreSQL به پرس‌وجوهای گروهی پارامتری و بهینه‌سازی صف IndexedDB (حذف کلیدها و شمارش آنی بدون بازنویسی کل صف) و جلوگیری از سقوط خاموش خطاهای پروکسی به حالت آفلاین',
+    ],
+    changesEn: [
+      'Offloaded large Excel workbook parsing to a dedicated Web Worker with fast sparse formula extraction and live sheet-by-sheet status to eliminate UI freezes and tab resets on 20,000+ row files',
+      'Added fast sampled Step 3 preview (< 1s) and automatic size/row-bounded chunked commits with exponential-backoff retry and live progress bars for massive spreadsheets',
+      'Upgraded offline sync to push size-and-count bounded batches (<= 400 mutations & <= 1.4 MB) with immediate per-batch queue persistence, auto-retry, live progress bar, and localized proxy error reporting',
+      'Refactored PostgreSQL sync transactions into bulk parameterized UNNEST queries, optimized IndexedDB queue operations from O(N^2) to O(N)/O(batch), and stopped non-JSON HTTP proxy errors from silently triggering offline fallback',
+    ],
+  },
+  {
+    version: '2.26.2',
+    buildId: '2026.06.15-3',
+    releasedAt: '2026-06-15',
+    titleFa: 'یکسان‌سازی نام رسمی «سمان | سامانه مدیریت انبارهای نیروگاهی» در سراسر برنامه و تاریخچه نسخه‌ها',
+    titleEn: 'Standardized Official Branding «سمان | سامانه مدیریت انبارهای نیروگاهی» Across App UI, Metadata, Print Headers & Release History',
+    changesFa: [
+      'اصلاح عنوان HTML و متادیتای OpenGraph صفحه به قالب رسمی «سمان | سامانه مدیریت انبارهای نیروگاهی» و بازنویسی توضیحات متا بر مبنای نام دقیق سامانه',
+      'یکسان‌سازی تیتر و معرفی عمومی صفحه ورود و سربرگ گزارش‌های چاپی با عبارت رسمی «سمان — سامانه مدیریت انبارهای نیروگاهی» و حذف عبارت‌های جایگزین',
+      'اصلاح عبارت‌های غیرهمسان قدیمی در تاریخچه تغییرات نسخه‌های پیشین به نام رسمی «سامانه مدیریت انبارهای نیروگاهی»',
+    ],
+    changesEn: [
+      'Standardized HTML document title and OpenGraph metadata to "سمان | سامانه مدیریت انبارهای نیروگاهی"',
+      'Aligned the public sign-in landing introduction and printable report header with the official "سمان — سامانه مدیریت انبارهای نیروگاهی" title',
+      'Corrected legacy naming variations across previous changelog entries for full consistency',
+    ],
+  },
   {
     version: '2.26.1',
     buildId: '2026.06.15-2',
@@ -43,12 +79,12 @@ export const APP_CHANGELOG: AppReleaseNote[] = [
     titleFa: 'معرفی عمومی سامانه سمان در صفحه ورود، پارامتر پویا TYPE در پیامک OTP سامانه sms.ir و حذف پروژه‌های پیش‌فرض نمونه MD1، MD2 و MD3',
     titleEn: 'Public Platform Overview on Landing/Login Page, Dynamic sms.ir Verify API TYPE Parameter & Removal of Legacy Default Placeholder Projects',
     changesFa: [
-      'به‌روزرسانی عنوان HTML صفحه به «سامانه سمان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی» و افزودن بخش معرفی رسمی و عمومی «سامانه سمان» در کنار فرم ورود (قابل مشاهده بدون نیاز به ورود به حساب کاربری) شامل معرفی خدمات واقعی سامانه بدون هیچ عبارت آزمایشی یا در حال ساخت',
+      'به‌روزرسانی عنوان HTML صفحه به «سمان | سامانه مدیریت انبارهای نیروگاهی» و افزودن بخش معرفی رسمی و عمومی «سمان» در کنار فرم ورود (قابل مشاهده بدون نیاز به ورود به حساب کاربری) شامل معرفی خدمات واقعی سامانه بدون هیچ عبارت آزمایشی یا در حال ساخت',
       'افزودن Enum و نگاشت دقیق پارامتر پویا TYPE برای ارسال پیامک الگوی sms.ir (POST https://api.sms.ir/v1/send/verify) همراه با پارامتر CODE برای ۷ عملیات استاندارد (ثبتنام، ورود، تغییر رمز، بازیابی رمز، تغییر شماره، عملیات حساس و دعوتنامه) جهت حفظ پیامک در یک صفحه استاندارد ۷۰ کاراکتری فارسی',
       'حذف کامل ۳ پروژه پیش‌فرض نمونه (MD1-DEFAULT، MD2-DEFAULT و MD3-DEFAULT) از بذرگذاری سرور، پایگاه‌داده، موتور آفلاین کلاینت و فهرست ثبت‌نام، و حفظ پروژه نکا به‌عنوان پروژه پیش‌فرض فعال',
     ],
     changesEn: [
-      'Updated the HTML page title to "سامانه سمان | مدیریت هوشمند انبار و تدارکات پروژه‌های نیروگاهی" and added a formal, publicly visible "سامانه سمان" introduction and real services overview alongside the sign-in panel without requiring authentication',
+      'Updated the HTML page title to "سمان | سامانه مدیریت انبارهای نیروگاهی" and added a formal, publicly visible introduction and real services overview alongside the sign-in panel without requiring authentication',
       'Added a strict SmsOtpActionType enum and short Persian TYPE label mapping for the sms.ir Verify API (sending both TYPE and CODE parameters across all 7 OTP action types to stay within a single 70-character Persian SMS page)',
       'Removed the 3 legacy placeholder default projects from MD1, MD2, and MD3 across PostgreSQL seeding, JSON registry, offline client storage, and registration catalog while retaining the built-in Neka project',
     ],
@@ -440,7 +476,7 @@ export const APP_CHANGELOG: AppReleaseNote[] = [
     titleEn: 'Compact Mobile-First Onboarding, Footer Version Display & Strict New Employer Field Validation',
     changesFa: [
       'بازطراحی مدرن، جمع‌وجور و سازگار با نمایشگرهای کوچک برای بخش انتخاب کارفرما در صفحه اول با حذف آیکون‌های بزرگ اضافی',
-      'نمایش ورژن فعلی نصب‌شده روی دستگاه در پایین صفحه اول به قالب «سمان — سامانه جامع مدیریت انبارهای نیروگاهی ورژن #.#.#»',
+      'نمایش ورژن فعلی نصب‌شده روی دستگاه در پایین صفحه اول به قالب «سمان — سامانه مدیریت انبارهای نیروگاهی ورژن #.#.#»',
       'اعمال قوانین دقیق اعتبارسنجی در فرم تعریف کارفرمای جدید: تلفن و فکس تک‌کادره با پیش‌شماره ثابت 98+، کد استان ۲ رقمی بدون صفر و شماره ۸ رقمی (پشتیبانی از اعداد فارسی و انگلیسی)، کدپستی دقیقاً ۱۰ رقمی، اعتبارسنجی استاندارد ایمیل، و بررسی فرمت رسمی نام کاربری اینستاگرام و لینکدین',
       'پاکسازی فرم تعریف کارفرما: حذف متن‌های نمونه (Placeholder)، حذف فیلد «نام لاتین کارفرما»، تغییر عنوان «عنوان کامل شرکت» به «عنوان کامل فارسی»، حذف توضیح قرارداد مرجع و خالی‌شدن مقدار پیش‌فرض زیرعنوان سیستم مدیریت',
     ],
@@ -753,7 +789,7 @@ export const APP_CHANGELOG: AppReleaseNote[] = [
     version: '1.0.0',
     buildId: '2026.02.25-1',
     releasedAt: '2026-02-25',
-    titleFa: 'انتشار اولیه سامانه جامع مدیریت انبارهای نیروگاهی سمان',
+    titleFa: 'انتشار اولیه سمان — سامانه مدیریت انبارهای نیروگاهی',
     titleEn: 'Initial Release of SAMAAN Power Plant Warehouse Management System',
     changesFa: [
       'راه‌اندازی هسته اصلی سامانه شامل «ثبت کلی تجهیزات» و «ثبت جزئیات تجهیزات» با فیلترهای ستونی و مرتب‌سازی پیشرفته',

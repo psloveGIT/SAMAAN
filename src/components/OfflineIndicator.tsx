@@ -34,6 +34,10 @@ import {
   subscribeSyncQueue,
   uploadQueuedAttachmentsBeforeSync,
 } from '../lib/multiStorageManager.ts';
+import {
+  chunkItemsByCountAndBytes,
+  executeWithRetry,
+} from '../shared/batchTransfer.ts';
 import type { DatabaseSnapshot } from '../shared/types.ts';
 import { ConflictDiffModal } from './ConflictDiffModal.tsx';
 
@@ -52,6 +56,12 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncComple
   const [preparingBackup, setPreparingBackup] = useState(false);
   const [syncing, setSyncing] = useState(false);
   const [syncPhaseText, setSyncPhaseText] = useState('');
+  const [syncProgress, setSyncProgress] = useState<{
+    completed: number;
+    total: number;
+    currentBatch: number;
+    totalBatches: number;
+  } | null>(null);
   const [conflicts, setConflicts] = useState<SyncConflictItem[]>([]);
 
   const backupInFlightRef = useRef(false);
@@ -134,10 +144,16 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncComple
     };
   }, [openPreSyncConfirmation]);
 
-  // Approve & execute sync: upload queued binary attachments first -> POST /api/sync/:projectId -> ConflictDiffModal if needed
+  // Approve & execute sync: upload queued binary attachments first -> chunked POST /api/sync/:projectId
+  // (<= 400 mutations & <= 1.4 MB per batch) with automatic retry & immediate per-batch queue persistence
   const handleApproveSync = async () => {
     if (!activeProjectId || syncing) return;
     setSyncing(true);
+    setSyncProgress(null);
+    let totalAppliedCount = 0;
+    let totalMutations = 0;
+    const allConflicts: SyncConflictItem[] = [];
+
     try {
       const queue = await listSyncQueue(activeProjectId);
       if (queue.length === 0) {
@@ -156,56 +172,123 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncComple
         queue,
       );
 
-      setSyncPhaseText(
-        isFa
-          ? `در حال همگام‌سازی ${preparedMutations.length.toLocaleString('fa-IR')} تغییر با سرور...`
-          : `Synchronizing ${preparedMutations.length} change(s) with server...`,
-      );
+      totalMutations = preparedMutations.length;
+      const batches = chunkItemsByCountAndBytes(preparedMutations, {
+        maxItems: 400,
+        maxBytes: 1_400_000,
+      });
+      const totalBatches = batches.length;
+      let processedCount = 0;
 
-      const syncRes = await apiRequest<SyncResponsePayload>(
-        `/api/sync/${encodeURIComponent(activeProjectId)}`,
-        {
-          method: 'POST',
-          headers: { 'X-Samaan-Project': activeProjectId },
-          body: JSON.stringify({
-            mutations: preparedMutations.map((m) => ({
-              collection: m.collection,
-              recordId: m.recordId,
-              action: m.action,
-              baseVersion: m.baseVersion,
-              data: m.data,
-            })),
-          }),
-        },
-      );
+      setSyncProgress({
+        completed: 0,
+        total: totalMutations,
+        currentBatch: 1,
+        totalBatches,
+      });
 
-      // Clear cleanly applied mutations from local sync_queue and update local record versions
-      const appliedIds = (syncRes.applied || []).map((item) =>
-        buildSyncQueueKey(item.collection, item.recordId),
-      );
-      if (appliedIds.length > 0) {
-        await removeSyncQueueItems(activeProjectId, appliedIds);
-        await updateLocalVersionsFromSyncApplied(activeProjectId, syncRes.applied);
+      for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
+        const batch = batches[batchIdx];
+        const batchNumber = batchIdx + 1;
+
+        setSyncProgress({
+          completed: processedCount,
+          total: totalMutations,
+          currentBatch: batchNumber,
+          totalBatches,
+        });
+        setSyncPhaseText(
+          totalBatches > 1
+            ? isFa
+              ? `در حال همگام‌سازی بسته ${batchNumber.toLocaleString('fa-IR')} از ${totalBatches.toLocaleString('fa-IR')} (${processedCount.toLocaleString('fa-IR')} از ${totalMutations.toLocaleString('fa-IR')} تغییر)...`
+              : `Syncing batch ${batchNumber} of ${totalBatches} (${processedCount}/${totalMutations} changes)...`
+            : isFa
+              ? `در حال همگام‌سازی ${totalMutations.toLocaleString('fa-IR')} تغییر با سرور...`
+              : `Synchronizing ${totalMutations} change(s) with server...`,
+        );
+
+        const syncRes = await executeWithRetry(
+          () =>
+            apiRequest<SyncResponsePayload>(
+              `/api/sync/${encodeURIComponent(activeProjectId)}`,
+              {
+                method: 'POST',
+                headers: { 'X-Samaan-Project': activeProjectId },
+                body: JSON.stringify({
+                  mutations: batch.map((m) => ({
+                    collection: m.collection,
+                    recordId: m.recordId,
+                    action: m.action,
+                    baseVersion: m.baseVersion,
+                    data: m.data,
+                  })),
+                }),
+              },
+            ),
+          {
+            maxRetries: 3,
+            baseDelayMs: 900,
+            onRetry: (attempt) => {
+              setSyncPhaseText(
+                isFa
+                  ? `خطای موقت در بسته ${batchNumber.toLocaleString('fa-IR')} از ${totalBatches.toLocaleString('fa-IR')} — تلاش مجدد خودکار (${attempt.toLocaleString('fa-IR')} از ۳)...`
+                  : `Temporary error on batch ${batchNumber}/${totalBatches} — auto-retrying (${attempt}/3)...`,
+              );
+            },
+          },
+        );
+
+        // Persist progress immediately after EACH successful batch so network interruptions never redo work
+        const appliedItems = Array.isArray(syncRes.applied) ? syncRes.applied : [];
+        const appliedIds = appliedItems.map((item) =>
+          buildSyncQueueKey(item.collection, item.recordId),
+        );
+        if (appliedIds.length > 0) {
+          const remainingCount = await removeSyncQueueItems(activeProjectId, appliedIds);
+          setQueuedCount(remainingCount);
+          await updateLocalVersionsFromSyncApplied(activeProjectId, appliedItems);
+          totalAppliedCount += appliedIds.length;
+        }
+
+        if (Array.isArray(syncRes.conflicts) && syncRes.conflicts.length > 0) {
+          allConflicts.push(...syncRes.conflicts);
+        }
+
+        processedCount += batch.length;
+        setSyncProgress({
+          completed: processedCount,
+          total: totalMutations,
+          currentBatch: batchNumber,
+          totalBatches,
+        });
+
+        // Yield a frame between batches so progress bar paints smoothly with 0ms UI freeze
+        if (batchIdx < totalBatches - 1) {
+          await new Promise<void>((r) => setTimeout(r, 0));
+        }
       }
 
       setConfirmModalOpen(false);
 
-      if (Array.isArray(syncRes.conflicts) && syncRes.conflicts.length > 0) {
-        setConflicts(syncRes.conflicts);
+      if (allConflicts.length > 0) {
+        setConflicts(allConflicts);
         notify(
           'warning',
           isFa
-            ? `${syncRes.conflicts.length.toLocaleString('fa-IR')} مورد تعارض شناسایی شد. لطفاً در پنجره مقایسه، نسخه نهایی را انتخاب کنید.`
-            : `${syncRes.conflicts.length} conflict(s) detected. Please resolve them manually.`,
+            ? `${totalAppliedCount > 0 ? `${totalAppliedCount.toLocaleString('fa-IR')} تغییر ثبت شد و ` : ''}${allConflicts.length.toLocaleString('fa-IR')} مورد تعارض شناسایی شد. لطفاً در پنجره مقایسه، نسخه نهایی را انتخاب کنید.`
+            : `${totalAppliedCount > 0 ? `${totalAppliedCount} change(s) applied and ` : ''}${allConflicts.length} conflict(s) detected. Please resolve them manually.`,
         );
       } else {
-        // Hydrate fresh server snapshot into isolated local DB so offline cache is aligned
-        try {
-          const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
-          await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
-        } catch {
-          // Non-fatal mirror refresh
-        }
+        // Refresh local mirror in background so the UI never freezes after syncing 20,000+ rows
+        void (async () => {
+          try {
+            const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
+            await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
+          } catch {
+            // Non-fatal mirror refresh
+          }
+        })();
+
         const attNote =
           uploadedCount > 0
             ? isFa
@@ -215,23 +298,35 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncComple
         notify(
           'success',
           isFa
-            ? `همگام‌سازی ${syncRes.applied.length.toLocaleString('fa-IR')} تغییر با سرور با موفقیت انجام شد.${attNote}`
-            : `Synchronized ${syncRes.applied.length} change(s) with server.${attNote}`,
+            ? `همگام‌سازی ${totalAppliedCount.toLocaleString('fa-IR')} تغییر با سرور با موفقیت انجام شد.${attNote}`
+            : `Synchronized ${totalAppliedCount} change(s) with server.${attNote}`,
         );
         onSyncCompleted?.();
       }
       await refreshQueueCount();
     } catch (err) {
-      const msg =
+      await refreshQueueCount();
+      const baseMsg =
         err instanceof ApiError
           ? err.message
           : isFa
             ? 'خطا در همگام‌سازی با سرور. نسخه پشتیبان پیش‌ازهمگام‌سازی و صف تغییرات شما محفوظ است.'
             : 'Sync failed. Your pre-sync backup and offline queue remain safe.';
-      notify('error', msg);
+      if (totalAppliedCount > 0) {
+        const remaining = Math.max(0, totalMutations - totalAppliedCount);
+        notify(
+          'warning',
+          isFa
+            ? `${totalAppliedCount.toLocaleString('fa-IR')} تغییر با موفقیت روی سرور ثبت شد، اما در ادامه خطا رخ داد (${remaining.toLocaleString('fa-IR')} تغییر باقی‌مانده محفوظ است): ${baseMsg}`
+            : `${totalAppliedCount} change(s) synced before an error occurred (${remaining} remaining safely queued): ${baseMsg}`,
+        );
+      } else {
+        notify('error', baseMsg);
+      }
     } finally {
       setSyncing(false);
       setSyncPhaseText('');
+      setSyncProgress(null);
     }
   };
 
@@ -372,10 +467,32 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncComple
                 )}
               </div>
 
-              {syncing && syncPhaseText && (
-                <div className="flex items-center gap-2 text-xs text-[var(--accent-primary)] font-semibold">
-                  <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  <span>{syncPhaseText}</span>
+              {syncing && (syncPhaseText || syncProgress) && (
+                <div className="space-y-2 pt-1" data-testid="sync-batch-progress">
+                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--accent-primary)] font-semibold">
+                    <span className="flex items-center gap-2 min-w-0">
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                      <span className="truncate">{syncPhaseText}</span>
+                    </span>
+                    {syncProgress && syncProgress.total > 0 && (
+                      <span className="tabular-nums shrink-0 font-bold">
+                        {Math.min(100, Math.round((syncProgress.completed / syncProgress.total) * 100)).toLocaleString(
+                          isFa ? 'fa-IR' : 'en-US',
+                        )}
+                        {isFa ? '٪' : '%'}
+                      </span>
+                    )}
+                  </div>
+                  {syncProgress && syncProgress.total > 0 && (
+                    <div className="w-full h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
+                      <div
+                        className="h-full bg-[var(--accent-primary)] transition-all duration-200 rounded-full"
+                        style={{
+                          width: `${Math.min(100, Math.round((syncProgress.completed / syncProgress.total) * 100))}%`,
+                        }}
+                      />
+                    </div>
+                  )}
                 </div>
               )}
             </div>

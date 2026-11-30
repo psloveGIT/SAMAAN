@@ -539,14 +539,19 @@ export async function hydrateLocalProjectFromServerSnapshot(
 
 export async function updateLocalVersionsFromSyncApplied(
   projectId: string,
-  items: Array<{ collection: string; recordId: string; newVersion: number }>,
+  items: Array<{ collection: string; recordId: string; newVersion?: number; version?: number }>,
 ): Promise<void> {
   if (!items.length) return;
   const updates: Record<string, number> = {};
   for (const item of items) {
-    updates[buildSyncQueueKey(item.collection as never, item.recordId)] = item.newVersion;
+    const ver = typeof item.newVersion === 'number' ? item.newVersion : item.version;
+    if (typeof ver === 'number' && Number.isFinite(ver)) {
+      updates[buildSyncQueueKey(item.collection as never, item.recordId)] = ver;
+    }
   }
-  await updateProjectRecordVersions(projectId, updates);
+  if (Object.keys(updates).length > 0) {
+    await updateProjectRecordVersions(projectId, updates);
+  }
 }
 
 const OFFLINE_SESSION_CACHE_KEY = 'samaan_offline_session_user_v1';

@@ -234,7 +234,7 @@ export function PrintReportModal<T>({
           {subtitle && <div style={{ fontSize: '10px', color: '#475569', marginTop: '2px' }}>{subtitle}</div>}
         </div>
         <div style={{ fontSize: '10px', color: '#334155', textAlign: isFa ? 'left' : 'right' }}>
-          <div>{isFa ? 'سامانه مدیریت انبار سمان' : 'SAMAAN Warehouse Management'}</div>
+          <div>{isFa ? 'سمان — سامانه مدیریت انبارهای نیروگاهی' : 'SAMAAN — Power Plant Warehouse Management System'}</div>
           <div>
             {isFa ? 'تاریخ چاپ:' : 'Print Date:'} {formattedToday} · {isFa ? 'تعداد ردیف:' : 'Rows:'} {rows.length}
           </div>
