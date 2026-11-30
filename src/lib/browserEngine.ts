@@ -1658,6 +1658,19 @@ async function handleStaticApiRequestInner<T>(
     return { ok: true, user: sanitizeUser(u) } as T;
   }
 
+  if (pathname === '/api/auth/email' && method === 'PATCH') {
+    const u = requireAuth();
+    const cleanEmail = String(body.email || '').trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      throw new StaticEngineError(errMsg('نشانی ایمیل معتبر وارد کنید', 'Please enter a valid email address'), 400);
+    }
+    u.email = cleanEmail;
+    u.emailVerified = true;
+    addAudit(db, sanitizeUser(u), 'UPDATE_OWN_EMAIL', 'auth', u.id, `به‌روزرسانی ایمیل کاربر ${u.fullName} به ${cleanEmail}`);
+    await saveActiveDb();
+    return { ok: true, user: sanitizeUser(u) } as T;
+  }
+
   // ---------------- USERS ----------------
   if (pathname === '/api/users' && method === 'GET') {
     requireAuth(['admin']);

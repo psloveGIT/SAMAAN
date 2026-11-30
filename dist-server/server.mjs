@@ -245,6 +245,467 @@ function getTodayIso() {
   return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 }
 
+// src/shared/emailValidation.ts
+var PREFERRED_CORPORATE_ROOT_DOMAIN = "mapnagroup.com";
+var WELL_KNOWN_VALID_EMAIL_DOMAINS = /* @__PURE__ */ new Set([
+  "mapnagroup.com",
+  "samaanapp.ir",
+  "gmail.com",
+  "googlemail.com",
+  "outlook.com",
+  "hotmail.com",
+  "live.com",
+  "msn.com",
+  "yahoo.com",
+  "ymail.com",
+  "icloud.com",
+  "me.com",
+  "mac.com",
+  "proton.me",
+  "protonmail.com",
+  "zoho.com",
+  "zohomail.com",
+  "aol.com",
+  "fastmail.com",
+  "gmx.com",
+  "gmx.net",
+  "yandex.com",
+  "yandex.ru",
+  "mail.ru",
+  "chmail.ir",
+  "iran.ir"
+]);
+var DISPOSABLE_AND_FAKE_EMAIL_DOMAINS = /* @__PURE__ */ new Set([
+  // Disposable / temporary email services
+  "mailinator.com",
+  "mailinator.net",
+  "mailinator.org",
+  "guerrillamail.com",
+  "guerrillamail.net",
+  "guerrillamail.org",
+  "guerrillamail.biz",
+  "guerrillamail.de",
+  "guerrillamailblock.com",
+  "sharklasers.com",
+  "grr.la",
+  "pokemail.net",
+  "spam4.me",
+  "tempmail.com",
+  "tempmail.net",
+  "tempmail.org",
+  "temp-mail.org",
+  "temp-mail.io",
+  "temp-mail.com",
+  "temp-mail.ru",
+  "tmpmail.org",
+  "tmpmail.net",
+  "10minutemail.com",
+  "10minutemail.net",
+  "10minutemail.org",
+  "10minemail.com",
+  "minutemail.com",
+  "yopmail.com",
+  "yopmail.fr",
+  "yopmail.net",
+  "cool.fr.nf",
+  "jetable.fr.nf",
+  "courriel.fr.nf",
+  "trashmail.com",
+  "trashmail.net",
+  "trashmail.org",
+  "trashmail.me",
+  "trashmail.io",
+  "trash-mail.com",
+  "getnada.com",
+  "nada.email",
+  "nada.ltd",
+  "dispostable.com",
+  "maildrop.cc",
+  "fakeinbox.com",
+  "fakeinbox.net",
+  "throwawaymail.com",
+  "throwaway.email",
+  "mohmal.com",
+  "mohmal.in",
+  "mohmal.im",
+  "mailnesia.com",
+  "mintemail.com",
+  "mytemp.email",
+  "tempail.com",
+  "emailondeck.com",
+  "burnermail.io",
+  "getairmail.com",
+  "inboxbear.com",
+  "mailcatch.com",
+  "mailsac.com",
+  "moakt.com",
+  "moakt.ws",
+  "harakirimail.com",
+  "dropmail.me",
+  "incognitomail.org",
+  "incognitomail.com",
+  "spamgourmet.com",
+  "spambox.us",
+  "spamfree24.org",
+  "tempr.email",
+  "discard.email",
+  "mailtemp.info",
+  "crazymailing.com",
+  "fakemailgenerator.com",
+  "emailfake.com",
+  "generator.email",
+  "tempinbox.com",
+  "33mail.com",
+  "anonbox.net",
+  "binkmail.com",
+  "bobmail.info",
+  "chammy.info",
+  "devnullmail.com",
+  "dodgeit.com",
+  "e4ward.com",
+  "filzmail.com",
+  "haltospam.com",
+  "klzlk.com",
+  "kurzepost.de",
+  "letthemeatspam.com",
+  "mail-temporaire.fr",
+  "mailexpire.com",
+  "mailforspam.com",
+  "mailin8r.com",
+  "mailinator2.com",
+  "mailmetrash.com",
+  "mailmoat.com",
+  "mailnull.com",
+  "mailshell.com",
+  "mailsiphon.com",
+  "mailzilla.com",
+  "mt2014.com",
+  "mt2015.com",
+  "mytrashmail.com",
+  "nervmich.net",
+  "nobulk.com",
+  "noclickemail.com",
+  "nogmailspam.info",
+  "nomail.xl.cx",
+  "nospam.ze.tc",
+  "nospamfor.us",
+  "nowmymail.com",
+  "objectmail.com",
+  "obobbo.com",
+  "oneoffemail.com",
+  "pookmail.com",
+  "proxymail.eu",
+  "rcpt.at",
+  "recode.me",
+  "rtrtr.com",
+  "safe-mail.net",
+  "safetymail.info",
+  "sandelf.de",
+  "saynotospams.com",
+  "selfdestructingmail.com",
+  "sendspamhere.com",
+  "shiftmail.com",
+  "skeefmail.com",
+  "slopsbox.com",
+  "smellfear.com",
+  "snakemail.com",
+  "sneakemail.com",
+  "sogetthis.com",
+  "soodonims.com",
+  "spambog.com",
+  "spambog.de",
+  "spambog.ru",
+  "spamcero.com",
+  "spamex.com",
+  "spamherelots.com",
+  "spamhereplease.com",
+  "spamhole.com",
+  "spaml.com",
+  "spaml.de",
+  "spammotel.com",
+  "spamobox.com",
+  "spamslicer.com",
+  "spamspot.com",
+  "spamthis.co.uk",
+  "superrito.com",
+  "suremail.info",
+  "teleworm.us",
+  "tempemail.biz",
+  "tempemail.com",
+  "tempemail.net",
+  "tempomail.fr",
+  "temporaryemail.net",
+  "temporaryinbox.com",
+  "thanksnospam.info",
+  "thisisnotmyrealemail.com",
+  "tradermail.info",
+  "trash2009.com",
+  "trashdevil.com",
+  "trashemail.de",
+  "trbvm.com",
+  "tyldd.com",
+  "uggsrock.com",
+  "upliftnow.com",
+  "venompen.com",
+  "veryrealemail.com",
+  "viditag.com",
+  "viewcastmedia.com",
+  "webm4il.info",
+  "wegwerfadresse.de",
+  "wegwerfemail.de",
+  "wegwerfmail.de",
+  "wegwerfmail.net",
+  "wegwerfmail.org",
+  "wh4f.org",
+  "whyspam.me",
+  "willselfdestruct.com",
+  "wuzup.net",
+  "wuzupmail.net",
+  "zippymail.info",
+  // Reserved / placeholder / test / fake domains
+  "example.com",
+  "example.org",
+  "example.net",
+  "example.ir",
+  "test.com",
+  "test.org",
+  "test.net",
+  "test.ir",
+  "invalid.com",
+  "invalid.org",
+  "invalid.net",
+  "localhost",
+  "localhost.localdomain",
+  "localdomain",
+  "local",
+  "fake.com",
+  "fake.ir",
+  "fakeemail.com",
+  "asdf.com",
+  "qwerty.com",
+  "nomail.com",
+  "noemail.com",
+  "none.com",
+  "null.com",
+  "aaa.com",
+  "abc.com",
+  "xyz.invalid"
+]);
+var EMAIL_DOMAIN_TYPO_SUGGESTIONS = Object.freeze({
+  "gmial.com": "gmail.com",
+  "gmal.com": "gmail.com",
+  "gamil.com": "gmail.com",
+  "gnail.com": "gmail.com",
+  "gmaill.com": "gmail.com",
+  "gmai.com": "gmail.com",
+  "gmali.com": "gmail.com",
+  "gimail.com": "gmail.com",
+  "gmail.co": "gmail.com",
+  "gmail.con": "gmail.com",
+  "gmail.cm": "gmail.com",
+  "gmail.om": "gmail.com",
+  "gmail.cmo": "gmail.com",
+  "gmail.ir": "gmail.com",
+  "yaho.com": "yahoo.com",
+  "yahooo.com": "yahoo.com",
+  "yhoo.com": "yahoo.com",
+  "yaoo.com": "yahoo.com",
+  "yhaoo.com": "yahoo.com",
+  "yahoo.co": "yahoo.com",
+  "yahoo.con": "yahoo.com",
+  "yahoo.cm": "yahoo.com",
+  "outlok.com": "outlook.com",
+  "outllok.com": "outlook.com",
+  "outloook.com": "outlook.com",
+  "otulook.com": "outlook.com",
+  "outlook.con": "outlook.com",
+  "outlook.co": "outlook.com",
+  "hotmial.com": "hotmail.com",
+  "hotmal.com": "hotmail.com",
+  "hotmai.com": "hotmail.com",
+  "hotamil.com": "hotmail.com",
+  "hotmail.con": "hotmail.com",
+  "hotmail.co": "hotmail.com",
+  "icoud.com": "icloud.com",
+  "iclod.com": "icloud.com",
+  "iclould.com": "icloud.com",
+  "icloud.con": "icloud.com",
+  "protonmial.com": "protonmail.com",
+  "protonmal.com": "protonmail.com",
+  "mapnagrup.com": "mapnagroup.com",
+  "mapnagrop.com": "mapnagroup.com",
+  "mapngroup.com": "mapnagroup.com",
+  "mapangroup.com": "mapnagroup.com",
+  "mapnagroup.co": "mapnagroup.com",
+  "mapnagroup.con": "mapnagroup.com",
+  "mapnagroup.cm": "mapnagroup.com",
+  "mapnagroup.ir": "mapnagroup.com"
+});
+function normalizeEmailInput(raw) {
+  return normalizeDigits(String(raw || "")).trim().toLowerCase();
+}
+function isPreferredCorporateDomain(domain) {
+  const clean = domain.trim().toLowerCase();
+  return clean === PREFERRED_CORPORATE_ROOT_DOMAIN || clean.endsWith(`.${PREFERRED_CORPORATE_ROOT_DOMAIN}`);
+}
+function isDisposableOrFakeDomain(domain) {
+  const clean = domain.trim().toLowerCase();
+  if (!clean) return true;
+  if (DISPOSABLE_AND_FAKE_EMAIL_DOMAINS.has(clean)) return true;
+  const parts = clean.split(".");
+  for (let i = 1; i < parts.length; i += 1) {
+    const suffix = parts.slice(i).join(".");
+    if (DISPOSABLE_AND_FAKE_EMAIL_DOMAINS.has(suffix)) {
+      return true;
+    }
+  }
+  return false;
+}
+var LOCAL_PART_REGEX = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+$/;
+var DOMAIN_LABEL_REGEX = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+var TLD_REGEX = /^[a-z]{2,24}$/;
+function validateEmailAddress(raw) {
+  const normalized = normalizeEmailInput(raw);
+  if (!normalized) {
+    return {
+      valid: false,
+      normalized: "",
+      localPart: "",
+      domain: "",
+      isPreferredCorporate: false,
+      code: "EMPTY",
+      errorFa: "\u0648\u0627\u0631\u062F \u06A9\u0631\u062F\u0646 \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A.",
+      errorEn: "Email address is required."
+    };
+  }
+  if (normalized.length > 160 || /\s/.test(normalized)) {
+    return {
+      valid: false,
+      normalized,
+      localPart: "",
+      domain: "",
+      isPreferredCorporate: false,
+      code: "INVALID_SYNTAX",
+      errorFa: "\u0641\u0631\u0645\u062A \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A (\u0641\u0627\u0635\u0644\u0647 \u06CC\u0627 \u0637\u0648\u0644 \u063A\u06CC\u0631\u0645\u062C\u0627\u0632).",
+      errorEn: "Invalid email format (contains spaces or exceeds max length)."
+    };
+  }
+  const atParts = normalized.split("@");
+  if (atParts.length !== 2) {
+    return {
+      valid: false,
+      normalized,
+      localPart: "",
+      domain: "",
+      isPreferredCorporate: false,
+      code: "INVALID_SYNTAX",
+      errorFa: "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F (\u0628\u0627\u06CC\u062F \u0634\u0627\u0645\u0644 \u062F\u0642\u06CC\u0642\u0627\u064B \u06CC\u06A9 \u0639\u0644\u0627\u0645\u062A @ \u0628\u0627\u0634\u062F).",
+      errorEn: "Enter a valid email address containing exactly one @ symbol."
+    };
+  }
+  const [localPart, domain] = atParts;
+  if (!localPart || localPart.length > 64 || localPart.startsWith(".") || localPart.endsWith(".") || localPart.includes("..") || !LOCAL_PART_REGEX.test(localPart)) {
+    return {
+      valid: false,
+      normalized,
+      localPart,
+      domain,
+      isPreferredCorporate: false,
+      code: "INVALID_SYNTAX",
+      errorFa: "\u0628\u062E\u0634 \u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0627\u06CC\u0645\u06CC\u0644 (\u067E\u06CC\u0634 \u0627\u0632 @) \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A.",
+      errorEn: "The local part of the email address (before @) is invalid."
+    };
+  }
+  if (DISPOSABLE_AND_FAKE_EMAIL_DOMAINS.has(domain)) {
+    return {
+      valid: false,
+      normalized,
+      localPart,
+      domain,
+      isPreferredCorporate: false,
+      code: "DISPOSABLE_DOMAIN",
+      errorFa: "\u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0627\u0632 \u0627\u06CC\u0645\u06CC\u0644\u200C\u0647\u0627\u06CC \u0645\u0648\u0642\u062A\u060C \u06CC\u06A9\u200C\u0628\u0627\u0631\u0645\u0635\u0631\u0641 \u06CC\u0627 \u063A\u06CC\u0631\u0648\u0627\u0642\u0639\u06CC \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0627\u06CC\u0645\u06CC\u0644 \u0633\u0627\u0632\u0645\u0627\u0646\u06CC \u06CC\u0627 \u0634\u062E\u0635\u06CC \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+      errorEn: "Disposable, temporary, or placeholder email addresses are not allowed."
+    };
+  }
+  if (!domain || domain.length > 253 || domain.startsWith(".") || domain.endsWith(".") || domain.includes("..")) {
+    return {
+      valid: false,
+      normalized,
+      localPart,
+      domain,
+      isPreferredCorporate: false,
+      code: "INVALID_SYNTAX",
+      errorFa: "\u062F\u0627\u0645\u0646\u0647 \u0627\u06CC\u0645\u06CC\u0644 \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A.",
+      errorEn: "The email domain is invalid."
+    };
+  }
+  const labels = domain.split(".");
+  if (labels.length < 2) {
+    return {
+      valid: false,
+      normalized,
+      localPart,
+      domain,
+      isPreferredCorporate: false,
+      code: "INVALID_SYNTAX",
+      errorFa: "\u062F\u0627\u0645\u0646\u0647 \u0627\u06CC\u0645\u06CC\u0644 \u0628\u0627\u06CC\u062F \u0634\u0627\u0645\u0644 \u067E\u0633\u0648\u0646\u062F \u0645\u0639\u062A\u0628\u0631 \u0628\u0627\u0634\u062F (\u0645\u0627\u0646\u0646\u062F mapnagroup.com \u06CC\u0627 gmail.com).",
+      errorEn: "Email domain must include a valid top-level domain (e.g., mapnagroup.com or gmail.com)."
+    };
+  }
+  const tld = labels[labels.length - 1];
+  if (!TLD_REGEX.test(tld) || !labels.every((label) => DOMAIN_LABEL_REGEX.test(label))) {
+    return {
+      valid: false,
+      normalized,
+      localPart,
+      domain,
+      isPreferredCorporate: false,
+      code: "INVALID_SYNTAX",
+      errorFa: "\u0633\u0627\u062E\u062A\u0627\u0631 \u062F\u0627\u0645\u0646\u0647 \u0627\u06CC\u0645\u06CC\u0644 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+      errorEn: "Invalid email domain structure. Please check the email address."
+    };
+  }
+  const typoSuggestion = EMAIL_DOMAIN_TYPO_SUGGESTIONS[domain];
+  if (typoSuggestion) {
+    const suggestedEmail = `${localPart}@${typoSuggestion}`;
+    return {
+      valid: false,
+      normalized,
+      localPart,
+      domain,
+      isPreferredCorporate: false,
+      code: "DOMAIN_TYPO",
+      suggestedDomain: typoSuggestion,
+      suggestedEmail,
+      errorFa: `\u062F\u0627\u0645\u0646\u0647 \xAB${domain}\xBB \u0627\u062D\u062A\u0645\u0627\u0644\u0627\u064B \u0627\u0634\u062A\u0628\u0627\u0647 \u062A\u0627\u06CC\u067E \u0634\u062F\u0647 \u0627\u0633\u062A. \u0622\u06CC\u0627 \u0645\u0646\u0638\u0648\u0631 \u0634\u0645\u0627 \xAB${suggestedEmail}\xBB \u0628\u0648\u062F\u061F`,
+      errorEn: `Domain "${domain}" looks like a typo. Did you mean "${suggestedEmail}"?`
+    };
+  }
+  if (isDisposableOrFakeDomain(domain)) {
+    return {
+      valid: false,
+      normalized,
+      localPart,
+      domain,
+      isPreferredCorporate: false,
+      code: "DISPOSABLE_DOMAIN",
+      errorFa: "\u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0627\u0632 \u0627\u06CC\u0645\u06CC\u0644\u200C\u0647\u0627\u06CC \u0645\u0648\u0642\u062A\u060C \u06CC\u06A9\u200C\u0628\u0627\u0631\u0645\u0635\u0631\u0641 \u06CC\u0627 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0627\u06CC\u0645\u06CC\u0644 \u0633\u0627\u0632\u0645\u0627\u0646\u06CC \u06CC\u0627 \u0634\u062E\u0635\u06CC \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+      errorEn: "Disposable, temporary, or placeholder email domains are not permitted."
+    };
+  }
+  const isPreferredCorporate = isPreferredCorporateDomain(domain);
+  const category = isPreferredCorporate ? "corporate_preferred" : WELL_KNOWN_VALID_EMAIL_DOMAINS.has(domain) ? "personal_known" : "organizational";
+  return {
+    valid: true,
+    normalized,
+    localPart,
+    domain,
+    isPreferredCorporate,
+    category
+  };
+}
+
 // src/shared/iranPhone.ts
 function stripToIranDigits(raw) {
   const ascii = normalizeDigits(raw || "").trim();
@@ -1045,32 +1506,41 @@ function sanitizeEmployerConfig(raw) {
   return Object.keys(cleaned).length > 0 ? cleaned : void 0;
 }
 
+// src/shared/nekaProject.ts
+var NEKA_PROJECT_ID = "neka-md1";
+var NEKA_PROJECT_NAME = "\u0646\u06A9\u0627";
+var NEKA_CONTRACT_REF = "1401-430-1-027";
+var NEKA_PLANT_ABBREVIATION = "NK";
+var NEKA_PROJECT_CODE = "NEKA";
+var NEKA_EMPLOYER_ID = "mapna-md1";
+var NEKA_DEFAULT_PROJECT = {
+  id: NEKA_PROJECT_ID,
+  name: NEKA_PROJECT_NAME,
+  code: NEKA_PROJECT_CODE,
+  contractRef: NEKA_CONTRACT_REF,
+  plantAbbreviation: NEKA_PLANT_ABBREVIATION,
+  usePlantAbbreviationInDocs: true,
+  plantAbbreviationPosition: "prefix",
+  employerId: NEKA_EMPLOYER_ID,
+  isDefault: true,
+  createdAt: "2026-06-14T00:00:00.000Z"
+};
+
 // src/server/db.ts
 var { Pool: PgPool } = pg;
 var DEFAULT_SEED_TIMESTAMP = "2026-05-27T00:00:00.000Z";
+var REMOVED_LEGACY_DEFAULT_PROJECT_IDS = /* @__PURE__ */ new Set([
+  "default",
+  "default-md2",
+  "default-md3"
+]);
+function isRemovedLegacyDefaultProjectId(id) {
+  const clean = (id || "").trim().toLowerCase();
+  return REMOVED_LEGACY_DEFAULT_PROJECT_IDS.has(clean);
+}
 var DEFAULT_SEED_PROJECTS = [
   {
-    id: "default",
-    name: "\u067E\u0631\u0648\u0698\u0647 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0645\u067E\u0646\u0627 \u062A\u0648\u0633\u0639\u0647 \u06CC\u06A9 (MD1)",
-    code: "MD1-DEFAULT",
-    employerId: "mapna-md1",
-    isDefault: true,
-    createdAt: DEFAULT_SEED_TIMESTAMP
-  },
-  {
-    id: "default-md2",
-    name: "\u067E\u0631\u0648\u0698\u0647 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0645\u067E\u0646\u0627 \u062A\u0648\u0633\u0639\u0647 \u062F\u0648 (MD2)",
-    code: "MD2-DEFAULT",
-    employerId: "mapna-md2",
-    isDefault: true,
-    createdAt: DEFAULT_SEED_TIMESTAMP
-  },
-  {
-    id: "default-md3",
-    name: "\u067E\u0631\u0648\u0698\u0647 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0645\u067E\u0646\u0627 \u062A\u0648\u0633\u0639\u0647 \u0633\u0647 (MD3)",
-    code: "MD3-DEFAULT",
-    employerId: "mapna-md3",
-    isDefault: true,
+    ...NEKA_DEFAULT_PROJECT,
     createdAt: DEFAULT_SEED_TIMESTAMP
   }
 ];
@@ -1210,6 +1680,14 @@ async function seedDefaultEmployersAndProjects(poolOverride) {
         ]
       );
     }
+    await client.query(
+      `DELETE FROM projects p
+       WHERE p.id = ANY($1::text[])
+         AND NOT EXISTS (
+           SELECT 1 FROM project_records r WHERE r.project_id = p.id
+         )`,
+      [Array.from(REMOVED_LEGACY_DEFAULT_PROJECT_IDS)]
+    );
   }, poolOverride);
 }
 var AUTH_SECRET_LOG_ID = "samaan_auth_secret";
@@ -1298,7 +1776,7 @@ async function deleteGlobalLogFromDb(id, logType, poolOverride) {
 // src/server/auth.ts
 var SESSION_COOKIE = "samaan_session";
 var SESSION_TTL_MS = 1e3 * 60 * 60 * 24 * 7;
-var OTP_TTL_SECONDS = 300;
+var OTP_TTL_SECONDS = 600;
 var OTP_MAX_ATTEMPTS = 5;
 var TOTP_CHALLENGE_TTL_MS = 5 * 60 * 1e3;
 var DEFAULT_PREFERENCES = {
@@ -1403,9 +1881,10 @@ function verifyTotpCode(secret, rawToken) {
 function hashSessionToken(rawToken) {
   return crypto2.createHash("sha256").update(rawToken, "utf8").digest("hex");
 }
-function hashOtpCode(phone, purpose, code, keyOverride) {
+function hashOtpCode(email, purpose, code, keyOverride) {
   const key = resolveEncryptionKey(keyOverride);
-  return crypto2.createHmac("sha256", key).update(`${purpose}:${phone}:${code}`, "utf8").digest("hex");
+  const cleanEmail = email.trim().toLowerCase();
+  return crypto2.createHmac("sha256", key).update(`${purpose}:${cleanEmail}:${code}`, "utf8").digest("hex");
 }
 function signTotpChallengeToken(userId, method, keyOverride) {
   const key = resolveEncryptionKey(keyOverride);
@@ -1430,7 +1909,7 @@ function verifyTotpChallengeToken(token, keyOverride) {
     if (!parsed.uid || typeof parsed.exp !== "number" || parsed.exp < Date.now()) {
       return null;
     }
-    return { uid: parsed.uid, method: parsed.method === "sms" ? "sms" : "password" };
+    return { uid: parsed.uid, method: parsed.method === "email" ? "email" : "password" };
   } catch {
     return null;
   }
@@ -1448,9 +1927,7 @@ function normalizeIranMobile(raw) {
   return { valid: true, normalized: res.normalized };
 }
 function normalizeEmail(raw) {
-  const clean = normalizeDigits(String(raw || "")).trim().toLowerCase();
-  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean) && clean.length <= 160;
-  return { valid, normalized: valid ? clean : "" };
+  return validateEmailAddress(raw);
 }
 function parseCookies(req) {
   const header = req.headers.cookie;
@@ -1503,7 +1980,7 @@ function appUserToAuthenticatedUser(u, assignedProjectIds) {
     email: u.email,
     role: u.role,
     status: u.status,
-    phoneVerified: u.phoneVerified,
+    emailVerified: Boolean(u.emailVerified),
     totpEnabled: u.totpEnabled,
     assignedProjectIds: [...assignedProjectIds],
     preferences: { ...DEFAULT_PREFERENCES, ...u.preferences || {} },
@@ -1526,7 +2003,7 @@ function appUserToStoredUser(u, assignedProjectIds) {
     role: legacyRole,
     appRole: u.role,
     status: u.status,
-    phoneVerified: u.phoneVerified,
+    emailVerified: Boolean(u.emailVerified),
     totpEnabled: u.totpEnabled,
     assignedProjectIds: [...assignedProjectIds],
     active: u.status === "APPROVED",
@@ -1549,7 +2026,7 @@ function sanitizeUser(user) {
     role: user.role,
     appRole: user.appRole,
     status: user.status,
-    phoneVerified: user.phoneVerified,
+    emailVerified: Boolean(user.emailVerified),
     totpEnabled: Boolean(user.totpEnabled),
     assignedProjectIds: user.assignedProjectIds ? [...user.assignedProjectIds] : [],
     active: user.active,
@@ -1616,7 +2093,7 @@ function emptyAuthJsonState() {
   return {
     users: [],
     userProjectAccess: [],
-    smsOtps: [],
+    emailOtps: [],
     sessions: []
   };
 }
@@ -1637,7 +2114,9 @@ function mapPgUserRow(row) {
     passwordHash: row.password_hash,
     role: row.role === "SUPERUSER" ? "SUPERUSER" : "USER",
     status: row.status === "APPROVED" || row.status === "REJECTED" ? row.status : "PENDING",
-    phoneVerified: Boolean(row.phone_verified),
+    emailVerified: Boolean(
+      row.email_verified ?? ((row.role === "SUPERUSER" || row.status === "APPROVED") && Boolean(row.email))
+    ),
     totpSecretEnc: row.totp_secret_enc || null,
     totpEnabled: Boolean(row.totp_enabled),
     requestedEmployerId: row.requested_employer_id || null,
@@ -1671,9 +2150,14 @@ var AuthRepository = class {
       }
       const raw = JSON.parse(fs2.readFileSync(this.jsonFilePath, "utf8"));
       this.state = {
-        users: Array.isArray(raw.users) ? raw.users : [],
+        users: Array.isArray(raw.users) ? raw.users.map((u) => ({
+          ...u,
+          emailVerified: Boolean(
+            u.emailVerified ?? ((u.role === "SUPERUSER" || u.status === "APPROVED") && Boolean(u.email))
+          )
+        })) : [],
         userProjectAccess: Array.isArray(raw.userProjectAccess) ? raw.userProjectAccess : [],
-        smsOtps: Array.isArray(raw.smsOtps) ? raw.smsOtps : [],
+        emailOtps: Array.isArray(raw.emailOtps) ? raw.emailOtps : [],
         sessions: Array.isArray(raw.sessions) ? raw.sessions : []
       };
     } catch (err) {
@@ -1739,7 +2223,7 @@ var AuthRepository = class {
                password_hash = $5,
                role = 'SUPERUSER',
                status = 'APPROVED',
-               phone_verified = TRUE,
+               email_verified = TRUE,
                approved_by = COALESCE(approved_by, 'env-seed'),
                approved_at = COALESCE(approved_at, $6::timestamptz)
            WHERE id = $7`,
@@ -1761,7 +2245,7 @@ var AuthRepository = class {
         existing.passwordHash = passwordHash2;
         existing.role = "SUPERUSER";
         existing.status = "APPROVED";
-        existing.phoneVerified = true;
+        existing.emailVerified = true;
         existing.approvedBy = existing.approvedBy || "env-seed";
         existing.approvedAt = existing.approvedAt || now;
         this.saveJsonState();
@@ -1775,7 +2259,7 @@ var AuthRepository = class {
       await pool.query(
         `INSERT INTO app_users (
            id, first_name, last_name, phone, email, password_hash,
-           role, status, phone_verified, totp_enabled,
+           role, status, email_verified, totp_enabled,
            requested_employer_id, requested_project_ids, preferences,
            must_change_password, created_at, approved_by, approved_at
          )
@@ -1801,7 +2285,7 @@ var AuthRepository = class {
         passwordHash,
         role: "SUPERUSER",
         status: "APPROVED",
-        phoneVerified: true,
+        emailVerified: true,
         totpSecretEnc: null,
         totpEnabled: false,
         requestedEmployerId: null,
@@ -1846,7 +2330,7 @@ var AuthRepository = class {
       passwordHash: hashPassword(input.password),
       role: "SUPERUSER",
       status: "APPROVED",
-      phoneVerified: true,
+      emailVerified: true,
       totpSecretEnc: null,
       totpEnabled: false,
       requestedEmployerId: null,
@@ -1863,7 +2347,7 @@ var AuthRepository = class {
       await pool.query(
         `INSERT INTO app_users (
            id, first_name, last_name, phone, email, password_hash,
-           role, status, phone_verified, totp_enabled,
+           role, status, email_verified, totp_enabled,
            requested_employer_id, requested_project_ids, preferences,
            must_change_password, last_login_at, created_at, approved_by, approved_at
          )
@@ -1915,19 +2399,18 @@ var AuthRepository = class {
     if (this.mode === "postgres") {
       const pool = this.getDbPool();
       const res = await pool.query(
-        `SELECT * FROM app_users WHERE LOWER(email) = $1 LIMIT 1`,
+        `SELECT * FROM app_users WHERE LOWER(TRIM(email)) = $1 LIMIT 1`,
         [clean]
       );
       return res.rows[0] ? mapPgUserRow(res.rows[0]) : null;
     }
-    return this.state.users.find((u) => u.email.toLowerCase() === clean) || null;
+    return this.state.users.find((u) => u.email.trim().toLowerCase() === clean) || null;
   }
   async findUserByIdentifier(rawIdentifier) {
     const trimmed = String(rawIdentifier || "").trim();
     if (!trimmed) return null;
     if (trimmed.includes("@")) {
-      const emailCheck = normalizeEmail(trimmed);
-      return emailCheck.valid ? this.findUserByEmail(emailCheck.normalized) : null;
+      return this.findUserByEmail(trimmed.toLowerCase());
     }
     const phoneCheck = normalizeIranMobile(trimmed);
     if (phoneCheck.valid) {
@@ -1949,7 +2432,7 @@ var AuthRepository = class {
       passwordHash: hashPassword(input.password),
       role: "USER",
       status: "PENDING",
-      phoneVerified: true,
+      emailVerified: true,
       totpSecretEnc: null,
       totpEnabled: false,
       requestedEmployerId: input.requestedEmployerId || null,
@@ -1966,7 +2449,7 @@ var AuthRepository = class {
       await pool.query(
         `INSERT INTO app_users (
            id, first_name, last_name, phone, email, password_hash,
-           role, status, phone_verified, totp_enabled,
+           role, status, email_verified, totp_enabled,
            requested_employer_id, requested_project_ids, preferences,
            must_change_password, created_at
          )
@@ -2016,7 +2499,7 @@ var AuthRepository = class {
           email: u.email,
           role: u.role,
           status: u.status,
-          phoneVerified: u.phoneVerified,
+          emailVerified: u.emailVerified,
           totpEnabled: u.totpEnabled,
           requestedEmployerId: u.requestedEmployerId,
           requestedProjectIds: [...u.requestedProjectIds],
@@ -2043,7 +2526,7 @@ var AuthRepository = class {
       email: u.email,
       role: u.role,
       status: u.status,
-      phoneVerified: u.phoneVerified,
+      emailVerified: u.emailVerified,
       totpEnabled: u.totpEnabled,
       requestedEmployerId: u.requestedEmployerId,
       requestedProjectIds: [...u.requestedProjectIds],
@@ -2228,6 +2711,27 @@ var AuthRepository = class {
     this.saveJsonState();
     return u;
   }
+  async updateUserEmail(userId, normalizedEmail, emailVerified = true) {
+    const clean = normalizedEmail.trim().toLowerCase();
+    if (!clean) return null;
+    if (this.mode === "postgres") {
+      const pool = this.getDbPool();
+      const res = await pool.query(
+        `UPDATE app_users
+         SET email = $1, email_verified = $2
+         WHERE id = $3
+         RETURNING *`,
+        [clean, emailVerified, userId]
+      );
+      return res.rows[0] ? mapPgUserRow(res.rows[0]) : null;
+    }
+    const u = this.state.users.find((x) => x.id === userId);
+    if (!u) return null;
+    u.email = clean;
+    u.emailVerified = emailVerified;
+    this.saveJsonState();
+    return u;
+  }
   async recordUserLastLogin(userId) {
     const now = (/* @__PURE__ */ new Date()).toISOString();
     if (this.mode === "postgres") {
@@ -2244,38 +2748,38 @@ var AuthRepository = class {
       this.saveJsonState();
     }
   }
-  // ---------------- SMS OTP STORAGE ----------------
-  async createSmsOtp(normalizedPhone, purpose, ttlSeconds = OTP_TTL_SECONDS) {
+  // ---------------- EMAIL OTP STORAGE (10-MINUTE EXPIRY, HMAC-HASHED) ----------------
+  async createEmailOtp(rawEmail, purpose, ttlSeconds = OTP_TTL_SECONDS) {
+    const normalizedEmail = rawEmail.trim().toLowerCase();
     const code = String(crypto2.randomInt(1e5, 1e6));
     const id = crypto2.randomUUID();
     const now = /* @__PURE__ */ new Date();
     const expiresAt = new Date(now.getTime() + ttlSeconds * 1e3).toISOString();
-    const codeHash = hashOtpCode(normalizedPhone, purpose, code);
+    const codeHash = hashOtpCode(normalizedEmail, purpose, code);
     if (this.mode === "postgres") {
-      const pool = this.getDbPool();
       await withTransaction(async (client) => {
         await client.query(
-          `UPDATE sms_otps
+          `UPDATE email_otps
            SET consumed_at = $1::timestamptz
-           WHERE phone = $2 AND purpose = $3 AND consumed_at IS NULL`,
-          [now.toISOString(), normalizedPhone, purpose]
+           WHERE LOWER(email) = $2 AND purpose = $3 AND consumed_at IS NULL`,
+          [now.toISOString(), normalizedEmail, purpose]
         );
         await client.query(
-          `INSERT INTO sms_otps (id, phone, purpose, code_hash, attempts, expires_at, created_at)
+          `INSERT INTO email_otps (id, email, purpose, code_hash, attempts, expires_at, created_at)
            VALUES ($1, $2, $3, $4, 0, $5::timestamptz, $6::timestamptz)`,
-          [id, normalizedPhone, purpose, codeHash, expiresAt, now.toISOString()]
+          [id, normalizedEmail, purpose, codeHash, expiresAt, now.toISOString()]
         );
       }, this.poolOverride);
     } else {
       const nowIso = now.toISOString();
-      for (const otp of this.state.smsOtps) {
-        if (otp.phone === normalizedPhone && otp.purpose === purpose && !otp.consumedAt) {
+      for (const otp of this.state.emailOtps) {
+        if (otp.email.toLowerCase() === normalizedEmail && otp.purpose === purpose && !otp.consumedAt) {
           otp.consumedAt = nowIso;
         }
       }
-      this.state.smsOtps.push({
+      this.state.emailOtps.push({
         id,
-        phone: normalizedPhone,
+        email: normalizedEmail,
         purpose,
         codeHash,
         attempts: 0,
@@ -2283,21 +2787,22 @@ var AuthRepository = class {
         consumedAt: null,
         createdAt: nowIso
       });
-      if (this.state.smsOtps.length > 500) {
-        this.state.smsOtps = this.state.smsOtps.slice(-300);
+      if (this.state.emailOtps.length > 500) {
+        this.state.emailOtps = this.state.emailOtps.slice(-300);
       }
       this.saveJsonState();
     }
-    return { id, code, expiresAt };
+    return { id, code, expiresAt, email: normalizedEmail };
   }
-  async verifySmsOtp(normalizedPhone, purpose, rawCode) {
+  async verifyEmailOtp(rawEmail, purpose, rawCode) {
+    const normalizedEmail = rawEmail.trim().toLowerCase();
     const cleanCode = normalizeDigits(String(rawCode || "")).replace(/\s+/g, "");
     if (!/^\d{6}$/.test(cleanCode)) {
       return { ok: false, reason: "mismatch" };
     }
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
-    const candidateHash = hashOtpCode(normalizedPhone, purpose, cleanCode);
+    const candidateHash = hashOtpCode(normalizedEmail, purpose, cleanCode);
     const compareHashes = (a, b) => {
       const aBuf = Buffer.from(a, "hex");
       const bBuf = Buffer.from(b, "hex");
@@ -2308,25 +2813,25 @@ var AuthRepository = class {
       return withTransaction(async (client) => {
         const res = await client.query(
           `SELECT id, code_hash, attempts, expires_at
-           FROM sms_otps
-           WHERE phone = $1 AND purpose = $2 AND consumed_at IS NULL
+           FROM email_otps
+           WHERE LOWER(email) = $1 AND purpose = $2 AND consumed_at IS NULL
            ORDER BY created_at DESC
            LIMIT 1
            FOR UPDATE`,
-          [normalizedPhone, purpose]
+          [normalizedEmail, purpose]
         );
         const row = res.rows[0];
         if (!row) return { ok: false, reason: "missing" };
         const expMs = new Date(row.expires_at).getTime();
         if (expMs <= now) {
-          await client.query(`UPDATE sms_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
+          await client.query(`UPDATE email_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
             nowIso,
             row.id
           ]);
           return { ok: false, reason: "expired" };
         }
         if (row.attempts >= OTP_MAX_ATTEMPTS) {
-          await client.query(`UPDATE sms_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
+          await client.query(`UPDATE email_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
             nowIso,
             row.id
           ]);
@@ -2335,7 +2840,7 @@ var AuthRepository = class {
         if (!compareHashes(row.code_hash, candidateHash)) {
           const nextAttempts = row.attempts + 1;
           await client.query(
-            `UPDATE sms_otps
+            `UPDATE email_otps
              SET attempts = $1,
                  consumed_at = CASE WHEN $1 >= $2 THEN $3::timestamptz ELSE consumed_at END
              WHERE id = $4`,
@@ -2346,14 +2851,14 @@ var AuthRepository = class {
             reason: nextAttempts >= OTP_MAX_ATTEMPTS ? "max_attempts" : "mismatch"
           };
         }
-        await client.query(`UPDATE sms_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
+        await client.query(`UPDATE email_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
           nowIso,
           row.id
         ]);
         return { ok: true };
       }, this.poolOverride);
     }
-    const candidates = this.state.smsOtps.filter((o) => o.phone === normalizedPhone && o.purpose === purpose && !o.consumedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    const candidates = this.state.emailOtps.filter((o) => o.email.toLowerCase() === normalizedEmail && o.purpose === purpose && !o.consumedAt).sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const latest = candidates[0];
     if (!latest) return { ok: false, reason: "missing" };
     if (new Date(latest.expiresAt).getTime() <= now) {
@@ -2584,101 +3089,348 @@ var CaptchaService = class {
 };
 var captchaService = new CaptchaService();
 
-// src/server/smsService.ts
-function resolveSmsConfig(env = process.env) {
-  const rawProvider = String(env.SMS_PROVIDER || "mock").trim().toLowerCase();
-  const provider = rawProvider === "smsir" || rawProvider === "kavenegar" ? rawProvider : "mock";
+// src/server/emailService.ts
+import dns from "node:dns";
+import nodemailer from "nodemailer";
+var EMAIL_APP_TITLE_FA = "\u0633\u0645\u0627\u0646 | \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC";
+var EMAIL_APP_SUBTITLE_FA = "\u0628\u0633\u062A\u0631 \u062C\u0627\u0645\u0639 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u060C \u062A\u062F\u0627\u0631\u06A9\u0627\u062A \u0648 \u06A9\u0646\u062A\u0631\u0644 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u067E\u0631\u0648\u0698\u0647\u200C\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC";
+var EMAIL_OTP_PURPOSE_META = Object.freeze({
+  REGISTER: {
+    actionFa: "\u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644 \u0648 \u062B\u0628\u062A\u200C\u0646\u0627\u0645",
+    actionEn: "Email Verification & Registration",
+    subjectFa: `\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u062B\u0628\u062A\u200C\u0646\u0627\u0645 \u2014 ${EMAIL_APP_TITLE_FA}`,
+    introFa: "\u0628\u0631\u0627\u06CC \u062A\u06A9\u0645\u06CC\u0644 \u0641\u0631\u0622\u06CC\u0646\u062F \u062B\u0628\u062A\u200C\u0646\u0627\u0645 \u0648 \u0627\u062D\u0631\u0627\u0632 \u0645\u0627\u0644\u06A9\u06CC\u062A \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u062E\u0648\u062F\u060C \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u06F6 \u0631\u0642\u0645\u06CC \u0632\u06CC\u0631 \u0631\u0627 \u062F\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F:"
+  },
+  LOGIN: {
+    actionFa: "\u0648\u0631\u0648\u062F \u0628\u0627 \u06A9\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC",
+    actionEn: "Email OTP Sign-In",
+    subjectFa: `\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0648\u0631\u0648\u062F \u0628\u0647 \u0633\u0627\u0645\u0627\u0646\u0647 \u2014 ${EMAIL_APP_TITLE_FA}`,
+    introFa: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0648\u0631\u0648\u062F \u0628\u0627 \u06A9\u062F \u06CC\u06A9\u200C\u0628\u0627\u0631\u0645\u0635\u0631\u0641 \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0628\u0631\u0627\u06CC \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0634\u0645\u0627 \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A. \u0628\u0631\u0627\u06CC \u0648\u0631\u0648\u062F\u060C \u06A9\u062F \u06F6 \u0631\u0642\u0645\u06CC \u0632\u06CC\u0631 \u0631\u0627 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F:"
+  },
+  RESET_PASSWORD: {
+    actionFa: "\u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631",
+    actionEn: "Password Reset",
+    subjectFa: `\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u2014 ${EMAIL_APP_TITLE_FA}`,
+    introFa: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0627\u0632\u0646\u0634\u0627\u0646\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0634\u0645\u0627 \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A. \u0628\u0631\u0627\u06CC \u062A\u0646\u0638\u06CC\u0645 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062C\u062F\u06CC\u062F\u060C \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u06F6 \u0631\u0642\u0645\u06CC \u0632\u06CC\u0631 \u0631\u0627 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F:"
+  }
+});
+function escapeHtml(value) {
+  return String(value || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+function resolveSmtpConfig(env = process.env) {
+  const host = String(env.SMTP_HOST || "").trim();
+  const rawPort = Number(env.SMTP_PORT || 587);
+  const port = Number.isFinite(rawPort) && rawPort > 0 && rawPort <= 65535 ? Math.floor(rawPort) : 587;
+  const rawSecure = String(env.SMTP_SECURE || "").trim().toLowerCase();
+  const secure = rawSecure === "true" || rawSecure === "1" ? true : rawSecure === "false" || rawSecure === "0" ? false : port === 465;
+  const user = String(env.SMTP_USER || "").trim();
+  const pass = String(env.SMTP_PASS || "").trim();
+  const rawFrom = String(env.SMTP_FROM || "").trim();
+  const fromEmail = String(env.SMTP_FROM_EMAIL || "").trim() || user || "admin@samaanapp.ir";
+  const fromName = String(env.SMTP_FROM_NAME || "").trim() || EMAIL_APP_TITLE_FA;
+  const from = rawFrom || `"${fromName.replace(/"/g, "")}" <${fromEmail}>`;
+  const configured = Boolean(host && user && pass);
   return {
-    provider,
-    apiKey: String(env.SMS_API_KEY || "").trim(),
-    templateId: String(env.SMS_TEMPLATE_ID || "").trim()
+    host,
+    port,
+    secure,
+    user,
+    pass,
+    from,
+    configured
   };
 }
-async function sendPatternOtpSms(params, configOverride) {
-  const baseConfig = resolveSmsConfig();
-  const config = {
-    provider: configOverride?.provider ?? baseConfig.provider,
-    apiKey: configOverride?.apiKey ?? baseConfig.apiKey,
-    templateId: configOverride?.templateId ?? baseConfig.templateId
+function getEmailServiceStatus(env = process.env) {
+  const cfg = resolveSmtpConfig(env);
+  const isProduction = String(env.NODE_ENV || "").trim().toLowerCase() === "production";
+  const mode = cfg.configured ? "smtp" : isProduction ? "unconfigured" : "dev_fallback";
+  return {
+    configured: cfg.configured,
+    mode,
+    host: cfg.host || "",
+    port: cfg.port,
+    secure: cfg.secure,
+    from: cfg.from,
+    userConfigured: Boolean(cfg.user),
+    passConfigured: Boolean(cfg.pass),
+    isProduction
   };
-  if (config.provider === "mock") {
-    console.info(
-      `[SAMAAN SMS MOCK] purpose=${params.purpose} phone=${params.phone} code=${params.code} (valid 5m)`
-    );
+}
+var cachedTransporterKey = "";
+var cachedTransporter = null;
+function getOrCreateTransporter(cfg) {
+  const cacheKey = `${cfg.host}:${cfg.port}:${cfg.secure}:${cfg.user}:${cfg.pass.length}`;
+  if (cachedTransporter && cachedTransporterKey === cacheKey) {
+    return cachedTransporter;
+  }
+  cachedTransporter = nodemailer.createTransport({
+    host: cfg.host,
+    port: cfg.port,
+    secure: cfg.secure,
+    auth: {
+      user: cfg.user,
+      pass: cfg.pass
+    },
+    connectionTimeout: 1e4,
+    greetingTimeout: 1e4,
+    socketTimeout: 15e3
+  });
+  cachedTransporterKey = cacheKey;
+  return cachedTransporter;
+}
+async function verifyEmailDomainMx(rawEmail, options) {
+  const check = validateEmailAddress(rawEmail);
+  if (!check.valid) {
     return {
-      sent: true,
-      provider: "mock",
-      messageId: `mock-${Date.now()}`
+      ok: false,
+      checked: false,
+      errorFa: check.errorFa,
+      errorEn: check.errorEn
     };
   }
-  if (!config.apiKey || !config.templateId) {
-    throw new Error(
-      `SMS provider "${config.provider}" is configured, but SMS_API_KEY or SMS_TEMPLATE_ID is missing.`
-    );
+  const domain = check.domain;
+  if (isPreferredCorporateDomain(domain) || WELL_KNOWN_VALID_EMAIL_DOMAINS.has(domain)) {
+    return { ok: true, checked: false, skippedReason: "well_known" };
   }
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 1e4);
+  const timeoutMs = options?.timeoutMs ?? 2500;
+  const resolveMxFn = options?.resolver ?? ((d) => dns.promises.resolveMx(d));
+  let timer = null;
   try {
-    if (config.provider === "smsir") {
-      const numericTemplateId = Number(config.templateId);
-      if (!Number.isFinite(numericTemplateId) || numericTemplateId <= 0) {
-        throw new Error("SMS.ir requires a numeric SMS_TEMPLATE_ID.");
-      }
-      const resp2 = await fetch("https://api.sms.ir/v1/send/verify", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          "X-API-KEY": config.apiKey
-        },
-        body: JSON.stringify({
-          mobile: params.phone,
-          templateId: numericTemplateId,
-          parameters: [{ name: "CODE", value: params.code }]
-        }),
-        signal: controller.signal
-      });
-      const body2 = await resp2.json().catch(() => ({}));
-      if (!resp2.ok || typeof body2.status === "number" && body2.status !== 1) {
-        throw new Error(
-          `SMS.ir delivery failed (HTTP ${resp2.status}): ${body2.message || "Unknown gateway error"}`
-        );
-      }
+    const records = await Promise.race([
+      resolveMxFn(domain),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          const timeoutErr = new Error("DNS MX lookup timeout");
+          timeoutErr.code = "ETIMEDOUT";
+          reject(timeoutErr);
+        }, timeoutMs);
+      })
+    ]);
+    if (Array.isArray(records) && records.length > 0) {
+      return { ok: true, checked: true };
+    }
+    return {
+      ok: false,
+      checked: true,
+      errorFa: `\u062F\u0627\u0645\u0646\u0647 \u0627\u06CC\u0645\u06CC\u0644 \xAB${domain}\xBB \u0641\u0627\u0642\u062F \u0633\u0631\u0648\u06CC\u0633 \u062F\u0631\u06CC\u0627\u0641\u062A \u0627\u06CC\u0645\u06CC\u0644 (MX) \u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.`,
+      errorEn: `Email domain "${domain}" does not have valid mail (MX) records.`
+    };
+  } catch (err) {
+    const code = String(err?.code || "").toUpperCase();
+    if (code === "ENOTFOUND" || code === "ENODATA" || code === "NXDOMAIN") {
       return {
-        sent: true,
-        provider: "smsir",
-        messageId: body2.data?.messageId ? String(body2.data.messageId) : void 0
+        ok: false,
+        checked: true,
+        errorFa: `\u062F\u0627\u0645\u0646\u0647 \u0627\u06CC\u0645\u06CC\u0644 \xAB${domain}\xBB \u0648\u062C\u0648\u062F \u0646\u062F\u0627\u0631\u062F \u06CC\u0627 \u0642\u0627\u062F\u0631 \u0628\u0647 \u062F\u0631\u06CC\u0627\u0641\u062A \u0627\u06CC\u0645\u06CC\u0644 \u0646\u06CC\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0646\u0634\u0627\u0646\u06CC \u0635\u062D\u06CC\u062D \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.`,
+        errorEn: `Email domain "${domain}" does not exist or cannot receive emails.`
       };
     }
-    const query = new URLSearchParams({
-      receptor: params.phone,
-      template: config.templateId,
-      token: params.code
-    });
-    const url = `https://api.kavenegar.com/v1/${encodeURIComponent(config.apiKey)}/verify/lookup.json`;
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/x-www-form-urlencoded",
-        Accept: "application/json"
-      },
-      body: query.toString(),
-      signal: controller.signal
-    });
-    const body = await resp.json().catch(() => ({}));
-    if (!resp.ok || body.return?.status && body.return.status !== 200) {
-      throw new Error(
-        `Kavenegar delivery failed (HTTP ${resp.status}): ${body.return?.message || "Unknown gateway error"}`
-      );
-    }
-    return {
-      sent: true,
-      provider: "kavenegar",
-      messageId: body.entries?.[0]?.messageid ? String(body.entries[0].messageid) : void 0
-    };
+    return { ok: true, checked: false, skippedReason: "timeout_or_network" };
   } finally {
-    clearTimeout(timeout);
+    if (timer) clearTimeout(timer);
   }
+}
+function buildOtpEmailTemplate(params) {
+  const ttlMinutes = params.ttlMinutes ?? 10;
+  const meta = EMAIL_OTP_PURPOSE_META[params.purpose];
+  const safeCode = escapeHtml(params.code);
+  const safeTitle = escapeHtml(EMAIL_APP_TITLE_FA);
+  const safeSubtitle = escapeHtml(EMAIL_APP_SUBTITLE_FA);
+  const safeAction = escapeHtml(meta.actionFa);
+  const safeIntro = escapeHtml(meta.introFa);
+  const safeRecipient = params.recipientEmail ? escapeHtml(params.recipientEmail) : "";
+  const html = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(meta.subjectFa)}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background-color:#f1f5f9;font-family:Tahoma,Arial,sans-serif;color:#0f172a;direction:rtl;text-align:right;">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:560px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="background-color:#0f766e;padding:24px 28px;text-align:right;">
+        <div style="font-size:19px;font-weight:bold;color:#ffffff;line-height:1.5;">${safeTitle}</div>
+        <div style="font-size:12px;color:#ccfbf1;margin-top:6px;line-height:1.6;">${safeSubtitle}</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:28px;">
+        <div style="display:inline-block;padding:4px 12px;border-radius:8px;background-color:#f0fdfa;border:1px solid #99f6e4;color:#0f766e;font-size:12px;font-weight:bold;margin-bottom:16px;">
+          ${safeAction}
+        </div>
+        <p style="margin:0 0 18px 0;font-size:14px;line-height:1.9;color:#334155;">
+          ${safeIntro}
+        </p>
+        <div style="margin:22px 0;padding:18px 20px;background-color:#f8fafc;border:2px dashed #0f766e;border-radius:14px;text-align:center;">
+          <div style="font-size:11px;color:#64748b;margin-bottom:8px;">\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u06CC\u06A9\u200C\u0628\u0627\u0631\u0645\u0635\u0631\u0641 \u06F6 \u0631\u0642\u0645\u06CC</div>
+          <div dir="ltr" style="font-family:'Courier New',Consolas,monospace;font-size:32px;font-weight:bold;letter-spacing:10px;color:#0f172a;">
+            ${safeCode}
+          </div>
+        </div>
+        <p style="margin:0 0 14px 0;font-size:13px;line-height:1.8;color:#475569;">
+          \u0645\u062F\u062A \u0627\u0639\u062A\u0628\u0627\u0631 \u0627\u06CC\u0646 \u06A9\u062F <strong>${ttlMinutes} \u062F\u0642\u06CC\u0642\u0647</strong> \u0627\u0633\u062A \u0648 \u067E\u0633 \u0627\u0632 \u06CC\u06A9 \u0628\u0627\u0631 \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0645\u0646\u0642\u0636\u06CC \u0645\u06CC\u200C\u0634\u0648\u062F.
+        </p>
+        <div style="padding:12px 14px;background-color:#fffbeb;border:1px solid #fde68a;border-radius:10px;font-size:12px;line-height:1.8;color:#92400e;">
+          <strong>\u0646\u06A9\u062A\u0647 \u0627\u0645\u0646\u06CC\u062A\u06CC:</strong> \u0627\u06AF\u0631 \u0634\u0645\u0627 \u0627\u06CC\u0646 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0631\u0627 \u062B\u0628\u062A \u0646\u06A9\u0631\u062F\u0647\u200C\u0627\u06CC\u062F\u060C \u0627\u06CC\u0646 \u0627\u06CC\u0645\u06CC\u0644 \u0631\u0627 \u0646\u0627\u062F\u06CC\u062F\u0647 \u0628\u06AF\u06CC\u0631\u06CC\u062F \u0648 \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0631\u0627 \u062F\u0631 \u0627\u062E\u062A\u06CC\u0627\u0631 \u0647\u06CC\u0686 \u0641\u0631\u062F \u062F\u06CC\u06AF\u0631\u06CC \u0642\u0631\u0627\u0631 \u0646\u062F\u0647\u06CC\u062F.
+        </div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:16px 28px;background-color:#f8fafc;border-top:1px solid #e2e8f0;font-size:11px;color:#64748b;line-height:1.7;">
+        \u0627\u06CC\u0646 \u067E\u06CC\u0627\u0645 \u0628\u0647\u200C\u0635\u0648\u0631\u062A \u062E\u0648\u062F\u06A9\u0627\u0631 \u062A\u0648\u0633\u0637 ${safeTitle} \u0627\u0631\u0633\u0627\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A.${safeRecipient ? ` (\u06AF\u06CC\u0631\u0646\u062F\u0647: <span dir="ltr">${safeRecipient}</span>)` : ""}
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const text = [
+    EMAIL_APP_TITLE_FA,
+    EMAIL_APP_SUBTITLE_FA,
+    "",
+    `\u0645\u0648\u0636\u0648\u0639: ${meta.actionFa}`,
+    meta.introFa,
+    "",
+    `\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0634\u0645\u0627: ${params.code}`,
+    `\u0645\u062F\u062A \u0627\u0639\u062A\u0628\u0627\u0631: ${ttlMinutes} \u062F\u0642\u06CC\u0642\u0647`,
+    "",
+    "\u0646\u06A9\u062A\u0647 \u0627\u0645\u0646\u06CC\u062A\u06CC: \u0627\u06CC\u0646 \u06A9\u062F \u0631\u0627 \u062F\u0631 \u0627\u062E\u062A\u06CC\u0627\u0631 \u062F\u06CC\u06AF\u0631\u0627\u0646 \u0642\u0631\u0627\u0631 \u0646\u062F\u0647\u06CC\u062F. \u0627\u06AF\u0631 \u0634\u0645\u0627 \u0627\u06CC\u0646 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0631\u0627 \u0627\u0631\u0633\u0627\u0644 \u0646\u06A9\u0631\u062F\u0647\u200C\u0627\u06CC\u062F\u060C \u0627\u06CC\u0646 \u067E\u06CC\u0627\u0645 \u0631\u0627 \u0646\u0627\u062F\u06CC\u062F\u0647 \u0628\u06AF\u06CC\u0631\u06CC\u062F."
+  ].join("\n");
+  return {
+    subject: meta.subjectFa,
+    html,
+    text
+  };
+}
+function buildAdminTestEmailTemplate(params) {
+  const safeTitle = escapeHtml(EMAIL_APP_TITLE_FA);
+  const safeSubtitle = escapeHtml(EMAIL_APP_SUBTITLE_FA);
+  const safeRecipient = escapeHtml(params.recipientEmail);
+  const safeSender = escapeHtml(params.senderFrom);
+  const safeTime = escapeHtml(params.sentAtIso);
+  const subject = `\u0627\u06CC\u0645\u06CC\u0644 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u0627\u062A\u0635\u0627\u0644 SMTP \u2014 ${EMAIL_APP_TITLE_FA}`;
+  const html = `<!doctype html>
+<html lang="fa" dir="rtl">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${escapeHtml(subject)}</title>
+</head>
+<body style="margin:0;padding:24px 12px;background-color:#f1f5f9;font-family:Tahoma,Arial,sans-serif;color:#0f172a;direction:rtl;text-align:right;">
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="max-width:560px;margin:0 auto;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:16px;overflow:hidden;">
+    <tr>
+      <td style="background-color:#0f766e;padding:22px 26px;">
+        <div style="font-size:18px;font-weight:bold;color:#ffffff;">${safeTitle}</div>
+        <div style="font-size:12px;color:#ccfbf1;margin-top:6px;">${safeSubtitle}</div>
+      </td>
+    </tr>
+    <tr>
+      <td style="padding:26px;">
+        <div style="font-size:15px;font-weight:bold;color:#0f766e;margin-bottom:12px;">
+          \u0627\u062A\u0635\u0627\u0644 \u0633\u0631\u0648\u06CC\u0633 \u0627\u06CC\u0645\u06CC\u0644 SMTP \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0627\u0633\u062A
+        </div>
+        <p style="margin:0 0 14px 0;font-size:13.5px;line-height:1.9;color:#334155;">
+          \u0627\u06CC\u0646 \u067E\u06CC\u0627\u0645 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u0627\u0632 \u067E\u0646\u0644 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0633\u0627\u0645\u0627\u0646\u0647 \u0628\u0631\u0627\u06CC \u0627\u0637\u0645\u06CC\u0646\u0627\u0646 \u0627\u0632 \u0635\u062D\u062A \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0648 \u062A\u062D\u0648\u06CC\u0644 \u06A9\u062F\u0647\u0627\u06CC \u062A\u0627\u06CC\u06CC\u062F \u0627\u0631\u0633\u0627\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A.
+        </p>
+        <div style="padding:12px 14px;border-radius:10px;background-color:#f8fafc;border:1px solid #e2e8f0;font-size:12px;color:#475569;line-height:1.9;">
+          <div><strong>\u0641\u0631\u0633\u062A\u0646\u062F\u0647:</strong> <span dir="ltr">${safeSender}</span></div>
+          <div><strong>\u06AF\u06CC\u0631\u0646\u062F\u0647:</strong> <span dir="ltr">${safeRecipient}</span></div>
+          <div><strong>\u0632\u0645\u0627\u0646 \u0627\u0631\u0633\u0627\u0644 (UTC):</strong> <span dir="ltr">${safeTime}</span></div>
+        </div>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+  const text = [
+    EMAIL_APP_TITLE_FA,
+    EMAIL_APP_SUBTITLE_FA,
+    "",
+    "\u0627\u062A\u0635\u0627\u0644 \u0633\u0631\u0648\u06CC\u0633 \u0627\u06CC\u0645\u06CC\u0644 SMTP \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0627\u0633\u062A.",
+    `\u0641\u0631\u0633\u062A\u0646\u062F\u0647: ${params.senderFrom}`,
+    `\u06AF\u06CC\u0631\u0646\u062F\u0647: ${params.recipientEmail}`,
+    `\u0632\u0645\u0627\u0646 \u0627\u0631\u0633\u0627\u0644 (UTC): ${params.sentAtIso}`
+  ].join("\n");
+  return { subject, html, text };
+}
+async function sendOtpEmail(params, options) {
+  const env = options?.env ?? process.env;
+  const cfg = resolveSmtpConfig(env);
+  const isProduction = String(env.NODE_ENV || "").trim().toLowerCase() === "production";
+  const ttlMinutes = params.ttlMinutes ?? 10;
+  if (!cfg.configured && !options?.transporterOverride) {
+    if (!isProduction) {
+      console.info(
+        `[SAMAAN EMAIL DEV FALLBACK] purpose=${params.purpose} to=${params.to} CODE=${params.code} (valid ${ttlMinutes}m)`
+      );
+      return {
+        sent: true,
+        mode: "dev_fallback",
+        messageId: `dev-fallback-${Date.now()}`,
+        devPreviewMode: true,
+        devNoticeFa: "\u0633\u0631\u0648\u06CC\u0633 SMTP \u062F\u0631 \u0645\u062D\u06CC\u0637 \u067E\u06CC\u0634\u200C\u0646\u0645\u0627\u06CC\u0634 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A\u061B \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u06F6 \u0631\u0642\u0645\u06CC \u062F\u0631 \u0644\u0627\u06AF \u0633\u0631\u0648\u0631 \u062B\u0628\u062A \u0634\u062F.",
+        devNoticeEn: "SMTP is not configured in this preview environment; the 6-digit verification code was logged to the server console."
+      };
+    }
+    console.error(
+      `[SAMAAN EMAIL] Cannot send ${params.purpose} OTP to ${params.to}: SMTP_HOST, SMTP_USER, or SMTP_PASS is missing.`
+    );
+    return {
+      sent: false,
+      mode: "unconfigured",
+      errorFa: "\u0633\u0631\u0648\u06CC\u0633 \u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 (SMTP) \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u067E\u06CC\u06A9\u0631\u0628\u0646\u062F\u06CC \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0628\u0627 \u0645\u062F\u06CC\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u062A\u0645\u0627\u0633 \u0628\u06AF\u06CC\u0631\u06CC\u062F.",
+      errorEn: "SMTP email service is not configured on the server. Please contact the system administrator."
+    };
+  }
+  const template = buildOtpEmailTemplate({
+    code: params.code,
+    purpose: params.purpose,
+    ttlMinutes,
+    recipientEmail: params.to
+  });
+  const transporter = options?.transporterOverride ?? getOrCreateTransporter(cfg);
+  const info = await transporter.sendMail({
+    from: cfg.from,
+    to: params.to,
+    subject: template.subject,
+    text: template.text,
+    html: template.html
+  });
+  return {
+    sent: true,
+    mode: "smtp",
+    messageId: info?.messageId ? String(info.messageId) : void 0
+  };
+}
+async function sendAdminTestEmail(recipientEmail, options) {
+  const env = options?.env ?? process.env;
+  const cfg = resolveSmtpConfig(env);
+  if (!cfg.configured && !options?.transporterOverride) {
+    return {
+      sent: false,
+      mode: "unconfigured",
+      errorFa: "\u062A\u0646\u0638\u06CC\u0645\u0627\u062A SMTP (\u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC SMTP_HOST\u060C SMTP_USER \u0648 SMTP_PASS) \u0647\u0646\u0648\u0632 \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u0645\u0642\u062F\u0627\u0631\u062F\u0647\u06CC \u0646\u0634\u062F\u0647\u200C\u0627\u0646\u062F.",
+      errorEn: "SMTP settings (SMTP_HOST, SMTP_USER, SMTP_PASS) are not yet configured in the server environment."
+    };
+  }
+  const template = buildAdminTestEmailTemplate({
+    recipientEmail,
+    senderFrom: cfg.from,
+    sentAtIso: (/* @__PURE__ */ new Date()).toISOString()
+  });
+  const transporter = options?.transporterOverride ?? getOrCreateTransporter(cfg);
+  const info = await transporter.sendMail({
+    from: cfg.from,
+    to: recipientEmail,
+    subject: template.subject,
+    text: template.text,
+    html: template.html
+  });
+  return {
+    sent: true,
+    mode: "smtp",
+    messageId: info?.messageId ? String(info.messageId) : void 0
+  };
 }
 
 // src/shared/chemicalDates.ts
@@ -7610,7 +8362,7 @@ function ensureDefaultProjectsInList(existing, validEmployerIds) {
   for (const p of existing) {
     if (p && p.id) {
       const cleanId = sanitizeProjectId2(p.id);
-      if (!cleanId) continue;
+      if (!cleanId || isRemovedLegacyDefaultProjectId(cleanId)) continue;
       const cleanAbbr = sanitizePlantAbbreviation(p.plantAbbreviation);
       const pos = p.plantAbbreviationPosition === "before_number" ? "before_number" : "prefix";
       const empId = typeof p.employerId === "string" && validEmployerIds.has(p.employerId.trim()) ? p.employerId.trim() : DEFAULT_EMPLOYER_ID;
@@ -7775,7 +8527,8 @@ var ProjectManager = class {
           projects,
           employers: employers2
         };
-        if (rawEmployers.length !== employers2.length || rawList.length !== projects.length) {
+        const idsChanged = rawList.length !== projects.length || rawList.some((p, idx) => p?.id !== projects[idx]?.id);
+        if (rawEmployers.length !== employers2.length || idsChanged) {
           this.saveRegistryDataJson(loaded);
         }
         return loaded;
@@ -7823,7 +8576,7 @@ var ProjectManager = class {
     if (clean && this.registry.projects.some((p) => p.id === clean)) {
       return clean;
     }
-    return this.registry.projects[0]?.id || "default";
+    return this.registry.projects[0]?.id || NEKA_PROJECT_ID;
   }
   getStore(rawProjectId) {
     const id = this.resolveProjectId(rawProjectId);
@@ -8276,6 +9029,172 @@ async function executeProjectSync(params) {
   if (targetStore.storageMode === "postgres") {
     await targetStore.awaitFlush();
     await withTransaction(async (client) => {
+      const seenBatchKeys = /* @__PURE__ */ new Set();
+      let hasDuplicateKeyInBatch = false;
+      for (const mut of normalized) {
+        const key = `${mut.collection}:${mut.recordId}`;
+        if (seenBatchKeys.has(key)) {
+          hasDuplicateKeyInBatch = true;
+          break;
+        }
+        seenBatchKeys.add(key);
+      }
+      if (!hasDuplicateKeyInBatch) {
+        const reqCols = normalized.map((m) => m.collection);
+        const reqIds = normalized.map((m) => m.recordId);
+        const existingRes = await client.query(
+          `SELECT r.collection_name, r.record_id, r.data, r.version, r.deleted_at
+           FROM project_records r
+           JOIN UNNEST($2::text[], $3::text[]) AS k(collection_name, record_id)
+             ON r.collection_name = k.collection_name AND r.record_id = k.record_id
+           WHERE r.project_id = $1
+           FOR UPDATE OF r`,
+          [projectId, reqCols, reqIds]
+        );
+        const existingMap = /* @__PURE__ */ new Map();
+        for (const row of existingRes.rows) {
+          existingMap.set(`${row.collection_name}:${row.record_id}`, {
+            data: row.data,
+            version: Number(row.version),
+            deleted_at: row.deleted_at
+          });
+        }
+        const upsertsToRun = [];
+        const deletesExistingToRun = [];
+        const deletesInsertToRun = [];
+        for (const mut of normalized) {
+          const existingRow = existingMap.get(`${mut.collection}:${mut.recordId}`);
+          const serverVersion = existingRow ? existingRow.version : 0;
+          if (serverVersion !== mut.baseVersion) {
+            conflicts.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+              serverVersion,
+              clientVersion: mut.baseVersion,
+              serverData: existingRow && !existingRow.deleted_at ? existingRow.data : null,
+              clientData: mut.action === "delete" ? null : mut.data,
+              serverDeleted: Boolean(existingRow?.deleted_at)
+            });
+            continue;
+          }
+          if (mut.action === "upsert") {
+            const prepared = prepareUpsertPayload(
+              projectId,
+              mut.collection,
+              mut.recordId,
+              mut.data,
+              uploadsRootDir
+            );
+            upsertsToRun.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+              prepared,
+              fallbackVersion: serverVersion + 1
+            });
+          } else if (existingRow) {
+            deletesExistingToRun.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+              fallbackVersion: serverVersion + 1
+            });
+          } else {
+            deletesInsertToRun.push({
+              collection: mut.collection,
+              recordId: mut.recordId
+            });
+          }
+        }
+        if (upsertsToRun.length > 0) {
+          const uCols = upsertsToRun.map((u) => u.collection);
+          const uIds = upsertsToRun.map((u) => u.recordId);
+          const uPayloads = upsertsToRun.map((u) => JSON.stringify(u.prepared));
+          const res = await client.query(
+            `INSERT INTO project_records (project_id, collection_name, record_id, data, version, updated_at, updated_by, deleted_at)
+             SELECT $1, u.col, u.rid, u.payload::jsonb, 1, NOW(), $5, NULL
+             FROM UNNEST($2::text[], $3::text[], $4::text[]) AS u(col, rid, payload)
+             ON CONFLICT (project_id, collection_name, record_id) DO UPDATE
+               SET data = EXCLUDED.data,
+                   version = project_records.version + 1,
+                   updated_at = NOW(),
+                   updated_by = EXCLUDED.updated_by,
+                   deleted_at = NULL
+             RETURNING collection_name, record_id, version`,
+            [projectId, uCols, uIds, uPayloads, actorUser.username]
+          );
+          const versionByKey = /* @__PURE__ */ new Map();
+          for (const r of res.rows) {
+            versionByKey.set(`${r.collection_name}:${r.record_id}`, Number(r.version));
+          }
+          for (const u of upsertsToRun) {
+            const nextVersion = versionByKey.get(`${u.collection}:${u.recordId}`) ?? u.fallbackVersion;
+            applied.push({
+              collection: u.collection,
+              recordId: u.recordId,
+              action: "upsert",
+              version: nextVersion,
+              data: u.prepared
+            });
+            touchedCollections.add(u.collection);
+          }
+        }
+        if (deletesExistingToRun.length > 0) {
+          const dCols = deletesExistingToRun.map((d) => d.collection);
+          const dIds = deletesExistingToRun.map((d) => d.recordId);
+          const res = await client.query(
+            `UPDATE project_records r
+             SET deleted_at = NOW(),
+                 version = r.version + 1,
+                 updated_at = NOW(),
+                 updated_by = $4
+             FROM UNNEST($2::text[], $3::text[]) AS d(col, rid)
+             WHERE r.project_id = $1 AND r.collection_name = d.col AND r.record_id = d.rid
+             RETURNING r.collection_name, r.record_id, r.version`,
+            [projectId, dCols, dIds, actorUser.username]
+          );
+          const versionByKey = /* @__PURE__ */ new Map();
+          for (const r of res.rows) {
+            versionByKey.set(`${r.collection_name}:${r.record_id}`, Number(r.version));
+          }
+          for (const d of deletesExistingToRun) {
+            const nextVersion = versionByKey.get(`${d.collection}:${d.recordId}`) ?? d.fallbackVersion;
+            applied.push({
+              collection: d.collection,
+              recordId: d.recordId,
+              action: "delete",
+              version: nextVersion,
+              data: null
+            });
+            touchedCollections.add(d.collection);
+          }
+        }
+        if (deletesInsertToRun.length > 0) {
+          const diCols = deletesInsertToRun.map((d) => d.collection);
+          const diIds = deletesInsertToRun.map((d) => d.recordId);
+          const res = await client.query(
+            `INSERT INTO project_records (project_id, collection_name, record_id, data, version, updated_at, updated_by, deleted_at)
+             SELECT $1, d.col, d.rid, '{}'::jsonb, 1, NOW(), $4, NOW()
+             FROM UNNEST($2::text[], $3::text[]) AS d(col, rid)
+             RETURNING collection_name, record_id, version`,
+            [projectId, diCols, diIds, actorUser.username]
+          );
+          const versionByKey = /* @__PURE__ */ new Map();
+          for (const r of res.rows) {
+            versionByKey.set(`${r.collection_name}:${r.record_id}`, Number(r.version));
+          }
+          for (const d of deletesInsertToRun) {
+            const nextVersion = versionByKey.get(`${d.collection}:${d.recordId}`) ?? 1;
+            applied.push({
+              collection: d.collection,
+              recordId: d.recordId,
+              action: "delete",
+              version: nextVersion,
+              data: null
+            });
+            touchedCollections.add(d.collection);
+          }
+        }
+        return;
+      }
       for (const mut of normalized) {
         const existingRes = await client.query(
           `SELECT data, version, deleted_at
@@ -9790,10 +10709,97 @@ function extractEquipmentOffline(params) {
 }
 
 // src/shared/appVersion.ts
-var APP_VERSION = "2.24.0";
-var APP_BUILD_ID = "2026.06.13-1";
-var APP_RELEASED_AT = "2026-06-13";
+var APP_VERSION = "2.26.3";
+var APP_BUILD_ID = "2026.06.15-4";
+var APP_RELEASED_AT = "2026-06-15";
 var APP_CHANGELOG = [
+  {
+    version: "2.26.3",
+    buildId: "2026.06.15-4",
+    releasedAt: "2026-06-15",
+    titleFa: "\u0631\u0641\u0639 \u06A9\u0627\u0645\u0644 \u0647\u0646\u06AF \u0627\u06A9\u0633\u0644\u200C\u0647\u0627\u06CC \u062D\u062C\u06CC\u0645 (+\u06F2\u06F0\u066C\u06F0\u06F0\u06F0 \u0631\u062F\u06CC\u0641) \u0628\u0627 \u067E\u0631\u062F\u0627\u0632\u0634 \u067E\u0633\u200C\u0632\u0645\u06CC\u0646\u0647 \u0648 \u0631\u0641\u0639 \u062E\u0637\u0627\u06CC \u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u0628\u0633\u062A\u0647\u200C\u0627\u06CC \u0628\u0627 \u0633\u0631\u0648\u0631",
+    titleEn: "Non-Blocking Web Worker Excel Parsing (20,000+ Rows), Chunked Imports & Auto-Retrying Batched Server Sync",
+    changesFa: [
+      "\u0627\u0646\u062A\u0642\u0627\u0644 \u06A9\u0627\u0645\u0644 \u062E\u0648\u0627\u0646\u062F\u0646 \u0641\u0627\u06CC\u0644\u200C\u0647\u0627\u06CC \u0627\u06A9\u0633\u0644 \u062D\u062C\u06CC\u0645 \u0628\u0647 \u067E\u0633\u200C\u0632\u0645\u06CC\u0646\u0647 \u0645\u0631\u0648\u0631\u06AF\u0631 (Web Worker) \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u0627\u0633\u06A9\u0646 \u0633\u0631\u06CC\u0639 \u0648 \u062E\u0644\u0648\u062A \u0641\u0631\u0645\u0648\u0644\u200C\u0647\u0627 \u0648 \u0646\u0645\u0627\u06CC\u0634 \u0648\u0636\u0639\u06CC\u062A \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0647\u0631 \u0634\u06CC\u062A \u0628\u0631\u0627\u06CC \u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u0647\u0646\u06AF \u0648 \u0631\u06CC\u0633\u062A \u0634\u062F\u0646 \u0635\u0641\u062D\u0647",
+      "\u0646\u0645\u0648\u0646\u0647\u200C\u0628\u0631\u062F\u0627\u0631\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u062F\u0631 \u0645\u0631\u062D\u0644\u0647 \u067E\u06CC\u0634\u200C\u0646\u0645\u0627\u06CC\u0634 \u0633\u062A\u0648\u0646\u200C\u0647\u0627 (\u0632\u06CC\u0631 \u06F1 \u062B\u0627\u0646\u06CC\u0647) \u0648 \u0627\u0631\u0633\u0627\u0644 \u062E\u0648\u062F\u06A9\u0627\u0631 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC\u200C\u0634\u062F\u0647 \u0647\u0646\u06AF\u0627\u0645 \u062B\u0628\u062A \u0646\u0647\u0627\u06CC\u06CC \u0627\u06A9\u0633\u0644\u200C\u0647\u0627\u06CC \u0628\u0627\u0644\u0627\u06CC \u06F1\u066C\u06F0\u06F0\u06F0 \u0631\u062F\u06CC\u0641 \u0628\u0627 \u0646\u0648\u0627\u0631 \u067E\u06CC\u0634\u0631\u0641\u062A \u0632\u0646\u062F\u0647 \u0648 \u062A\u0644\u0627\u0634 \u0645\u062C\u062F\u062F \u062E\u0648\u062F\u06A9\u0627\u0631",
+      "\u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u0635\u0641 \u0622\u0641\u0644\u0627\u06CC\u0646 (\u062D\u062F\u0627\u06A9\u062B\u0631 \u06F4\u06F0\u06F0 \u062A\u063A\u06CC\u06CC\u0631 \u0648 \u06F1.\u06F4 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A \u062F\u0631 \u0647\u0631 \u0628\u0633\u062A\u0647) \u0628\u0627 \u067E\u0627\u06A9\u200C\u0633\u0627\u0632\u06CC \u0641\u0648\u0631\u06CC \u0647\u0631 \u0628\u0633\u062A\u0647 \u0645\u0648\u0641\u0642 \u0627\u0632 \u0635\u0641 \u0645\u062D\u0644\u06CC\u060C \u0646\u0648\u0627\u0631 \u067E\u06CC\u0634\u0631\u0641\u062A \u0632\u0646\u062F\u0647\u060C \u062A\u0644\u0627\u0634 \u0645\u062C\u062F\u062F \u062E\u0648\u062F\u06A9\u0627\u0631 \u0648 \u0631\u0641\u0639 \u062E\u0637\u0627\u06CC Invalid non-JSON response from sync endpoint",
+      "\u0628\u0647\u06CC\u0646\u0647\u200C\u0633\u0627\u0632\u06CC \u0686\u0634\u0645\u06AF\u06CC\u0631 \u062A\u0631\u0627\u06A9\u0646\u0634 \u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC PostgreSQL \u0628\u0647 \u067E\u0631\u0633\u200C\u0648\u062C\u0648\u0647\u0627\u06CC \u06AF\u0631\u0648\u0647\u06CC \u067E\u0627\u0631\u0627\u0645\u062A\u0631\u06CC \u0648 \u0628\u0647\u06CC\u0646\u0647\u200C\u0633\u0627\u0632\u06CC \u0635\u0641 IndexedDB (\u062D\u0630\u0641 \u06A9\u0644\u06CC\u062F\u0647\u0627 \u0648 \u0634\u0645\u0627\u0631\u0634 \u0622\u0646\u06CC \u0628\u062F\u0648\u0646 \u0628\u0627\u0632\u0646\u0648\u06CC\u0633\u06CC \u06A9\u0644 \u0635\u0641) \u0648 \u062C\u0644\u0648\u06AF\u06CC\u0631\u06CC \u0627\u0632 \u0633\u0642\u0648\u0637 \u062E\u0627\u0645\u0648\u0634 \u062E\u0637\u0627\u0647\u0627\u06CC \u067E\u0631\u0648\u06A9\u0633\u06CC \u0628\u0647 \u062D\u0627\u0644\u062A \u0622\u0641\u0644\u0627\u06CC\u0646"
+    ],
+    changesEn: [
+      "Offloaded large Excel workbook parsing to a dedicated Web Worker with fast sparse formula extraction and live sheet-by-sheet status to eliminate UI freezes and tab resets on 20,000+ row files",
+      "Added fast sampled Step 3 preview (< 1s) and automatic size/row-bounded chunked commits with exponential-backoff retry and live progress bars for massive spreadsheets",
+      "Upgraded offline sync to push size-and-count bounded batches (<= 400 mutations & <= 1.4 MB) with immediate per-batch queue persistence, auto-retry, live progress bar, and localized proxy error reporting",
+      "Refactored PostgreSQL sync transactions into bulk parameterized UNNEST queries, optimized IndexedDB queue operations from O(N^2) to O(N)/O(batch), and stopped non-JSON HTTP proxy errors from silently triggering offline fallback"
+    ]
+  },
+  {
+    version: "2.26.2",
+    buildId: "2026.06.15-3",
+    releasedAt: "2026-06-15",
+    titleFa: "\u06CC\u06A9\u0633\u0627\u0646\u200C\u0633\u0627\u0632\u06CC \u0646\u0627\u0645 \u0631\u0633\u0645\u06CC \xAB\u0633\u0645\u0627\u0646 | \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC\xBB \u062F\u0631 \u0633\u0631\u0627\u0633\u0631 \u0628\u0631\u0646\u0627\u0645\u0647 \u0648 \u062A\u0627\u0631\u06CC\u062E\u0686\u0647 \u0646\u0633\u062E\u0647\u200C\u0647\u0627",
+    titleEn: "Standardized Official Branding \xAB\u0633\u0645\u0627\u0646 | \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC\xBB Across App UI, Metadata, Print Headers & Release History",
+    changesFa: [
+      "\u0627\u0635\u0644\u0627\u062D \u0639\u0646\u0648\u0627\u0646 HTML \u0648 \u0645\u062A\u0627\u062F\u06CC\u062A\u0627\u06CC OpenGraph \u0635\u0641\u062D\u0647 \u0628\u0647 \u0642\u0627\u0644\u0628 \u0631\u0633\u0645\u06CC \xAB\u0633\u0645\u0627\u0646 | \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC\xBB \u0648 \u0628\u0627\u0632\u0646\u0648\u06CC\u0633\u06CC \u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0645\u062A\u0627 \u0628\u0631 \u0645\u0628\u0646\u0627\u06CC \u0646\u0627\u0645 \u062F\u0642\u06CC\u0642 \u0633\u0627\u0645\u0627\u0646\u0647",
+      "\u06CC\u06A9\u0633\u0627\u0646\u200C\u0633\u0627\u0632\u06CC \u062A\u06CC\u062A\u0631 \u0648 \u0645\u0639\u0631\u0641\u06CC \u0639\u0645\u0648\u0645\u06CC \u0635\u0641\u062D\u0647 \u0648\u0631\u0648\u062F \u0648 \u0633\u0631\u0628\u0631\u06AF \u06AF\u0632\u0627\u0631\u0634\u200C\u0647\u0627\u06CC \u0686\u0627\u067E\u06CC \u0628\u0627 \u0639\u0628\u0627\u0631\u062A \u0631\u0633\u0645\u06CC \xAB\u0633\u0645\u0627\u0646 \u2014 \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC\xBB \u0648 \u062D\u0630\u0641 \u0639\u0628\u0627\u0631\u062A\u200C\u0647\u0627\u06CC \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646",
+      "\u0627\u0635\u0644\u0627\u062D \u0639\u0628\u0627\u0631\u062A\u200C\u0647\u0627\u06CC \u063A\u06CC\u0631\u0647\u0645\u0633\u0627\u0646 \u0642\u062F\u06CC\u0645\u06CC \u062F\u0631 \u062A\u0627\u0631\u06CC\u062E\u0686\u0647 \u062A\u063A\u06CC\u06CC\u0631\u0627\u062A \u0646\u0633\u062E\u0647\u200C\u0647\u0627\u06CC \u067E\u06CC\u0634\u06CC\u0646 \u0628\u0647 \u0646\u0627\u0645 \u0631\u0633\u0645\u06CC \xAB\u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC\xBB"
+    ],
+    changesEn: [
+      'Standardized HTML document title and OpenGraph metadata to "\u0633\u0645\u0627\u0646 | \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC"',
+      'Aligned the public sign-in landing introduction and printable report header with the official "\u0633\u0645\u0627\u0646 \u2014 \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC" title',
+      "Corrected legacy naming variations across previous changelog entries for full consistency"
+    ]
+  },
+  {
+    version: "2.26.1",
+    buildId: "2026.06.15-2",
+    releasedAt: "2026-06-15",
+    titleFa: "\u0633\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u063A\u06CC\u0631\u0641\u0646\u06CC \u0628\u062E\u0634 \xAB\u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u200C\u06AF\u06CC\u0631\u06CC \u0648 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC\xBB \u0628\u0631\u0627\u06CC \u06A9\u0627\u0631\u0628\u0631\u0627\u0646 \u0639\u0627\u062F\u06CC \u0648 \u062D\u0641\u0638 \u062C\u0632\u0626\u06CC\u0627\u062A \u0641\u0646\u06CC \u0648\u06CC\u0698\u0647 \u0645\u062F\u06CC\u0631 \u0627\u0631\u0634\u062F",
+    titleEn: "Role-Aware Simplification of Backup & Restore Storage Status (Plain Copy for Regular Users, Technical Diagnostics for Superuser)",
+    changesFa: [
+      "\u0628\u0627\u0632\u0646\u0648\u06CC\u0633\u06CC \u062A\u06CC\u062A\u0631 \u0648 \u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u062E\u0634 \xAB\u062D\u0641\u0627\u0638\u062A \u062E\u0648\u062F\u06A9\u0627\u0631 \u0627\u0632 \u0627\u0637\u0644\u0627\u0639\u0627\u062A \u067E\u0631\u0648\u0698\u0647 \u0648 \u0630\u062E\u06CC\u0631\u0647\u200C\u0633\u0627\u0632\u06CC \u0627\u0645\u0646 \u0631\u0648\u06CC \u062F\u0633\u062A\u06AF\u0627\u0647\xBB \u0628\u0647 \u0632\u0628\u0627\u0646 \u0633\u0627\u062F\u0647 \u0641\u0627\u0631\u0633\u06CC \u0648 \u062D\u0630\u0641 \u0646\u0627\u0645\u200C\u0647\u0627\u06CC \u062F\u0627\u062E\u0644\u06CC \u0648 \u0627\u0635\u0637\u0644\u0627\u062D\u0627\u062A \u0641\u0646\u06CC (\u0645\u0627\u0646\u0646\u062F samaan_project_<id>\u060C IndexedDB\u060C OPFS\u060C AES-GCM \u0648 localStorage) \u0628\u0631\u0627\u06CC \u062E\u0648\u0627\u0646\u0627\u06CC\u06CC \u0628\u0647\u062A\u0631",
+      "\u062A\u0641\u06A9\u06CC\u06A9 \u0646\u0645\u0627\u06CC\u0634 \u0648\u0636\u0639\u06CC\u062A \u0644\u0627\u06CC\u0647\u200C\u0647\u0627\u06CC \u0630\u062E\u06CC\u0631\u0647\u200C\u0633\u0627\u0632\u06CC\u060C \u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u200C\u06AF\u06CC\u0631\u06CC \u06F1\u06F5 \u062F\u0642\u06CC\u0642\u0647\u200C\u0627\u06CC \u0648 \u0641\u0647\u0631\u0633\u062A \u0646\u0633\u062E\u0647\u200C\u0647\u0627\u06CC \u0630\u062E\u06CC\u0631\u0647\u200C\u0634\u062F\u0647 \u0628\u0631 \u0627\u0633\u0627\u0633 \u0646\u0642\u0634 \u06A9\u0627\u0631\u0628\u0631: \u0646\u0645\u0627\u06CC\u0634 \u0633\u0627\u062F\u0647 \u0648 \u0634\u0641\u0627\u0641 \u0628\u0631\u0627\u06CC \u06A9\u0627\u0631\u0628\u0631\u0627\u0646 \u0639\u0627\u062F\u06CC\u060C \u0648 \u062D\u0641\u0638 \u062C\u0632\u0626\u06CC\u0627\u062A \u0641\u0646\u06CC \u0644\u0627\u06CC\u0647\u200C\u0647\u0627\u060C \u0646\u0627\u0645 \u0641\u0627\u06CC\u0644\u200C\u0647\u0627\u06CC \u0631\u0645\u0632\u0646\u06AF\u0627\u0631\u06CC\u200C\u0634\u062F\u0647 \u0648 \u062F\u06A9\u0645\u0647 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0645\u0633\u062A\u0642\u06CC\u0645 \u0627\u0632 \u0622\u06CC\u0646\u0647 OPFS \u0628\u0647\u200C\u0635\u0648\u0631\u062A \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u0628\u0631\u0627\u06CC \u0645\u062F\u06CC\u0631 \u0627\u0631\u0634\u062F \u0633\u0627\u0645\u0627\u0646\u0647"
+    ],
+    changesEn: [
+      "Rewrote the Project Data Protection heading and description in Backup & Restore into clear, non-technical language without internal database or browser API identifiers",
+      "Applied role-aware visibility across storage status tiles, 15-minute backup descriptions, and local snapshot rows: plain human-readable labels for regular users, while keeping technical storage diagnostics, encrypted mirror filenames, and OPFS recovery exclusively for the Superuser"
+    ]
+  },
+  {
+    version: "2.26.0",
+    buildId: "2026.06.15-1",
+    releasedAt: "2026-06-15",
+    titleFa: "\u0645\u0639\u0631\u0641\u06CC \u0639\u0645\u0648\u0645\u06CC \u0633\u0627\u0645\u0627\u0646\u0647 \u0633\u0645\u0627\u0646 \u062F\u0631 \u0635\u0641\u062D\u0647 \u0648\u0631\u0648\u062F\u060C \u067E\u0627\u0631\u0627\u0645\u062A\u0631 \u067E\u0648\u06CC\u0627 TYPE \u062F\u0631 \u067E\u06CC\u0627\u0645\u06A9 OTP \u0633\u0627\u0645\u0627\u0646\u0647 sms.ir \u0648 \u062D\u0630\u0641 \u067E\u0631\u0648\u0698\u0647\u200C\u0647\u0627\u06CC \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0646\u0645\u0648\u0646\u0647 MD1\u060C MD2 \u0648 MD3",
+    titleEn: "Public Platform Overview on Landing/Login Page, Dynamic sms.ir Verify API TYPE Parameter & Removal of Legacy Default Placeholder Projects",
+    changesFa: [
+      "\u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0639\u0646\u0648\u0627\u0646 HTML \u0635\u0641\u062D\u0647 \u0628\u0647 \xAB\u0633\u0645\u0627\u0646 | \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC\xBB \u0648 \u0627\u0641\u0632\u0648\u062F\u0646 \u0628\u062E\u0634 \u0645\u0639\u0631\u0641\u06CC \u0631\u0633\u0645\u06CC \u0648 \u0639\u0645\u0648\u0645\u06CC \xAB\u0633\u0645\u0627\u0646\xBB \u062F\u0631 \u06A9\u0646\u0627\u0631 \u0641\u0631\u0645 \u0648\u0631\u0648\u062F (\u0642\u0627\u0628\u0644 \u0645\u0634\u0627\u0647\u062F\u0647 \u0628\u062F\u0648\u0646 \u0646\u06CC\u0627\u0632 \u0628\u0647 \u0648\u0631\u0648\u062F \u0628\u0647 \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC) \u0634\u0627\u0645\u0644 \u0645\u0639\u0631\u0641\u06CC \u062E\u062F\u0645\u0627\u062A \u0648\u0627\u0642\u0639\u06CC \u0633\u0627\u0645\u0627\u0646\u0647 \u0628\u062F\u0648\u0646 \u0647\u06CC\u0686 \u0639\u0628\u0627\u0631\u062A \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u06CC\u0627 \u062F\u0631 \u062D\u0627\u0644 \u0633\u0627\u062E\u062A",
+      "\u0627\u0641\u0632\u0648\u062F\u0646 Enum \u0648 \u0646\u06AF\u0627\u0634\u062A \u062F\u0642\u06CC\u0642 \u067E\u0627\u0631\u0627\u0645\u062A\u0631 \u067E\u0648\u06CC\u0627 TYPE \u0628\u0631\u0627\u06CC \u0627\u0631\u0633\u0627\u0644 \u067E\u06CC\u0627\u0645\u06A9 \u0627\u0644\u06AF\u0648\u06CC sms.ir (POST https://api.sms.ir/v1/send/verify) \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u067E\u0627\u0631\u0627\u0645\u062A\u0631 CODE \u0628\u0631\u0627\u06CC \u06F7 \u0639\u0645\u0644\u06CC\u0627\u062A \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F (\u062B\u0628\u062A\u0646\u0627\u0645\u060C \u0648\u0631\u0648\u062F\u060C \u062A\u063A\u06CC\u06CC\u0631 \u0631\u0645\u0632\u060C \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632\u060C \u062A\u063A\u06CC\u06CC\u0631 \u0634\u0645\u0627\u0631\u0647\u060C \u0639\u0645\u0644\u06CC\u0627\u062A \u062D\u0633\u0627\u0633 \u0648 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647) \u062C\u0647\u062A \u062D\u0641\u0638 \u067E\u06CC\u0627\u0645\u06A9 \u062F\u0631 \u06CC\u06A9 \u0635\u0641\u062D\u0647 \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u06F7\u06F0 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631\u06CC \u0641\u0627\u0631\u0633\u06CC",
+      "\u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u06F3 \u067E\u0631\u0648\u0698\u0647 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0646\u0645\u0648\u0646\u0647 (MD1-DEFAULT\u060C MD2-DEFAULT \u0648 MD3-DEFAULT) \u0627\u0632 \u0628\u0630\u0631\u06AF\u0630\u0627\u0631\u06CC \u0633\u0631\u0648\u0631\u060C \u067E\u0627\u06CC\u06AF\u0627\u0647\u200C\u062F\u0627\u062F\u0647\u060C \u0645\u0648\u062A\u0648\u0631 \u0622\u0641\u0644\u0627\u06CC\u0646 \u06A9\u0644\u0627\u06CC\u0646\u062A \u0648 \u0641\u0647\u0631\u0633\u062A \u062B\u0628\u062A\u200C\u0646\u0627\u0645\u060C \u0648 \u062D\u0641\u0638 \u067E\u0631\u0648\u0698\u0647 \u0646\u06A9\u0627 \u0628\u0647\u200C\u0639\u0646\u0648\u0627\u0646 \u067E\u0631\u0648\u0698\u0647 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0641\u0639\u0627\u0644"
+    ],
+    changesEn: [
+      'Updated the HTML page title to "\u0633\u0645\u0627\u0646 | \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC" and added a formal, publicly visible introduction and real services overview alongside the sign-in panel without requiring authentication',
+      "Added a strict SmsOtpActionType enum and short Persian TYPE label mapping for the sms.ir Verify API (sending both TYPE and CODE parameters across all 7 OTP action types to stay within a single 70-character Persian SMS page)",
+      "Removed the 3 legacy placeholder default projects from MD1, MD2, and MD3 across PostgreSQL seeding, JSON registry, offline client storage, and registration catalog while retaining the built-in Neka project"
+    ]
+  },
+  {
+    version: "2.25.0",
+    buildId: "2026.06.14-1",
+    releasedAt: "2026-06-14",
+    titleFa: "\u067E\u0631\u0648\u0698\u0647 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0646\u06A9\u0627 \u0628\u0627 \u06F6 \u0641\u0631\u0645 \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u0627\u06CC\u0632\u0648\u0644\u0647\u060C \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0634\u0645\u0627\u0631\u0647 \u0627\u0628\u062A\u062F\u0627 \u0648 \u0627\u0646\u062A\u0647\u0627\u06CC \u06A9\u0627\u0628\u0644 \u062F\u0631 \u062C\u0632\u0626\u06CC\u0627\u062A \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u0648 \u0631\u0641\u0639 \u0628\u0627\u06AF\u200C\u0647\u0627\u06CC \u062F\u0627\u0634\u0628\u0648\u0631\u062F \u0648 \u06A9\u0633\u0631\u06CC",
+    titleEn: "Built-in Neka Project with 6 Isolated Official Forms, Cable Start/End Fields in Detailed Equipment & Dashboard/Shortage Bug Fixes",
+    changesFa: [
+      "\u0631\u0641\u0639 \u0628\u0627\u06AF\u200C\u0647\u0627\u06CC \u062F\u0627\u0634\u0628\u0648\u0631\u062F \u0648 \u062C\u0632\u0626\u06CC\u0627\u062A \u062A\u062C\u0647\u06CC\u0632\u0627\u062A: \u062D\u0630\u0641 \u06A9\u0627\u0631\u062A \u062A\u06A9\u0631\u0627\u0631\u06CC \xAB\u0627\u0642\u0644\u0627\u0645 \u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u0647 \u062B\u0628\u062A\u200C\u0634\u062F\u0647\xBB \u0627\u0632 \u062F\u0627\u0634\u0628\u0648\u0631\u062F \u062A\u062D\u0644\u06CC\u0644\u06CC \u0648 \u0627\u0635\u0644\u0627\u062D \u0639\u0628\u0627\u0631\u062A \xAB\u062F\u0627\u0631\u0627\u06CC \u06A9\u0633\u0631\u06CC \u0648 \u06CC\u0627 \u0622\u0633\u06CC\u0628\xBB \u062F\u0631 \u0646\u0648\u0627\u0631 \u062E\u0644\u0627\u0635\u0647 \u062B\u0628\u062A \u062C\u0632\u0626\u06CC\u0627\u062A \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u0628\u0647 \xAB\u062F\u0627\u0631\u0627\u06CC \u06A9\u0633\u0631\u06CC:\xBB",
+      "\u0627\u0641\u0632\u0648\u062F\u0646 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0627\u062E\u062A\u06CC\u0627\u0631\u06CC \xAB\u0634\u0645\u0627\u0631\u0647 \u0627\u0628\u062A\u062F\u0627\xBB \u0648 \xAB\u0634\u0645\u0627\u0631\u0647 \u0627\u0646\u062A\u0647\u0627\xBB \u062F\u0631 \u067E\u0646\u062C\u0631\u0647\u200C\u0647\u0627\u06CC \u062B\u0628\u062A \u0648 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u062C\u0632\u0626\u06CC\u0627\u062A \u062A\u062C\u0647\u06CC\u0632\u0627\u062A (\u0628\u0627 \u0630\u062E\u06CC\u0631\u0647\u200C\u0633\u0627\u0632\u06CC \u06A9\u0627\u0645\u0644 \u0633\u0631\u0648\u0631 \u0648 \u0622\u0641\u0644\u0627\u06CC\u0646) \u06A9\u0647 \u0628\u0647\u200C\u0645\u062D\u0636 \u062A\u0634\u062E\u06CC\u0635 \u062E\u0648\u062F\u06A9\u0627\u0631 \u06CC\u0627 \u062A\u0627\u06CC\u067E \u0639\u0628\u0627\u0631\u062A \xABCable\xBB \u06CC\u0627 \xAB\u06A9\u0627\u0628\u0644\xBB \u062F\u0631 \u06A9\u0627\u062F\u0631 \xAB\u0634\u0631\u062D \u06A9\u0644\u06CC\xBB \u0628\u0647\u200C\u0637\u0648\u0631 \u062E\u0648\u062F\u06A9\u0627\u0631 \u0646\u0645\u0627\u06CC\u0627\u0646 \u0645\u06CC\u200C\u0634\u0648\u0646\u062F",
+      "\u0627\u0641\u0632\u0648\u062F\u0646 \u067E\u0631\u0648\u0698\u0647 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \xAB\u0646\u06A9\u0627\xBB (\u06A9\u062F NEKA\u060C \u0634\u0645\u0627\u0631\u0647 \u0642\u0631\u0627\u0631\u062F\u0627\u062F 1401-430-1-027\u060C \u0645\u062E\u0641\u0641 \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647 NK \u0628\u0647\u200C\u0635\u0648\u0631\u062A \u067E\u06CC\u0634\u0648\u0646\u062F) \u0632\u06CC\u0631\u0645\u062C\u0645\u0648\u0639\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627\u06CC \u0645\u067E\u0646\u0627 \u062A\u0648\u0633\u0639\u0647 \u06CC\u06A9 (MD1) \u0628\u0647\u200C\u0637\u0648\u0631 \u06CC\u06A9\u067E\u0627\u0631\u0686\u0647 \u062F\u0631 \u0633\u0631\u0648\u0631 PostgreSQL \u0648 \u0645\u0648\u062A\u0648\u0631 \u0622\u0641\u0644\u0627\u06CC\u0646 \u06A9\u0644\u0627\u06CC\u0646\u062A",
+      "\u067E\u06CC\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u06F6 \u0641\u0631\u0645 \u0631\u0633\u0645\u06CC \u0627\u062E\u062A\u0635\u0627\u0635\u06CC \u067E\u0631\u0648\u0698\u0647 \u0646\u06A9\u0627 \u0628\u0627 \u0627\u06CC\u0632\u0648\u0644\u0647\u200C\u0633\u0627\u0632\u06CC \u06F1\u06F0\u06F0 \u062F\u0631\u0635\u062F\u06CC (\u0628\u062F\u0648\u0646 \u0647\u06CC\u0686\u200C\u06AF\u0648\u0646\u0647 \u0646\u0645\u0627\u06CC\u0634 \u06CC\u0627 \u0627\u062B\u0631\u06AF\u0630\u0627\u0631\u06CC \u062F\u0631 \u0633\u0627\u06CC\u0631 \u067E\u0631\u0648\u0698\u0647\u200C\u0647\u0627 \u0648 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627\u0647\u0627): \u0628\u0631\u0686\u0633\u0628 \u0627\u0646\u0628\u0627\u0631\u0634 \u06A9\u0627\u0644\u0627 (MD1EX-FQP02/16-01 \u0628\u0627 \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC Quantity\u060C (FOR CABLE)START \u0648 END)\u060C \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 OPI (MD1EX-FQP02/02-03-NK \u0628\u0627 \u062F\u0648 \u0644\u0648\u06AF\u0648 \u0648 \u06F5 \u0633\u062A\u0648\u0646 \u0627\u0645\u0636\u0627\u06CC \u062A\u0641\u06A9\u06CC\u06A9\u200C\u0634\u062F\u0647)\u060C \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641 \u0645\u0633\u062A\u0642\u06CC\u0645 \u06A9\u0627\u0644\u0627 (MD1EX-FQP02/11-04-NK)\u060C \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u0628\u0647 \u06A9\u0627\u0631\u06AF\u0627\u0647 (MD1EX-FQP02/15-01-02-NK \u0628\u0627 \u0634\u0645\u0627\u0631\u0647 \u0645\u062C\u0648\u0632 \u062D\u0631\u0627\u0633\u062A\u060C \u062D\u0630\u0641 \u06A9\u0627\u0631\u0628\u0631\u062F \u06A9\u0627\u0644\u0627 \u0648 \u0628\u062E\u0634 \u0627\u0645\u0636\u0627\u0647\u0627\u06CC \u0646\u06A9\u0627)\u060C \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 OPI (MD1EX-FQP02/06-03-NK) \u0648 \u06AF\u0632\u0627\u0631\u0634 \u0645\u063A\u0627\u06CC\u0631\u062A MER (MD1EX-FQP02/12-04-NK)"
+    ],
+    changesEn: [
+      'Fixed Dashboard and Detailed Equipment bugs: removed the duplicate "Recorded Damaged Items" card from Dashboard and renamed the Detailed Equipment summary label from "With Shortage / Damage" to "With Shortage:" ("\u062F\u0627\u0631\u0627\u06CC \u06A9\u0633\u0631\u06CC:")',
+      'Added optional Cable Start No. ("\u0634\u0645\u0627\u0631\u0647 \u0627\u0628\u062A\u062F\u0627") and Cable End No. ("\u0634\u0645\u0627\u0631\u0647 \u0627\u0646\u062A\u0647\u0627") inputs in both Create and Edit Detailed Equipment modals (persisted on server and offline engine), automatically shown whenever General Description is inferred or entered as "Cable" or "\u06A9\u0627\u0628\u0644"',
+      'Seeded the built-in Neka ("\u0646\u06A9\u0627") default project under MAPNA MD1 (contractRef 1401-430-1-027, prefix plant abbreviation NK, code NEKA) across both PostgreSQL/JSON server and client offline engine',
+      "Implemented 6 strictly isolated Neka-only official forms (never exposed in any other project or employer): Storage Label (MD1EX-FQP02/16-01 with Quantity, (FOR CABLE)START & END), OPI Invitation (MD1EX-FQP02/02-03-NK with dual logos & 5 separated signature columns), Direct Consumption Receipt (MD1EX-FQP02/11-04-NK), Site Entry Minutes (MD1EX-FQP02/15-01-02-NK with Security Permit No., no Goods Usage & Neka signatory block), OPI Minutes (MD1EX-FQP02/06-03-NK), and Material Exceptions Report (MD1EX-FQP02/12-04-NK)"
+    ]
+  },
   {
     version: "2.24.0",
     buildId: "2026.06.13-1",
@@ -10162,7 +11168,7 @@ var APP_CHANGELOG = [
     titleEn: "Compact Mobile-First Onboarding, Footer Version Display & Strict New Employer Field Validation",
     changesFa: [
       "\u0628\u0627\u0632\u0637\u0631\u0627\u062D\u06CC \u0645\u062F\u0631\u0646\u060C \u062C\u0645\u0639\u200C\u0648\u062C\u0648\u0631 \u0648 \u0633\u0627\u0632\u06AF\u0627\u0631 \u0628\u0627 \u0646\u0645\u0627\u06CC\u0634\u06AF\u0631\u0647\u0627\u06CC \u06A9\u0648\u0686\u06A9 \u0628\u0631\u0627\u06CC \u0628\u062E\u0634 \u0627\u0646\u062A\u062E\u0627\u0628 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627 \u062F\u0631 \u0635\u0641\u062D\u0647 \u0627\u0648\u0644 \u0628\u0627 \u062D\u0630\u0641 \u0622\u06CC\u06A9\u0648\u0646\u200C\u0647\u0627\u06CC \u0628\u0632\u0631\u06AF \u0627\u0636\u0627\u0641\u06CC",
-      "\u0646\u0645\u0627\u06CC\u0634 \u0648\u0631\u0698\u0646 \u0641\u0639\u0644\u06CC \u0646\u0635\u0628\u200C\u0634\u062F\u0647 \u0631\u0648\u06CC \u062F\u0633\u062A\u06AF\u0627\u0647 \u062F\u0631 \u067E\u0627\u06CC\u06CC\u0646 \u0635\u0641\u062D\u0647 \u0627\u0648\u0644 \u0628\u0647 \u0642\u0627\u0644\u0628 \xAB\u0633\u0645\u0627\u0646 \u2014 \u0633\u0627\u0645\u0627\u0646\u0647 \u062C\u0627\u0645\u0639 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC \u0648\u0631\u0698\u0646 #.#.#\xBB",
+      "\u0646\u0645\u0627\u06CC\u0634 \u0648\u0631\u0698\u0646 \u0641\u0639\u0644\u06CC \u0646\u0635\u0628\u200C\u0634\u062F\u0647 \u0631\u0648\u06CC \u062F\u0633\u062A\u06AF\u0627\u0647 \u062F\u0631 \u067E\u0627\u06CC\u06CC\u0646 \u0635\u0641\u062D\u0647 \u0627\u0648\u0644 \u0628\u0647 \u0642\u0627\u0644\u0628 \xAB\u0633\u0645\u0627\u0646 \u2014 \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC \u0648\u0631\u0698\u0646 #.#.#\xBB",
       "\u0627\u0639\u0645\u0627\u0644 \u0642\u0648\u0627\u0646\u06CC\u0646 \u062F\u0642\u06CC\u0642 \u0627\u0639\u062A\u0628\u0627\u0631\u0633\u0646\u062C\u06CC \u062F\u0631 \u0641\u0631\u0645 \u062A\u0639\u0631\u06CC\u0641 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627\u06CC \u062C\u062F\u06CC\u062F: \u062A\u0644\u0641\u0646 \u0648 \u0641\u06A9\u0633 \u062A\u06A9\u200C\u06A9\u0627\u062F\u0631\u0647 \u0628\u0627 \u067E\u06CC\u0634\u200C\u0634\u0645\u0627\u0631\u0647 \u062B\u0627\u0628\u062A 98+\u060C \u06A9\u062F \u0627\u0633\u062A\u0627\u0646 \u06F2 \u0631\u0642\u0645\u06CC \u0628\u062F\u0648\u0646 \u0635\u0641\u0631 \u0648 \u0634\u0645\u0627\u0631\u0647 \u06F8 \u0631\u0642\u0645\u06CC (\u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u0627\u0632 \u0627\u0639\u062F\u0627\u062F \u0641\u0627\u0631\u0633\u06CC \u0648 \u0627\u0646\u06AF\u0644\u06CC\u0633\u06CC)\u060C \u06A9\u062F\u067E\u0633\u062A\u06CC \u062F\u0642\u06CC\u0642\u0627\u064B \u06F1\u06F0 \u0631\u0642\u0645\u06CC\u060C \u0627\u0639\u062A\u0628\u0627\u0631\u0633\u0646\u062C\u06CC \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0627\u06CC\u0645\u06CC\u0644\u060C \u0648 \u0628\u0631\u0631\u0633\u06CC \u0641\u0631\u0645\u062A \u0631\u0633\u0645\u06CC \u0646\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0627\u06CC\u0646\u0633\u062A\u0627\u06AF\u0631\u0627\u0645 \u0648 \u0644\u06CC\u0646\u06A9\u062F\u06CC\u0646",
       "\u067E\u0627\u06A9\u0633\u0627\u0632\u06CC \u0641\u0631\u0645 \u062A\u0639\u0631\u06CC\u0641 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627: \u062D\u0630\u0641 \u0645\u062A\u0646\u200C\u0647\u0627\u06CC \u0646\u0645\u0648\u0646\u0647 (Placeholder)\u060C \u062D\u0630\u0641 \u0641\u06CC\u0644\u062F \xAB\u0646\u0627\u0645 \u0644\u0627\u062A\u06CC\u0646 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627\xBB\u060C \u062A\u063A\u06CC\u06CC\u0631 \u0639\u0646\u0648\u0627\u0646 \xAB\u0639\u0646\u0648\u0627\u0646 \u06A9\u0627\u0645\u0644 \u0634\u0631\u06A9\u062A\xBB \u0628\u0647 \xAB\u0639\u0646\u0648\u0627\u0646 \u06A9\u0627\u0645\u0644 \u0641\u0627\u0631\u0633\u06CC\xBB\u060C \u062D\u0630\u0641 \u062A\u0648\u0636\u06CC\u062D \u0642\u0631\u0627\u0631\u062F\u0627\u062F \u0645\u0631\u062C\u0639 \u0648 \u062E\u0627\u0644\u06CC\u200C\u0634\u062F\u0646 \u0645\u0642\u062F\u0627\u0631 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0632\u06CC\u0631\u0639\u0646\u0648\u0627\u0646 \u0633\u06CC\u0633\u062A\u0645 \u0645\u062F\u06CC\u0631\u06CC\u062A"
     ],
@@ -10475,7 +11481,7 @@ var APP_CHANGELOG = [
     version: "1.0.0",
     buildId: "2026.02.25-1",
     releasedAt: "2026-02-25",
-    titleFa: "\u0627\u0646\u062A\u0634\u0627\u0631 \u0627\u0648\u0644\u06CC\u0647 \u0633\u0627\u0645\u0627\u0646\u0647 \u062C\u0627\u0645\u0639 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC \u0633\u0645\u0627\u0646",
+    titleFa: "\u0627\u0646\u062A\u0634\u0627\u0631 \u0627\u0648\u0644\u06CC\u0647 \u0633\u0645\u0627\u0646 \u2014 \u0633\u0627\u0645\u0627\u0646\u0647 \u0645\u062F\u06CC\u0631\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u0647\u0627\u06CC \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC",
     titleEn: "Initial Release of SAMAAN Power Plant Warehouse Management System",
     changesFa: [
       "\u0631\u0627\u0647\u200C\u0627\u0646\u062F\u0627\u0632\u06CC \u0647\u0633\u062A\u0647 \u0627\u0635\u0644\u06CC \u0633\u0627\u0645\u0627\u0646\u0647 \u0634\u0627\u0645\u0644 \xAB\u062B\u0628\u062A \u06A9\u0644\u06CC \u062A\u062C\u0647\u06CC\u0632\u0627\u062A\xBB \u0648 \xAB\u062B\u0628\u062A \u062C\u0632\u0626\u06CC\u0627\u062A \u062A\u062C\u0647\u06CC\u0632\u0627\u062A\xBB \u0628\u0627 \u0641\u06CC\u0644\u062A\u0631\u0647\u0627\u06CC \u0633\u062A\u0648\u0646\u06CC \u0648 \u0645\u0631\u062A\u0628\u200C\u0633\u0627\u0632\u06CC \u067E\u06CC\u0634\u0631\u0641\u062A\u0647",
@@ -18236,7 +19242,7 @@ function sanitizeRequestAttachments(raw) {
 }
 var projectAsyncStorage = new AsyncLocalStorage();
 function activeProjectStore() {
-  return projectAsyncStorage.getStore() || projectManager.getStore("default");
+  return projectAsyncStorage.getStore() || projectManager.getStore(NEKA_PROJECT_ID);
 }
 var store2 = new Proxy({}, {
   get(_target, prop) {
@@ -18310,7 +19316,7 @@ async function startServer() {
     standardHeaders: "draft-7",
     legacyHeaders: false,
     message: {
-      error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u06A9\u062F \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u062F\u0642\u0627\u06CC\u0642\u06CC \u062F\u06CC\u06AF\u0631 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F."
+      error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u062F\u0642\u0627\u06CC\u0642\u06CC \u062F\u06CC\u06AF\u0631 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F."
     }
   });
   const captchaIpLimiter = rateLimit({
@@ -18322,12 +19328,13 @@ async function startServer() {
       error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u06A9\u062F \u0627\u0645\u0646\u06CC\u062A\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A."
     }
   });
-  const phoneOtpHistory = /* @__PURE__ */ new Map();
-  const checkPerPhoneOtpLimit = (normalizedPhone) => {
+  const emailOtpHistory = /* @__PURE__ */ new Map();
+  const checkPerEmailOtpLimit = (normalizedEmail) => {
+    const key = normalizedEmail.trim().toLowerCase();
     const now = Date.now();
     const windowMs = 15 * 60 * 1e3;
-    const cooldownMs = 45 * 1e3;
-    const recent = (phoneOtpHistory.get(normalizedPhone) || []).filter((ts) => now - ts < windowMs);
+    const cooldownMs = 60 * 1e3;
+    const recent = (emailOtpHistory.get(key) || []).filter((ts) => now - ts < windowMs);
     if (recent.length > 0 && now - recent[recent.length - 1] < cooldownMs) {
       return {
         ok: false,
@@ -18343,7 +19350,7 @@ async function startServer() {
       };
     }
     recent.push(now);
-    phoneOtpHistory.set(normalizedPhone, recent);
+    emailOtpHistory.set(key, recent);
     return { ok: true };
   };
   const verifyUserProjectAccess = async (req, rawProjectId) => {
@@ -18385,7 +19392,7 @@ async function startServer() {
     void (async () => {
       const rawProjectHeader = String(req.headers["x-samaan-project"] || "").trim();
       const rawToken = getSessionCookie(req);
-      let resolvedProjectId = projectManager.resolveProjectId(rawProjectHeader || "default");
+      let resolvedProjectId = projectManager.resolveProjectId(rawProjectHeader || NEKA_PROJECT_ID);
       let projectAccessDenied = false;
       if (rawToken) {
         const sessionCtx = await authRepository.resolveSession(rawToken);
@@ -18614,7 +19621,7 @@ async function startServer() {
   app.get("/api/projects", (req, res) => {
     const rawProject = String(req.headers["x-samaan-project"] || "").trim();
     if (!req.user) {
-      res.json({ projects: [], activeProjectId: "default" });
+      res.json({ projects: [], activeProjectId: NEKA_PROJECT_ID });
       return;
     }
     const allProjects = projectManager.listProjects();
@@ -19122,7 +20129,7 @@ ${record.description}` : ""
       { ...userRecord, lastLoginAt: (/* @__PURE__ */ new Date()).toISOString() },
       assignedProjectIds
     );
-    const auditProjectId = assignedProjectIds[0] || "default";
+    const auditProjectId = assignedProjectIds[0] || NEKA_PROJECT_ID;
     const auditStore = projectManager.getStore(auditProjectId);
     auditStore.addAudit({
       user: sanitizeUser(storedView),
@@ -19186,7 +20193,11 @@ ${record.description}` : ""
     }
     if (!emailCheck.valid) {
       res.status(400).json({
-        error: errMsg(req, "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F", "Please enter a valid email address")
+        error: errMsg(
+          req,
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F",
+          emailCheck.errorEn || "Please enter a valid email address"
+        )
       });
       return;
     }
@@ -19339,7 +20350,7 @@ ${record.description}` : ""
     res.json({ user: userView });
   });
   app.post("/api/auth/login/otp/request", otpIpLimiter, async (req, res) => {
-    const { phone, captchaId, captchaText } = req.body;
+    const { email, captchaId, captchaText } = req.body;
     if (!captchaService.verify(captchaId, captchaText)) {
       res.status(400).json({
         code: "INVALID_CAPTCHA",
@@ -19351,29 +20362,37 @@ ${record.description}` : ""
       });
       return;
     }
-    const phoneCheck = normalizeIranMobile(phone);
-    if (!phoneCheck.valid) {
-      res.status(400).json({ error: errMsg(req, phoneCheck.errorFa, phoneCheck.errorEn) });
-      return;
-    }
-    const phoneLimit = checkPerPhoneOtpLimit(phoneCheck.normalized);
-    if (!phoneLimit.ok) {
-      res.status(429).json({
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
         error: errMsg(
           req,
-          `\u0644\u0637\u0641\u0627\u064B ${phoneLimit.retryAfterSec} \u062B\u0627\u0646\u06CC\u0647 \u062F\u06CC\u06AF\u0631 \u0628\u0631\u0627\u06CC \u0627\u0631\u0633\u0627\u0644 \u0645\u062C\u062F\u062F \u06A9\u062F \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F.`,
-          `Please wait ${phoneLimit.retryAfterSec} seconds before requesting another SMS code.`
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+          emailCheck.errorEn || "Please enter a valid email address."
         )
       });
       return;
     }
-    const found = await authRepository.findUserByPhone(phoneCheck.normalized);
+    const emailLimit = checkPerEmailOtpLimit(emailCheck.normalized);
+    if (!emailLimit.ok) {
+      res.status(429).json({
+        error: errMsg(
+          req,
+          `\u0644\u0637\u0641\u0627\u064B ${emailLimit.retryAfterSec} \u062B\u0627\u0646\u06CC\u0647 \u062F\u06CC\u06AF\u0631 \u0628\u0631\u0627\u06CC \u0627\u0631\u0633\u0627\u0644 \u0645\u062C\u062F\u062F \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F.`,
+          `Please wait ${emailLimit.retryAfterSec} seconds before requesting another email verification code.`
+        )
+      });
+      return;
+    }
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
     if (!found) {
       res.status(404).json({
         error: errMsg(
           req,
-          "\u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0628\u0627 \u0627\u06CC\u0646 \u0634\u0645\u0627\u0631\u0647 \u0645\u0648\u0628\u0627\u06CC\u0644 \u062F\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u062B\u0628\u062A \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-          "No account is registered with this mobile number."
+          "\u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0628\u0627 \u0627\u06CC\u0646 \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u062F\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u062B\u0628\u062A \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+          "No account is registered with this email address."
         )
       });
       return;
@@ -19400,52 +20419,74 @@ ${record.description}` : ""
       });
       return;
     }
-    const otp = await authRepository.createSmsOtp(phoneCheck.normalized, "LOGIN", OTP_TTL_SECONDS);
+    const otp = await authRepository.createEmailOtp(emailCheck.normalized, "LOGIN", OTP_TTL_SECONDS);
     try {
-      const smsRes = await sendPatternOtpSms({
-        phone: phoneCheck.normalized,
+      const mailRes = await sendOtpEmail({
+        to: emailCheck.normalized,
         code: otp.code,
-        purpose: "LOGIN"
+        purpose: "LOGIN",
+        ttlMinutes: Math.round(OTP_TTL_SECONDS / 60)
       });
+      if (!mailRes.sent) {
+        res.status(503).json({
+          error: errMsg(
+            req,
+            mailRes.errorFa || "\u0633\u0631\u0648\u06CC\u0633 \u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u067E\u06CC\u06A9\u0631\u0628\u0646\u062F\u06CC \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+            mailRes.errorEn || "SMTP email service is not configured on the server."
+          )
+        });
+        return;
+      }
       res.json({
         ok: true,
-        phone: phoneCheck.normalized,
+        email: emailCheck.normalized,
         expiresInSeconds: OTP_TTL_SECONDS,
-        provider: smsRes.provider
+        mode: mailRes.mode,
+        ...mailRes.devPreviewMode ? {
+          devPreviewMode: true,
+          devNoticeFa: mailRes.devNoticeFa,
+          devNoticeEn: mailRes.devNoticeEn
+        } : {}
       });
     } catch (err) {
-      console.error("[sms] Login OTP delivery error:", err);
+      console.error("[email] Login OTP delivery error:", err);
       res.status(502).json({
         error: errMsg(
           req,
-          "\u0627\u0631\u0633\u0627\u0644 \u067E\u06CC\u0627\u0645\u06A9 \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u062F\u0642\u0627\u06CC\u0642\u06CC \u062F\u06CC\u06AF\u0631 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
-          "Failed to deliver SMS verification code."
+          "\u0627\u0631\u0633\u0627\u0644 \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u062F\u0642\u0627\u06CC\u0642\u06CC \u062F\u06CC\u06AF\u0631 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+          "Failed to deliver email verification code."
         )
       });
     }
   });
   app.post("/api/auth/login/otp/verify", authIpLimiter, async (req, res) => {
-    const { phone, code, totpCode } = req.body;
-    const phoneCheck = normalizeIranMobile(phone);
-    if (!phoneCheck.valid) {
-      res.status(400).json({ error: errMsg(req, phoneCheck.errorFa, phoneCheck.errorEn) });
+    const { email, code, totpCode } = req.body;
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+          emailCheck.errorEn || "Please enter a valid email address."
+        )
+      });
       return;
     }
-    const found = await authRepository.findUserByPhone(phoneCheck.normalized);
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
     if (!found || found.status !== "APPROVED") {
       res.status(401).json({
         error: errMsg(req, "\u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0645\u0639\u062A\u0628\u0631 \u06CC\u0627 \u062A\u0627\u06CC\u06CC\u062F\u0634\u062F\u0647 \u06CC\u0627\u0641\u062A \u0646\u0634\u062F.", "No approved account found.")
       });
       return;
     }
-    const verified = await authRepository.verifySmsOtp(
-      phoneCheck.normalized,
+    const verified = await authRepository.verifyEmailOtp(
+      emailCheck.normalized,
       "LOGIN",
       String(code || "")
     );
     if (!verified.ok) {
-      const msgFa = verified.reason === "expired" ? "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : verified.reason === "max_attempts" ? "\u062A\u0639\u062F\u0627\u062F \u062A\u0644\u0627\u0634\u200C\u0647\u0627\u06CC \u0627\u0634\u062A\u0628\u0627\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0628\u0648\u062F. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0646\u0627\u062F\u0631\u0633\u062A \u0627\u0633\u062A.";
-      const msgEn = verified.reason === "expired" ? "SMS code expired. Please request a new code." : verified.reason === "max_attempts" ? "Too many incorrect attempts. Please request a new code." : "Incorrect SMS verification code.";
+      const msgFa = verified.reason === "expired" ? "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : verified.reason === "max_attempts" ? "\u062A\u0639\u062F\u0627\u062F \u062A\u0644\u0627\u0634\u200C\u0647\u0627\u06CC \u0627\u0634\u062A\u0628\u0627\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0628\u0648\u062F. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0646\u0627\u062F\u0631\u0633\u062A \u0627\u0633\u062A.";
+      const msgEn = verified.reason === "expired" ? "Email verification code expired. Please request a new code." : verified.reason === "max_attempts" ? "Too many incorrect attempts. Please request a new code." : "Incorrect email verification code.";
       res.status(401).json({ error: errMsg(req, msgFa, msgEn) });
       return;
     }
@@ -19464,7 +20505,7 @@ ${record.description}` : ""
           return;
         }
       } else {
-        const challengeToken = signTotpChallengeToken(found.id, "sms");
+        const challengeToken = signTotpChallengeToken(found.id, "email");
         res.json({ requiresTotp: true, challengeToken });
         return;
       }
@@ -19472,7 +20513,159 @@ ${record.description}` : ""
     const userView = await issueAuthSession(req, res, found.id);
     res.json({ user: userView });
   });
-  const validateRegistrationInput = async (req) => {
+  app.post("/api/auth/password-reset/request-otp", otpIpLimiter, async (req, res) => {
+    const { email, captchaId, captchaText } = req.body;
+    if (!captchaService.verify(captchaId, captchaText)) {
+      res.status(400).json({
+        code: "INVALID_CAPTCHA",
+        error: errMsg(
+          req,
+          "\u06A9\u062F \u0627\u0645\u0646\u06CC\u062A\u06CC (\u06A9\u067E\u0686\u0627) \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A.",
+          "Invalid or expired CAPTCHA code."
+        )
+      });
+      return;
+    }
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
+        error: errMsg(
+          req,
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+          emailCheck.errorEn || "Please enter a valid email address."
+        )
+      });
+      return;
+    }
+    const emailLimit = checkPerEmailOtpLimit(emailCheck.normalized);
+    if (!emailLimit.ok) {
+      res.status(429).json({
+        error: errMsg(
+          req,
+          `\u0644\u0637\u0641\u0627\u064B ${emailLimit.retryAfterSec} \u062B\u0627\u0646\u06CC\u0647 \u062F\u06CC\u06AF\u0631 \u0628\u0631\u0627\u06CC \u0627\u0631\u0633\u0627\u0644 \u0645\u062C\u062F\u062F \u06A9\u062F \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F.`,
+          `Please wait ${emailLimit.retryAfterSec} seconds before requesting another password reset code.`
+        )
+      });
+      return;
+    }
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
+    if (!found || found.status !== "APPROVED") {
+      res.json({
+        ok: true,
+        email: emailCheck.normalized,
+        expiresInSeconds: OTP_TTL_SECONDS,
+        messageFa: "\u0627\u06AF\u0631 \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u0641\u0639\u0627\u0644\u06CC \u0628\u0627 \u0627\u06CC\u0646 \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u062B\u0628\u062A \u0634\u062F\u0647 \u0628\u0627\u0634\u062F\u060C \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0627\u0631\u0633\u0627\u0644 \u062E\u0648\u0627\u0647\u062F \u0634\u062F.",
+        messageEn: "If an active account exists for this email address, a password reset code will be sent."
+      });
+      return;
+    }
+    const otp = await authRepository.createEmailOtp(
+      emailCheck.normalized,
+      "RESET_PASSWORD",
+      OTP_TTL_SECONDS
+    );
+    try {
+      const mailRes = await sendOtpEmail({
+        to: emailCheck.normalized,
+        code: otp.code,
+        purpose: "RESET_PASSWORD",
+        ttlMinutes: Math.round(OTP_TTL_SECONDS / 60)
+      });
+      if (!mailRes.sent) {
+        res.status(503).json({
+          error: errMsg(
+            req,
+            mailRes.errorFa || "\u0633\u0631\u0648\u06CC\u0633 \u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u067E\u06CC\u06A9\u0631\u0628\u0646\u062F\u06CC \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+            mailRes.errorEn || "SMTP email service is not configured on the server."
+          )
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        email: emailCheck.normalized,
+        expiresInSeconds: OTP_TTL_SECONDS,
+        mode: mailRes.mode,
+        ...mailRes.devPreviewMode ? {
+          devPreviewMode: true,
+          devNoticeFa: mailRes.devNoticeFa,
+          devNoticeEn: mailRes.devNoticeEn
+        } : {}
+      });
+    } catch (err) {
+      console.error("[email] Password reset OTP delivery error:", err);
+      res.status(502).json({
+        error: errMsg(
+          req,
+          "\u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u062F\u0642\u0627\u06CC\u0642\u06CC \u062F\u06CC\u06AF\u0631 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+          "Failed to deliver password reset email."
+        )
+      });
+    }
+  });
+  app.post("/api/auth/password-reset/confirm", authIpLimiter, async (req, res) => {
+    const { email, code, newPassword } = req.body;
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+          emailCheck.errorEn || "Please enter a valid email address."
+        )
+      });
+      return;
+    }
+    const passwordStr = String(newPassword || "");
+    if (passwordStr.length < 6) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062C\u062F\u06CC\u062F \u0628\u0627\u06CC\u062F \u062D\u062F\u0627\u0642\u0644 \u06F6 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631 \u0628\u0627\u0634\u062F.",
+          "New password must be at least 6 characters."
+        )
+      });
+      return;
+    }
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
+    if (!found || found.status !== "APPROVED") {
+      res.status(400).json({
+        error: errMsg(req, "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0646\u0627\u062F\u0631\u0633\u062A \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A.", "Invalid or expired email verification code.")
+      });
+      return;
+    }
+    const verified = await authRepository.verifyEmailOtp(
+      emailCheck.normalized,
+      "RESET_PASSWORD",
+      String(code || "")
+    );
+    if (!verified.ok) {
+      const msgFa = verified.reason === "expired" ? "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : verified.reason === "max_attempts" ? "\u062A\u0639\u062F\u0627\u062F \u062A\u0644\u0627\u0634\u200C\u0647\u0627\u06CC \u0627\u0634\u062A\u0628\u0627\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0628\u0648\u062F. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0646\u0627\u062F\u0631\u0633\u062A \u0627\u0633\u062A.";
+      const msgEn = verified.reason === "expired" ? "Email verification code expired. Please request a new code." : verified.reason === "max_attempts" ? "Too many incorrect attempts. Please request a new code." : "Incorrect email verification code.";
+      res.status(400).json({ error: errMsg(req, msgFa, msgEn) });
+      return;
+    }
+    await authRepository.updateUserPassword(found.id, passwordStr, false);
+    await authRepository.revokeAllUserSessions(found.id);
+    const auditStore = projectManager.getStore(NEKA_PROJECT_ID);
+    const storedView = appUserToStoredUser(found, []);
+    auditStore.addAudit({
+      user: sanitizeUser(storedView),
+      action: "RESET_PASSWORD_VIA_EMAIL_OTP",
+      scope: "auth",
+      targetId: found.id,
+      summary: `\u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0627\u0632 \u0637\u0631\u06CC\u0642 \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0628\u0631\u0627\u06CC ${storedView.fullName} (${found.email})`
+    });
+    auditStore.saveImmediate();
+    res.json({
+      ok: true,
+      messageFa: "\u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0634\u0645\u0627 \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u062A\u063A\u06CC\u06CC\u0631 \u06CC\u0627\u0641\u062A. \u0627\u06A9\u0646\u0648\u0646 \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0628\u0627 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062C\u062F\u06CC\u062F \u0648\u0627\u0631\u062F \u0634\u0648\u06CC\u062F.",
+      messageEn: "Your password has been reset successfully. You can now sign in with your new password."
+    });
+  });
+  const validateRegistrationInput = async (req, options) => {
     const body = req.body || {};
     const firstName = normKey(body.firstName);
     const lastName = normKey(body.lastName);
@@ -19491,13 +20684,34 @@ ${record.description}` : ""
         error: errMsg(req, phoneCheck.errorFa, phoneCheck.errorEn)
       };
     }
-    const emailCheck = normalizeEmail(body.email);
+    const emailCheck = validateEmailAddress(body.email);
     if (!emailCheck.valid) {
       return {
         ok: false,
         status: 400,
-        error: errMsg(req, "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.", "Please enter a valid email address.")
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
+        error: errMsg(
+          req,
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+          emailCheck.errorEn || "Please enter a valid email address."
+        )
       };
+    }
+    if (options?.checkMx !== false) {
+      const mxCheck = await verifyEmailDomainMx(emailCheck.normalized);
+      if (!mxCheck.ok) {
+        return {
+          ok: false,
+          status: 400,
+          code: "MX_NOT_FOUND",
+          error: errMsg(
+            req,
+            mxCheck.errorFa || "\u062F\u0627\u0645\u0646\u0647 \u0627\u06CC\u0645\u06CC\u0644 \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A.",
+            mxCheck.errorEn || "Email domain does not have valid MX records."
+          )
+        };
+      }
     }
     const password = String(body.password || "");
     if (password.length < 6) {
@@ -19544,8 +20758,8 @@ ${record.description}` : ""
         status: 409,
         error: errMsg(
           req,
-          "\u0627\u06CC\u0646 \u0634\u0645\u0627\u0631\u0647 \u0645\u0648\u0628\u0627\u06CC\u0644 \u0642\u0628\u0644\u0627\u064B \u062F\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A.",
-          "This mobile number is already registered."
+          "\u0627\u06CC\u0646 \u0634\u0645\u0627\u0631\u0647 \u062A\u0645\u0627\u0633 \u0642\u0628\u0644\u0627\u064B \u062F\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A.",
+          "This contact phone number is already registered."
         )
       };
     }
@@ -19586,65 +20800,85 @@ ${record.description}` : ""
       });
       return;
     }
-    const validated = await validateRegistrationInput(req);
+    const validated = await validateRegistrationInput(req, { checkMx: true });
     if (!validated.ok) {
-      res.status(validated.status).json({ error: validated.error });
+      res.status(validated.status).json({
+        error: validated.error,
+        ..."code" in validated && validated.code ? { code: validated.code } : {},
+        ..."suggestedEmail" in validated && validated.suggestedEmail ? { suggestedEmail: validated.suggestedEmail } : {}
+      });
       return;
     }
-    const phoneLimit = checkPerPhoneOtpLimit(validated.data.phone);
-    if (!phoneLimit.ok) {
+    const emailLimit = checkPerEmailOtpLimit(validated.data.email);
+    if (!emailLimit.ok) {
       res.status(429).json({
         error: errMsg(
           req,
-          `\u0644\u0637\u0641\u0627\u064B ${phoneLimit.retryAfterSec} \u062B\u0627\u0646\u06CC\u0647 \u062F\u06CC\u06AF\u0631 \u0628\u0631\u0627\u06CC \u0627\u0631\u0633\u0627\u0644 \u0645\u062C\u062F\u062F \u06A9\u062F \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F.`,
-          `Please wait ${phoneLimit.retryAfterSec} seconds before requesting another SMS code.`
+          `\u0644\u0637\u0641\u0627\u064B ${emailLimit.retryAfterSec} \u062B\u0627\u0646\u06CC\u0647 \u062F\u06CC\u06AF\u0631 \u0628\u0631\u0627\u06CC \u0627\u0631\u0633\u0627\u0644 \u0645\u062C\u062F\u062F \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F.`,
+          `Please wait ${emailLimit.retryAfterSec} seconds before requesting another email verification code.`
         )
       });
       return;
     }
-    const otp = await authRepository.createSmsOtp(
-      validated.data.phone,
+    const otp = await authRepository.createEmailOtp(
+      validated.data.email,
       "REGISTER",
       OTP_TTL_SECONDS
     );
     try {
-      const smsRes = await sendPatternOtpSms({
-        phone: validated.data.phone,
+      const mailRes = await sendOtpEmail({
+        to: validated.data.email,
         code: otp.code,
-        purpose: "REGISTER"
+        purpose: "REGISTER",
+        ttlMinutes: Math.round(OTP_TTL_SECONDS / 60)
       });
+      if (!mailRes.sent) {
+        res.status(503).json({
+          error: errMsg(
+            req,
+            mailRes.errorFa || "\u0633\u0631\u0648\u06CC\u0633 \u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u067E\u06CC\u06A9\u0631\u0628\u0646\u062F\u06CC \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+            mailRes.errorEn || "SMTP email service is not configured on the server."
+          )
+        });
+        return;
+      }
       res.json({
         ok: true,
-        phone: validated.data.phone,
+        email: validated.data.email,
         expiresInSeconds: OTP_TTL_SECONDS,
-        provider: smsRes.provider
+        mode: mailRes.mode,
+        ...mailRes.devPreviewMode ? {
+          devPreviewMode: true,
+          devNoticeFa: mailRes.devNoticeFa,
+          devNoticeEn: mailRes.devNoticeEn
+        } : {}
       });
     } catch (err) {
-      console.error("[sms] Registration OTP delivery error:", err);
+      console.error("[email] Registration OTP delivery error:", err);
       res.status(502).json({
         error: errMsg(
           req,
-          "\u0627\u0631\u0633\u0627\u0644 \u067E\u06CC\u0627\u0645\u06A9 \u062A\u0627\u06CC\u06CC\u062F \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
-          "Failed to deliver verification SMS."
+          "\u0627\u0631\u0633\u0627\u0644 \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+          "Failed to deliver verification email."
         )
       });
     }
   });
   app.post("/api/auth/register/verify-otp", authIpLimiter, async (req, res) => {
     const { code } = req.body;
-    const validated = await validateRegistrationInput(req);
+    const validated = await validateRegistrationInput(req, { checkMx: false });
     if (!validated.ok) {
       res.status(validated.status).json({ error: validated.error });
       return;
     }
-    const verified = await authRepository.verifySmsOtp(
-      validated.data.phone,
+    const verified = await authRepository.verifyEmailOtp(
+      validated.data.email,
       "REGISTER",
       String(code || "")
     );
     if (!verified.ok) {
-      const msgFa = verified.reason === "expired" ? "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u0645\u062C\u062F\u062F\u0627\u064B \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u062F\u0647\u06CC\u062F." : verified.reason === "max_attempts" ? "\u062A\u0639\u062F\u0627\u062F \u062A\u0644\u0627\u0634\u200C\u0647\u0627\u06CC \u0627\u0634\u062A\u0628\u0627\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0628\u0648\u062F. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0646\u0627\u062F\u0631\u0633\u062A \u0627\u0633\u062A.";
-      const msgEn = verified.reason === "expired" ? "SMS verification code has expired." : verified.reason === "max_attempts" ? "Too many failed attempts. Please request a new code." : "Incorrect SMS verification code.";
+      const msgFa = verified.reason === "expired" ? "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u0645\u062C\u062F\u062F\u0627\u064B \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u062F\u0647\u06CC\u062F." : verified.reason === "max_attempts" ? "\u062A\u0639\u062F\u0627\u062F \u062A\u0644\u0627\u0634\u200C\u0647\u0627\u06CC \u0627\u0634\u062A\u0628\u0627\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0628\u0648\u062F. \u06A9\u062F \u062C\u062F\u06CC\u062F \u062F\u0631\u06CC\u0627\u0641\u062A \u06A9\u0646\u06CC\u062F." : "\u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC \u0646\u0627\u062F\u0631\u0633\u062A \u0627\u0633\u062A.";
+      const msgEn = verified.reason === "expired" ? "Email verification code has expired." : verified.reason === "max_attempts" ? "Too many failed attempts. Please request a new code." : "Incorrect email verification code.";
       res.status(400).json({ error: errMsg(req, msgFa, msgEn) });
       return;
     }
@@ -19653,8 +20887,8 @@ ${record.description}` : ""
       ok: true,
       userId: created.id,
       status: "PENDING",
-      messageFa: "\u0634\u0645\u0627\u0631\u0647 \u0645\u0648\u0628\u0627\u06CC\u0644 \u0634\u0645\u0627 \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F. \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u0634\u062A\u0631\u0627\u06A9 \u0634\u0645\u0627 \u062B\u0628\u062A \u06AF\u0631\u062F\u06CC\u062F \u0648 \u067E\u0633 \u0627\u0632 \u062A\u0627\u06CC\u06CC\u062F \u0645\u062F\u06CC\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u0641\u0639\u0627\u0644 \u0645\u06CC\u200C\u0634\u0648\u062F.",
-      messageEn: "Your mobile number has been verified. Your subscription request has been submitted and will be activated after administrator approval."
+      messageFa: "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0634\u0645\u0627 \u062A\u0627\u06CC\u06CC\u062F \u0634\u062F. \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0627\u0634\u062A\u0631\u0627\u06A9 \u0634\u0645\u0627 \u062B\u0628\u062A \u06AF\u0631\u062F\u06CC\u062F \u0648 \u067E\u0633 \u0627\u0632 \u062A\u0627\u06CC\u06CC\u062F \u0645\u062F\u06CC\u0631 \u0633\u0627\u0645\u0627\u0646\u0647 \u0641\u0639\u0627\u0644 \u0645\u06CC\u200C\u0634\u0648\u062F.",
+      messageEn: "Your email address has been verified. Your subscription request has been submitted and will be activated after administrator approval."
     });
   });
   app.post("/api/auth/logout", async (req, res) => {
@@ -19743,6 +20977,63 @@ ${record.description}` : ""
         scope: "auth",
         targetId: updatedView.id,
         summary: `\u062A\u063A\u06CC\u06CC\u0631 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u062A\u0648\u0633\u0637 \u06A9\u0627\u0631\u0628\u0631 ${updatedView.fullName}`
+      });
+      store2.saveImmediate();
+    }
+    res.json({ ok: true, user: sanitizeUser(updatedView) });
+  });
+  app.patch("/api/auth/email", requireAuth, async (req, res) => {
+    const appUser = await authRepository.findUserById(req.user.id);
+    if (!appUser) {
+      res.status(401).json({ error: errMsg(req, "\u0627\u062D\u0631\u0627\u0632 \u0647\u0648\u06CC\u062A \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A", "Authentication required") });
+      return;
+    }
+    const { email } = req.body;
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
+        error: errMsg(
+          req,
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+          emailCheck.errorEn || "Please enter a valid email address."
+        )
+      });
+      return;
+    }
+    const mxCheck = await verifyEmailDomainMx(emailCheck.normalized);
+    if (!mxCheck.ok) {
+      res.status(400).json({
+        code: "MX_NOT_FOUND",
+        error: errMsg(
+          req,
+          mxCheck.errorFa || "\u062F\u0627\u0645\u0646\u0647 \u0627\u06CC\u0645\u06CC\u0644 \u0648\u0627\u0631\u062F\u0634\u062F\u0647 \u0645\u0639\u062A\u0628\u0631 \u0646\u06CC\u0633\u062A.",
+          mxCheck.errorEn || "Email domain does not have valid MX records."
+        )
+      });
+      return;
+    }
+    const existingOwner = await authRepository.findUserByEmail(emailCheck.normalized);
+    if (existingOwner && existingOwner.id !== appUser.id) {
+      res.status(409).json({
+        error: errMsg(
+          req,
+          "\u0627\u06CC\u0646 \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0642\u0628\u0644\u0627\u064B \u0628\u0631\u0627\u06CC \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC \u062F\u06CC\u06AF\u0631\u06CC \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A.",
+          "This email address is already registered to another account."
+        )
+      });
+      return;
+    }
+    const updated = await authRepository.updateUserEmail(appUser.id, emailCheck.normalized, true);
+    const updatedView = updated ? appUserToStoredUser(updated, req.user.assignedProjectIds) : req.currentUser;
+    if (!req.projectAccessDenied) {
+      store2.addAudit({
+        user: sanitizeUser(updatedView),
+        action: "UPDATE_OWN_EMAIL",
+        scope: "auth",
+        targetId: updatedView.id,
+        summary: `\u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u062D\u0633\u0627\u0628 \u06A9\u0627\u0631\u0628\u0631\u06CC ${updatedView.fullName} \u0628\u0647 ${emailCheck.normalized}`
       });
       store2.saveImmediate();
     }
@@ -19918,6 +21209,64 @@ ${record.description}` : ""
     store2.saveImmediate();
     res.json({ ok: true });
   });
+  app.get("/api/admin/email/status", requireSuperuser, (_req, res) => {
+    res.json(getEmailServiceStatus());
+  });
+  app.post("/api/admin/email/test", requireSuperuser, otpIpLimiter, async (req, res) => {
+    const { to } = req.body;
+    const emailCheck = validateEmailAddress(to);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          emailCheck.errorFa || "\u0646\u0634\u0627\u0646\u06CC \u0627\u06CC\u0645\u06CC\u0644 \u0645\u0642\u0635\u062F \u0645\u0639\u062A\u0628\u0631 \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+          emailCheck.errorEn || "Please enter a valid destination email address."
+        )
+      });
+      return;
+    }
+    try {
+      const result = await sendAdminTestEmail(emailCheck.normalized);
+      if (!result.sent) {
+        res.status(400).json({
+          ok: false,
+          mode: result.mode,
+          error: errMsg(
+            req,
+            result.errorFa || "\u062A\u0646\u0638\u06CC\u0645\u0627\u062A SMTP \u0631\u0648\u06CC \u0633\u0631\u0648\u0631 \u067E\u06CC\u06A9\u0631\u0628\u0646\u062F\u06CC \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+            result.errorEn || "SMTP settings are not configured on the server."
+          )
+        });
+        return;
+      }
+      store2.addAudit({
+        user: sanitizeUser(req.currentUser),
+        action: "ADMIN_SMTP_TEST_EMAIL",
+        scope: "auth",
+        targetId: req.user.id,
+        summary: `\u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC SMTP \u0628\u0647 \u0646\u0634\u0627\u0646\u06CC ${emailCheck.normalized}`
+      });
+      store2.saveImmediate();
+      res.json({
+        ok: true,
+        mode: result.mode,
+        to: emailCheck.normalized,
+        messageId: result.messageId,
+        messageFa: `\u0627\u06CC\u0645\u06CC\u0644 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0647 \u0646\u0634\u0627\u0646\u06CC ${emailCheck.normalized} \u0627\u0631\u0633\u0627\u0644 \u0634\u062F.`,
+        messageEn: `Test email sent successfully to ${emailCheck.normalized}.`
+      });
+    } catch (err) {
+      console.error("[email] Admin SMTP test delivery error:", err);
+      res.status(502).json({
+        ok: false,
+        error: errMsg(
+          req,
+          "\u0627\u062A\u0635\u0627\u0644 \u0628\u0647 \u0633\u0631\u0648\u0631 SMTP \u06CC\u0627 \u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0647\u0627\u0633\u062A\u060C \u067E\u0648\u0631\u062A \u0648 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+          "Failed to connect to SMTP server or deliver test email. Verify host, port, and credentials."
+        )
+      });
+    }
+  });
   app.get("/api/users", requireSuperuser, async (_req, res) => {
     const managed = await authRepository.listAllUsersWithAccess();
     res.json({
@@ -19932,7 +21281,7 @@ ${record.description}` : ""
         role: u.role === "SUPERUSER" ? "admin" : "operator",
         appRole: u.role,
         status: u.status,
-        phoneVerified: u.phoneVerified,
+        emailVerified: u.emailVerified,
         totpEnabled: u.totpEnabled,
         assignedProjectIds: u.assignedProjectIds,
         active: u.status === "APPROVED",
@@ -21108,6 +22457,8 @@ ${record.description}` : ""
       packageNo: pkgNo,
       itemNo,
       generalDescription: resolvedGeneralDesc,
+      cableStartNumber: normKey(raw.cableStartNumber),
+      cableEndNumber: normKey(raw.cableEndNumber),
       description: cleanDescription,
       size: normKey(raw.size) || inferSizeFromDescription(cleanDescription),
       itemCode: normKey(raw.itemCode),
@@ -21443,6 +22794,12 @@ ${record.description}` : ""
     }
     if (patch.generalDescription !== void 0) {
       patch.generalDescription = formatGeneralDescriptionCase(patch.generalDescription);
+    }
+    if (patch.cableStartNumber !== void 0) {
+      patch.cableStartNumber = normKey(patch.cableStartNumber);
+    }
+    if (patch.cableEndNumber !== void 0) {
+      patch.cableEndNumber = normKey(patch.cableEndNumber);
     }
     if (patch.countingUnit !== void 0) {
       patch.countingUnit = normalizeCountingUnitToFa(patch.countingUnit);
@@ -22543,6 +23900,7 @@ ${record.description}` : ""
       driverName: normKey(raw.driverName),
       vehicleNo: normKey(raw.vehicleNo),
       waybillNo: normKey(raw.waybillNo),
+      securityPermitNo: normKey(raw.securityPermitNo),
       items: cleanItems,
       warehouseKeeper: normKey(raw.warehouseKeeper),
       contractorManager: normKey(raw.contractorManager),
@@ -22653,6 +24011,7 @@ ${record.description}` : ""
     if (raw.driverName !== void 0) rec.driverName = normKey(raw.driverName);
     if (raw.vehicleNo !== void 0) rec.vehicleNo = normKey(raw.vehicleNo);
     if (raw.waybillNo !== void 0) rec.waybillNo = normKey(raw.waybillNo);
+    if (raw.securityPermitNo !== void 0) rec.securityPermitNo = normKey(raw.securityPermitNo);
     if (raw.warehouseKeeper !== void 0) rec.warehouseKeeper = normKey(raw.warehouseKeeper);
     if (raw.contractorManager !== void 0) rec.contractorManager = normKey(raw.contractorManager);
     if (raw.mapnaSecurity !== void 0) rec.mapnaSecurity = normKey(raw.mapnaSecurity);
@@ -22785,6 +24144,7 @@ ${record.description}` : ""
       installerContractor: normKey(raw.installerContractor),
       supplierRep: normKey(raw.supplierRep),
       equipmentSupply: normKey(raw.equipmentSupply),
+      supervisorRep: normKey(raw.supervisorRep),
       employerRep: normKey(raw.employerRep),
       notes: normKey(raw.notes),
       status: "issued",
@@ -22906,6 +24266,7 @@ ${record.description}` : ""
     if (raw.installerContractor !== void 0) rec.installerContractor = normKey(raw.installerContractor);
     if (raw.supplierRep !== void 0) rec.supplierRep = normKey(raw.supplierRep);
     if (raw.equipmentSupply !== void 0) rec.equipmentSupply = normKey(raw.equipmentSupply);
+    if (raw.supervisorRep !== void 0) rec.supervisorRep = normKey(raw.supervisorRep);
     if (raw.employerRep !== void 0) rec.employerRep = normKey(raw.employerRep);
     if (raw.notes !== void 0) rec.notes = normKey(raw.notes);
     if (raw.status === "issued" || raw.status === "completed") rec.status = raw.status;
@@ -23103,6 +24464,7 @@ ${record.description}` : ""
       storekeeper: normKey(raw.storekeeper),
       mapnaInspector: normKey(raw.mapnaInspector),
       sellerRep: normKey(raw.sellerRep) || normKey(raw.contractorInspector),
+      supervisorRep: normKey(raw.supervisorRep),
       employerInspector: normKey(raw.employerInspector),
       contractorInspector: normKey(raw.contractorInspector) || normKey(raw.sellerRep),
       qcInspector: normKey(raw.qcInspector),
@@ -23264,6 +24626,7 @@ ${record.description}` : ""
     } else if (raw.contractorInspector !== void 0) {
       rec.contractorInspector = normKey(raw.contractorInspector);
     }
+    if (raw.supervisorRep !== void 0) rec.supervisorRep = normKey(raw.supervisorRep);
     if (raw.employerInspector !== void 0) rec.employerInspector = normKey(raw.employerInspector);
     if (raw.qcInspector !== void 0) rec.qcInspector = normKey(raw.qcInspector);
     rec.resultStatus = nextResultStatus;

@@ -36,7 +36,13 @@ import {
 } from './src/server/auth.ts';
 import type { AuthedRequest, StoredUser } from './src/server/auth.ts';
 import { captchaService } from './src/server/captcha.ts';
-import { sendPatternOtpSms, SmsOtpActionType } from './src/server/smsService.ts';
+import {
+  getEmailServiceStatus,
+  sendAdminTestEmail,
+  sendOtpEmail,
+  verifyEmailDomainMx,
+} from './src/server/emailService.ts';
+import { validateEmailAddress } from './src/shared/emailValidation.ts';
 import { NEKA_PROJECT_ID } from './src/shared/nekaProject.ts';
 import {
   detectCsvScope,
@@ -717,7 +723,7 @@ async function startServer() {
     standardHeaders: 'draft-7',
     legacyHeaders: false,
     message: {
-      error: 'تعداد درخواست‌های کد پیامکی بیش از حد مجاز است. لطفاً دقایقی دیگر تلاش کنید.',
+      error: 'تعداد درخواست‌های کد تایید ایمیلی بیش از حد مجاز است. لطفاً دقایقی دیگر تلاش کنید.',
     },
   });
 
@@ -731,15 +737,16 @@ async function startServer() {
     },
   });
 
-  // Per-phone sliding-window OTP rate limiter (max 5 sends / 15 min + 45s cooldown per phone)
-  const phoneOtpHistory = new Map<string, number[]>();
-  const checkPerPhoneOtpLimit = (
-    normalizedPhone: string,
+  // Per-email sliding-window OTP rate limiter (max 5 sends / 15 min + 60s cooldown per email)
+  const emailOtpHistory = new Map<string, number[]>();
+  const checkPerEmailOtpLimit = (
+    normalizedEmail: string,
   ): { ok: true } | { ok: false; retryAfterSec: number; reason: 'cooldown' | 'quota' } => {
+    const key = normalizedEmail.trim().toLowerCase();
     const now = Date.now();
     const windowMs = 15 * 60 * 1000;
-    const cooldownMs = 45 * 1000;
-    const recent = (phoneOtpHistory.get(normalizedPhone) || []).filter((ts) => now - ts < windowMs);
+    const cooldownMs = 60 * 1000;
+    const recent = (emailOtpHistory.get(key) || []).filter((ts) => now - ts < windowMs);
     if (recent.length > 0 && now - recent[recent.length - 1] < cooldownMs) {
       return {
         ok: false,
@@ -755,7 +762,7 @@ async function startServer() {
       };
     }
     recent.push(now);
-    phoneOtpHistory.set(normalizedPhone, recent);
+    emailOtpHistory.set(key, recent);
     return { ok: true };
   };
 
@@ -1651,7 +1658,7 @@ async function startServer() {
     res.json({ ok: true, storageMode });
   });
 
-  // ---------------- AUTH, CAPTCHA, IRANIAN SMS OTP, TOTP 2FA & SUPERUSER MANAGEMENT ----------------
+  // ---------------- AUTH, CAPTCHA, EMAIL OTP (SMTP), TOTP 2FA & SUPERUSER MANAGEMENT ----------------
   const issueAuthSession = async (req: Request, res: Response, userId: string) => {
     const userRecord = await authRepository.findUserById(userId);
     if (!userRecord || userRecord.status !== 'APPROVED') {
@@ -1753,7 +1760,11 @@ async function startServer() {
     }
     if (!emailCheck.valid) {
       res.status(400).json({
-        error: errMsg(req, 'نشانی ایمیل معتبر وارد کنید', 'Please enter a valid email address'),
+        error: errMsg(
+          req,
+          emailCheck.errorFa || 'نشانی ایمیل معتبر وارد کنید',
+          emailCheck.errorEn || 'Please enter a valid email address',
+        ),
       });
       return;
     }
@@ -1881,7 +1892,7 @@ async function startServer() {
     res.json({ user: userView });
   });
 
-  // Step 2 of TOTP 2FA Login (after Password or SMS OTP succeeded)
+  // Step 2 of TOTP 2FA Login (after Password or Email OTP succeeded)
   app.post('/api/auth/login/totp', authIpLimiter, async (req: Request, res: Response) => {
     const { challengeToken, totpCode } = req.body as {
       challengeToken?: string;
@@ -1933,10 +1944,10 @@ async function startServer() {
     res.json({ user: userView });
   });
 
-  // Tab 1 Mode B (Step 1): Request Login SMS OTP (requires CAPTCHA + per-IP & per-phone rate limits)
+  // Tab 1 Mode B (Step 1): Request Login Email OTP (requires CAPTCHA + per-IP & per-email rate limits)
   app.post('/api/auth/login/otp/request', otpIpLimiter, async (req: Request, res: Response) => {
-    const { phone, captchaId, captchaText } = req.body as {
-      phone?: string;
+    const { email, captchaId, captchaText } = req.body as {
+      email?: string;
       captchaId?: string;
       captchaText?: string;
     };
@@ -1953,31 +1964,39 @@ async function startServer() {
       return;
     }
 
-    const phoneCheck = normalizeIranMobile(phone);
-    if (!phoneCheck.valid) {
-      res.status(400).json({ error: errMsg(req, phoneCheck.errorFa!, phoneCheck.errorEn!) });
-      return;
-    }
-
-    const phoneLimit = checkPerPhoneOtpLimit(phoneCheck.normalized);
-    if (!phoneLimit.ok) {
-      res.status(429).json({
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
         error: errMsg(
           req,
-          `لطفاً ${phoneLimit.retryAfterSec} ثانیه دیگر برای ارسال مجدد کد پیامکی صبر کنید.`,
-          `Please wait ${phoneLimit.retryAfterSec} seconds before requesting another SMS code.`,
+          emailCheck.errorFa || 'نشانی ایمیل معتبر وارد کنید.',
+          emailCheck.errorEn || 'Please enter a valid email address.',
         ),
       });
       return;
     }
 
-    const found = await authRepository.findUserByPhone(phoneCheck.normalized);
+    const emailLimit = checkPerEmailOtpLimit(emailCheck.normalized);
+    if (!emailLimit.ok) {
+      res.status(429).json({
+        error: errMsg(
+          req,
+          `لطفاً ${emailLimit.retryAfterSec} ثانیه دیگر برای ارسال مجدد کد تایید ایمیلی صبر کنید.`,
+          `Please wait ${emailLimit.retryAfterSec} seconds before requesting another email verification code.`,
+        ),
+      });
+      return;
+    }
+
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
     if (!found) {
       res.status(404).json({
         error: errMsg(
           req,
-          'حساب کاربری با این شماره موبایل در سامانه ثبت نشده است.',
-          'No account is registered with this mobile number.',
+          'حساب کاربری با این نشانی ایمیل در سامانه ثبت نشده است.',
+          'No account is registered with this email address.',
         ),
       });
       return;
@@ -2005,46 +2024,69 @@ async function startServer() {
       return;
     }
 
-    const otp = await authRepository.createSmsOtp(phoneCheck.normalized, 'LOGIN', OTP_TTL_SECONDS);
+    const otp = await authRepository.createEmailOtp(emailCheck.normalized, 'LOGIN', OTP_TTL_SECONDS);
     try {
-      const smsRes = await sendPatternOtpSms({
-        phone: phoneCheck.normalized,
+      const mailRes = await sendOtpEmail({
+        to: emailCheck.normalized,
         code: otp.code,
         purpose: 'LOGIN',
-        actionType: SmsOtpActionType.LOGIN,
+        ttlMinutes: Math.round(OTP_TTL_SECONDS / 60),
       });
+      if (!mailRes.sent) {
+        res.status(503).json({
+          error: errMsg(
+            req,
+            mailRes.errorFa || 'سرویس ارسال ایمیل روی سرور پیکربندی نشده است.',
+            mailRes.errorEn || 'SMTP email service is not configured on the server.',
+          ),
+        });
+        return;
+      }
       res.json({
         ok: true,
-        phone: phoneCheck.normalized,
+        email: emailCheck.normalized,
         expiresInSeconds: OTP_TTL_SECONDS,
-        provider: smsRes.provider,
+        mode: mailRes.mode,
+        ...(mailRes.devPreviewMode
+          ? {
+              devPreviewMode: true,
+              devNoticeFa: mailRes.devNoticeFa,
+              devNoticeEn: mailRes.devNoticeEn,
+            }
+          : {}),
       });
     } catch (err) {
-      console.error('[sms] Login OTP delivery error:', err);
+      console.error('[email] Login OTP delivery error:', err);
       res.status(502).json({
         error: errMsg(
           req,
-          'ارسال پیامک با خطا مواجه شد. لطفاً دقایقی دیگر تلاش کنید.',
-          'Failed to deliver SMS verification code.',
+          'ارسال کد تایید ایمیلی با خطا مواجه شد. لطفاً دقایقی دیگر تلاش کنید.',
+          'Failed to deliver email verification code.',
         ),
       });
     }
   });
 
-  // Tab 1 Mode B (Step 2): Verify Login SMS OTP -> TOTP challenge or Cookie Session
+  // Tab 1 Mode B (Step 2): Verify Login Email OTP -> TOTP challenge or Cookie Session
   app.post('/api/auth/login/otp/verify', authIpLimiter, async (req: Request, res: Response) => {
-    const { phone, code, totpCode } = req.body as {
-      phone?: string;
+    const { email, code, totpCode } = req.body as {
+      email?: string;
       code?: string;
       totpCode?: string;
     };
-    const phoneCheck = normalizeIranMobile(phone);
-    if (!phoneCheck.valid) {
-      res.status(400).json({ error: errMsg(req, phoneCheck.errorFa!, phoneCheck.errorEn!) });
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          emailCheck.errorFa || 'نشانی ایمیل معتبر وارد کنید.',
+          emailCheck.errorEn || 'Please enter a valid email address.',
+        ),
+      });
       return;
     }
 
-    const found = await authRepository.findUserByPhone(phoneCheck.normalized);
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
     if (!found || found.status !== 'APPROVED') {
       res.status(401).json({
         error: errMsg(req, 'حساب کاربری معتبر یا تاییدشده یافت نشد.', 'No approved account found.'),
@@ -2052,24 +2094,24 @@ async function startServer() {
       return;
     }
 
-    const verified = await authRepository.verifySmsOtp(
-      phoneCheck.normalized,
+    const verified = await authRepository.verifyEmailOtp(
+      emailCheck.normalized,
       'LOGIN',
       String(code || ''),
     );
     if (!verified.ok) {
       const msgFa =
         verified.reason === 'expired'
-          ? 'کد تایید پیامکی منقضی شده است. کد جدید دریافت کنید.'
+          ? 'کد تایید ایمیلی منقضی شده است. کد جدید دریافت کنید.'
           : verified.reason === 'max_attempts'
             ? 'تعداد تلاش‌های اشتباه بیش از حد مجاز بود. کد جدید دریافت کنید.'
-            : 'کد تایید پیامکی نادرست است.';
+            : 'کد تایید ایمیلی نادرست است.';
       const msgEn =
         verified.reason === 'expired'
-          ? 'SMS code expired. Please request a new code.'
+          ? 'Email verification code expired. Please request a new code.'
           : verified.reason === 'max_attempts'
             ? 'Too many incorrect attempts. Please request a new code.'
-            : 'Incorrect SMS verification code.';
+            : 'Incorrect email verification code.';
       res.status(401).json({ error: errMsg(req, msgFa, msgEn) });
       return;
     }
@@ -2089,7 +2131,7 @@ async function startServer() {
           return;
         }
       } else {
-        const challengeToken = signTotpChallengeToken(found.id, 'sms');
+        const challengeToken = signTotpChallengeToken(found.id, 'email');
         res.json({ requiresTotp: true, challengeToken });
         return;
       }
@@ -2099,8 +2141,199 @@ async function startServer() {
     res.json({ user: userView });
   });
 
-  // Tab 2 (Step 1): Validate Registration & Request Phone Ownership SMS OTP (requires CAPTCHA)
-  const validateRegistrationInput = async (req: Request) => {
+  // Password Reset (Step 1): Request Reset Password Email OTP (requires CAPTCHA)
+  app.post('/api/auth/password-reset/request-otp', otpIpLimiter, async (req: Request, res: Response) => {
+    const { email, captchaId, captchaText } = req.body as {
+      email?: string;
+      captchaId?: string;
+      captchaText?: string;
+    };
+
+    if (!captchaService.verify(captchaId, captchaText)) {
+      res.status(400).json({
+        code: 'INVALID_CAPTCHA',
+        error: errMsg(
+          req,
+          'کد امنیتی (کپچا) نامعتبر یا منقضی شده است.',
+          'Invalid or expired CAPTCHA code.',
+        ),
+      });
+      return;
+    }
+
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
+        error: errMsg(
+          req,
+          emailCheck.errorFa || 'نشانی ایمیل معتبر وارد کنید.',
+          emailCheck.errorEn || 'Please enter a valid email address.',
+        ),
+      });
+      return;
+    }
+
+    const emailLimit = checkPerEmailOtpLimit(emailCheck.normalized);
+    if (!emailLimit.ok) {
+      res.status(429).json({
+        error: errMsg(
+          req,
+          `لطفاً ${emailLimit.retryAfterSec} ثانیه دیگر برای ارسال مجدد کد بازیابی رمز صبر کنید.`,
+          `Please wait ${emailLimit.retryAfterSec} seconds before requesting another password reset code.`,
+        ),
+      });
+      return;
+    }
+
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
+    if (!found || found.status !== 'APPROVED') {
+      // Return generic success response to prevent account enumeration
+      res.json({
+        ok: true,
+        email: emailCheck.normalized,
+        expiresInSeconds: OTP_TTL_SECONDS,
+        messageFa:
+          'اگر حساب کاربری فعالی با این نشانی ایمیل ثبت شده باشد، کد تایید بازیابی رمز عبور ارسال خواهد شد.',
+        messageEn:
+          'If an active account exists for this email address, a password reset code will be sent.',
+      });
+      return;
+    }
+
+    const otp = await authRepository.createEmailOtp(
+      emailCheck.normalized,
+      'RESET_PASSWORD',
+      OTP_TTL_SECONDS,
+    );
+    try {
+      const mailRes = await sendOtpEmail({
+        to: emailCheck.normalized,
+        code: otp.code,
+        purpose: 'RESET_PASSWORD',
+        ttlMinutes: Math.round(OTP_TTL_SECONDS / 60),
+      });
+      if (!mailRes.sent) {
+        res.status(503).json({
+          error: errMsg(
+            req,
+            mailRes.errorFa || 'سرویس ارسال ایمیل روی سرور پیکربندی نشده است.',
+            mailRes.errorEn || 'SMTP email service is not configured on the server.',
+          ),
+        });
+        return;
+      }
+      res.json({
+        ok: true,
+        email: emailCheck.normalized,
+        expiresInSeconds: OTP_TTL_SECONDS,
+        mode: mailRes.mode,
+        ...(mailRes.devPreviewMode
+          ? {
+              devPreviewMode: true,
+              devNoticeFa: mailRes.devNoticeFa,
+              devNoticeEn: mailRes.devNoticeEn,
+            }
+          : {}),
+      });
+    } catch (err) {
+      console.error('[email] Password reset OTP delivery error:', err);
+      res.status(502).json({
+        error: errMsg(
+          req,
+          'ارسال ایمیل بازیابی رمز عبور با خطا مواجه شد. لطفاً دقایقی دیگر تلاش کنید.',
+          'Failed to deliver password reset email.',
+        ),
+      });
+    }
+  });
+
+  // Password Reset (Step 2): Verify Email OTP & Set New Password (revokes existing sessions)
+  app.post('/api/auth/password-reset/confirm', authIpLimiter, async (req: Request, res: Response) => {
+    const { email, code, newPassword } = req.body as {
+      email?: string;
+      code?: string;
+      newPassword?: string;
+    };
+
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          emailCheck.errorFa || 'نشانی ایمیل معتبر وارد کنید.',
+          emailCheck.errorEn || 'Please enter a valid email address.',
+        ),
+      });
+      return;
+    }
+
+    const passwordStr = String(newPassword || '');
+    if (passwordStr.length < 6) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          'رمز عبور جدید باید حداقل ۶ کاراکتر باشد.',
+          'New password must be at least 6 characters.',
+        ),
+      });
+      return;
+    }
+
+    const found = await authRepository.findUserByEmail(emailCheck.normalized);
+    if (!found || found.status !== 'APPROVED') {
+      res.status(400).json({
+        error: errMsg(req, 'کد تایید ایمیلی نادرست یا منقضی شده است.', 'Invalid or expired email verification code.'),
+      });
+      return;
+    }
+
+    const verified = await authRepository.verifyEmailOtp(
+      emailCheck.normalized,
+      'RESET_PASSWORD',
+      String(code || ''),
+    );
+    if (!verified.ok) {
+      const msgFa =
+        verified.reason === 'expired'
+          ? 'کد تایید ایمیلی منقضی شده است. کد جدید دریافت کنید.'
+          : verified.reason === 'max_attempts'
+            ? 'تعداد تلاش‌های اشتباه بیش از حد مجاز بود. کد جدید دریافت کنید.'
+            : 'کد تایید ایمیلی نادرست است.';
+      const msgEn =
+        verified.reason === 'expired'
+          ? 'Email verification code expired. Please request a new code.'
+          : verified.reason === 'max_attempts'
+            ? 'Too many incorrect attempts. Please request a new code.'
+            : 'Incorrect email verification code.';
+      res.status(400).json({ error: errMsg(req, msgFa, msgEn) });
+      return;
+    }
+
+    await authRepository.updateUserPassword(found.id, passwordStr, false);
+    await authRepository.revokeAllUserSessions(found.id);
+
+    const auditStore = projectManager.getStore(NEKA_PROJECT_ID);
+    const storedView = appUserToStoredUser(found, []);
+    auditStore.addAudit({
+      user: sanitizeUser(storedView),
+      action: 'RESET_PASSWORD_VIA_EMAIL_OTP',
+      scope: 'auth',
+      targetId: found.id,
+      summary: `بازیابی رمز عبور از طریق کد تایید ایمیلی برای ${storedView.fullName} (${found.email})`,
+    });
+    auditStore.saveImmediate();
+
+    res.json({
+      ok: true,
+      messageFa: 'رمز عبور شما با موفقیت تغییر یافت. اکنون می‌توانید با رمز عبور جدید وارد شوید.',
+      messageEn: 'Your password has been reset successfully. You can now sign in with your new password.',
+    });
+  });
+
+  // Tab 2: Validate Registration Input (required contact phone + strict corporate-aware Email + MX check)
+  const validateRegistrationInput = async (req: Request, options?: { checkMx?: boolean }) => {
     const body = (req.body || {}) as {
       firstName?: string;
       lastName?: string;
@@ -2127,13 +2360,34 @@ async function startServer() {
         error: errMsg(req, phoneCheck.errorFa!, phoneCheck.errorEn!),
       };
     }
-    const emailCheck = normalizeEmail(body.email);
+    const emailCheck = validateEmailAddress(body.email);
     if (!emailCheck.valid) {
       return {
         ok: false as const,
         status: 400,
-        error: errMsg(req, 'نشانی ایمیل معتبر وارد کنید.', 'Please enter a valid email address.'),
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
+        error: errMsg(
+          req,
+          emailCheck.errorFa || 'نشانی ایمیل معتبر وارد کنید.',
+          emailCheck.errorEn || 'Please enter a valid email address.',
+        ),
       };
+    }
+    if (options?.checkMx !== false) {
+      const mxCheck = await verifyEmailDomainMx(emailCheck.normalized);
+      if (!mxCheck.ok) {
+        return {
+          ok: false as const,
+          status: 400,
+          code: 'MX_NOT_FOUND',
+          error: errMsg(
+            req,
+            mxCheck.errorFa || 'دامنه ایمیل واردشده معتبر نیست.',
+            mxCheck.errorEn || 'Email domain does not have valid MX records.',
+          ),
+        };
+      }
     }
     const password = String(body.password || '');
     if (password.length < 6) {
@@ -2183,8 +2437,8 @@ async function startServer() {
         status: 409,
         error: errMsg(
           req,
-          'این شماره موبایل قبلاً در سامانه ثبت شده است.',
-          'This mobile number is already registered.',
+          'این شماره تماس قبلاً در سامانه ثبت شده است.',
+          'This contact phone number is already registered.',
         ),
       };
     }
@@ -2214,6 +2468,7 @@ async function startServer() {
     };
   };
 
+  // Tab 2 (Step 1): Validate Registration & Send Email Verification OTP (requires CAPTCHA)
   app.post('/api/auth/register/request-otp', otpIpLimiter, async (req: Request, res: Response) => {
     const { captchaId, captchaText } = req.body as {
       captchaId?: string;
@@ -2231,81 +2486,104 @@ async function startServer() {
       return;
     }
 
-    const validated = await validateRegistrationInput(req);
+    const validated = await validateRegistrationInput(req, { checkMx: true });
     if (!validated.ok) {
-      res.status(validated.status).json({ error: validated.error });
+      res.status(validated.status).json({
+        error: validated.error,
+        ...('code' in validated && validated.code ? { code: validated.code } : {}),
+        ...('suggestedEmail' in validated && validated.suggestedEmail
+          ? { suggestedEmail: validated.suggestedEmail }
+          : {}),
+      });
       return;
     }
 
-    const phoneLimit = checkPerPhoneOtpLimit(validated.data.phone);
-    if (!phoneLimit.ok) {
+    const emailLimit = checkPerEmailOtpLimit(validated.data.email);
+    if (!emailLimit.ok) {
       res.status(429).json({
         error: errMsg(
           req,
-          `لطفاً ${phoneLimit.retryAfterSec} ثانیه دیگر برای ارسال مجدد کد پیامکی صبر کنید.`,
-          `Please wait ${phoneLimit.retryAfterSec} seconds before requesting another SMS code.`,
+          `لطفاً ${emailLimit.retryAfterSec} ثانیه دیگر برای ارسال مجدد کد تایید ایمیلی صبر کنید.`,
+          `Please wait ${emailLimit.retryAfterSec} seconds before requesting another email verification code.`,
         ),
       });
       return;
     }
 
-    const otp = await authRepository.createSmsOtp(
-      validated.data.phone,
+    const otp = await authRepository.createEmailOtp(
+      validated.data.email,
       'REGISTER',
       OTP_TTL_SECONDS,
     );
     try {
-      const smsRes = await sendPatternOtpSms({
-        phone: validated.data.phone,
+      const mailRes = await sendOtpEmail({
+        to: validated.data.email,
         code: otp.code,
         purpose: 'REGISTER',
-        actionType: SmsOtpActionType.REGISTER,
+        ttlMinutes: Math.round(OTP_TTL_SECONDS / 60),
       });
+      if (!mailRes.sent) {
+        res.status(503).json({
+          error: errMsg(
+            req,
+            mailRes.errorFa || 'سرویس ارسال ایمیل روی سرور پیکربندی نشده است.',
+            mailRes.errorEn || 'SMTP email service is not configured on the server.',
+          ),
+        });
+        return;
+      }
       res.json({
         ok: true,
-        phone: validated.data.phone,
+        email: validated.data.email,
         expiresInSeconds: OTP_TTL_SECONDS,
-        provider: smsRes.provider,
+        mode: mailRes.mode,
+        ...(mailRes.devPreviewMode
+          ? {
+              devPreviewMode: true,
+              devNoticeFa: mailRes.devNoticeFa,
+              devNoticeEn: mailRes.devNoticeEn,
+            }
+          : {}),
       });
     } catch (err) {
-      console.error('[sms] Registration OTP delivery error:', err);
+      console.error('[email] Registration OTP delivery error:', err);
       res.status(502).json({
         error: errMsg(
           req,
-          'ارسال پیامک تایید با خطا مواجه شد. لطفاً مجدداً تلاش کنید.',
-          'Failed to deliver verification SMS.',
+          'ارسال کد تایید ایمیلی با خطا مواجه شد. لطفاً مجدداً تلاش کنید.',
+          'Failed to deliver verification email.',
         ),
       });
     }
   });
 
-  // Tab 2 (Step 2): Verify SMS OTP & Save Pending Subscription Request
+  // Tab 2 (Step 2): Verify Email OTP & Save Pending Subscription Request
   app.post('/api/auth/register/verify-otp', authIpLimiter, async (req: Request, res: Response) => {
     const { code } = req.body as { code?: string };
-    const validated = await validateRegistrationInput(req);
+    const validated = await validateRegistrationInput(req, { checkMx: false });
     if (!validated.ok) {
       res.status(validated.status).json({ error: validated.error });
       return;
     }
 
-    const verified = await authRepository.verifySmsOtp(
-      validated.data.phone,
+    const verified = await authRepository.verifyEmailOtp(
+      validated.data.email,
       'REGISTER',
       String(code || ''),
     );
     if (!verified.ok) {
       const msgFa =
         verified.reason === 'expired'
-          ? 'کد تایید پیامکی منقضی شده است. مجدداً درخواست دهید.'
+          ? 'کد تایید ایمیلی منقضی شده است. مجدداً درخواست دهید.'
           : verified.reason === 'max_attempts'
             ? 'تعداد تلاش‌های اشتباه بیش از حد مجاز بود. کد جدید دریافت کنید.'
-            : 'کد تایید پیامکی نادرست است.';
+            : 'کد تایید ایمیلی نادرست است.';
       const msgEn =
         verified.reason === 'expired'
-          ? 'SMS verification code has expired.'
+          ? 'Email verification code has expired.'
           : verified.reason === 'max_attempts'
             ? 'Too many failed attempts. Please request a new code.'
-            : 'Incorrect SMS verification code.';
+            : 'Incorrect email verification code.';
       res.status(400).json({ error: errMsg(req, msgFa, msgEn) });
       return;
     }
@@ -2316,9 +2594,9 @@ async function startServer() {
       userId: created.id,
       status: 'PENDING',
       messageFa:
-        'شماره موبایل شما تایید شد. درخواست اشتراک شما ثبت گردید و پس از تایید مدیر سامانه فعال می‌شود.',
+        'نشانی ایمیل شما تایید شد. درخواست اشتراک شما ثبت گردید و پس از تایید مدیر سامانه فعال می‌شود.',
       messageEn:
-        'Your mobile number has been verified. Your subscription request has been submitted and will be activated after administrator approval.',
+        'Your email address has been verified. Your subscription request has been submitted and will be activated after administrator approval.',
     });
   });
 
@@ -2424,6 +2702,67 @@ async function startServer() {
         scope: 'auth',
         targetId: updatedView.id,
         summary: `تغییر رمز عبور توسط کاربر ${updatedView.fullName}`,
+      });
+      store.saveImmediate();
+    }
+    res.json({ ok: true, user: sanitizeUser(updatedView) });
+  });
+
+  // Self-service profile email update (allows existing superuser or users to set/update their email)
+  app.patch('/api/auth/email', requireAuth, async (req: AuthedRequest, res: Response) => {
+    const appUser = await authRepository.findUserById(req.user!.id);
+    if (!appUser) {
+      res.status(401).json({ error: errMsg(req, 'احراز هویت الزامی است', 'Authentication required') });
+      return;
+    }
+    const { email } = req.body as { email?: string };
+    const emailCheck = validateEmailAddress(email);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        code: emailCheck.code,
+        suggestedEmail: emailCheck.suggestedEmail,
+        error: errMsg(
+          req,
+          emailCheck.errorFa || 'نشانی ایمیل معتبر وارد کنید.',
+          emailCheck.errorEn || 'Please enter a valid email address.',
+        ),
+      });
+      return;
+    }
+    const mxCheck = await verifyEmailDomainMx(emailCheck.normalized);
+    if (!mxCheck.ok) {
+      res.status(400).json({
+        code: 'MX_NOT_FOUND',
+        error: errMsg(
+          req,
+          mxCheck.errorFa || 'دامنه ایمیل واردشده معتبر نیست.',
+          mxCheck.errorEn || 'Email domain does not have valid MX records.',
+        ),
+      });
+      return;
+    }
+    const existingOwner = await authRepository.findUserByEmail(emailCheck.normalized);
+    if (existingOwner && existingOwner.id !== appUser.id) {
+      res.status(409).json({
+        error: errMsg(
+          req,
+          'این نشانی ایمیل قبلاً برای حساب کاربری دیگری ثبت شده است.',
+          'This email address is already registered to another account.',
+        ),
+      });
+      return;
+    }
+    const updated = await authRepository.updateUserEmail(appUser.id, emailCheck.normalized, true);
+    const updatedView = updated
+      ? appUserToStoredUser(updated, req.user!.assignedProjectIds)
+      : req.currentUser!;
+    if (!req.projectAccessDenied) {
+      store.addAudit({
+        user: sanitizeUser(updatedView),
+        action: 'UPDATE_OWN_EMAIL',
+        scope: 'auth',
+        targetId: updatedView.id,
+        summary: `به‌روزرسانی نشانی ایمیل حساب کاربری ${updatedView.fullName} به ${emailCheck.normalized}`,
       });
       store.saveImmediate();
     }
@@ -2624,6 +2963,67 @@ async function startServer() {
     res.json({ ok: true });
   });
 
+  // ---------------- SUPERUSER SMTP EMAIL STATUS & TEST ----------------
+  app.get('/api/admin/email/status', requireSuperuser, (_req: AuthedRequest, res: Response) => {
+    res.json(getEmailServiceStatus());
+  });
+
+  app.post('/api/admin/email/test', requireSuperuser, otpIpLimiter, async (req: AuthedRequest, res: Response) => {
+    const { to } = req.body as { to?: string };
+    const emailCheck = validateEmailAddress(to);
+    if (!emailCheck.valid) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          emailCheck.errorFa || 'نشانی ایمیل مقصد معتبر وارد کنید.',
+          emailCheck.errorEn || 'Please enter a valid destination email address.',
+        ),
+      });
+      return;
+    }
+    try {
+      const result = await sendAdminTestEmail(emailCheck.normalized);
+      if (!result.sent) {
+        res.status(400).json({
+          ok: false,
+          mode: result.mode,
+          error: errMsg(
+            req,
+            result.errorFa || 'تنظیمات SMTP روی سرور پیکربندی نشده است.',
+            result.errorEn || 'SMTP settings are not configured on the server.',
+          ),
+        });
+        return;
+      }
+      store.addAudit({
+        user: sanitizeUser(req.currentUser!),
+        action: 'ADMIN_SMTP_TEST_EMAIL',
+        scope: 'auth',
+        targetId: req.user!.id,
+        summary: `ارسال ایمیل آزمایشی SMTP به نشانی ${emailCheck.normalized}`,
+      });
+      store.saveImmediate();
+      res.json({
+        ok: true,
+        mode: result.mode,
+        to: emailCheck.normalized,
+        messageId: result.messageId,
+        messageFa: `ایمیل آزمایشی با موفقیت به نشانی ${emailCheck.normalized} ارسال شد.`,
+        messageEn: `Test email sent successfully to ${emailCheck.normalized}.`,
+      });
+    } catch (err) {
+      console.error('[email] Admin SMTP test delivery error:', err);
+      res.status(502).json({
+        ok: false,
+        error: errMsg(
+          req,
+          'اتصال به سرور SMTP یا ارسال ایمیل آزمایشی با خطا مواجه شد. تنظیمات هاست، پورت و رمز عبور را بررسی کنید.',
+          'Failed to connect to SMTP server or deliver test email. Verify host, port, and credentials.',
+        ),
+      });
+    }
+  });
+
   // Legacy /api/users compatibility routes (strictly SUPERUSER only)
   app.get('/api/users', requireSuperuser, async (_req: AuthedRequest, res: Response) => {
     const managed = await authRepository.listAllUsersWithAccess();
@@ -2639,7 +3039,7 @@ async function startServer() {
         role: u.role === 'SUPERUSER' ? 'admin' : 'operator',
         appRole: u.role,
         status: u.status,
-        phoneVerified: u.phoneVerified,
+        emailVerified: u.emailVerified,
         totpEnabled: u.totpEnabled,
         assignedProjectIds: u.assignedProjectIds,
         active: u.status === 'APPROVED',

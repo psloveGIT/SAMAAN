@@ -326,7 +326,7 @@ export interface UserAccount {
   role: UserRole;
   appRole?: AppUserRole;
   status?: AppUserStatus;
-  phoneVerified?: boolean;
+  emailVerified?: boolean;
   totpEnabled?: boolean;
   assignedProjectIds?: string[];
   active: boolean;
@@ -345,7 +345,7 @@ export interface AdminManagedUser {
   email: string;
   role: AppUserRole;
   status: AppUserStatus;
-  phoneVerified: boolean;
+  emailVerified: boolean;
   totpEnabled: boolean;
   requestedEmployerId: string | null;
   requestedProjectIds: string[];

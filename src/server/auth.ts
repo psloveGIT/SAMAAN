@@ -5,6 +5,7 @@ import type { NextFunction, Request, Response } from 'express';
 import type { Pool } from 'pg';
 import { generateSecret, generateURI, verifySync } from 'otplib';
 import QRCode from 'qrcode';
+import { validateEmailAddress, type EmailValidationResult } from '../shared/emailValidation.ts';
 import { validateAndFormatIranPhone } from '../shared/iranPhone.ts';
 import { normalizeDigits } from '../shared/jalali.ts';
 import type {
@@ -16,7 +17,7 @@ import type {
   UserRole,
 } from '../shared/types.ts';
 import { getPool, type StorageMode, withTransaction } from './db.ts';
-import type { SmsOtpPurpose } from './smsService.ts';
+import type { EmailOtpPurpose } from './emailService.ts';
 
 export interface StoredUser extends UserAccount {
   passwordHash: string;
@@ -31,7 +32,7 @@ export interface AppUserRecord {
   passwordHash: string;
   role: AppUserRole;
   status: AppUserStatus;
-  phoneVerified: boolean;
+  emailVerified: boolean;
   totpSecretEnc: string | null;
   totpEnabled: boolean;
   requestedEmployerId: string | null;
@@ -51,10 +52,10 @@ export interface UserProjectAccessRecord {
   assignedAt: string;
 }
 
-export interface SmsOtpRecord {
+export interface EmailOtpRecord {
   id: string;
-  phone: string;
-  purpose: SmsOtpPurpose;
+  email: string;
+  purpose: EmailOtpPurpose;
   codeHash: string;
   attempts: number;
   expiresAt: string;
@@ -82,7 +83,7 @@ export interface AuthenticatedAppUser {
   email: string;
   role: AppUserRole;
   status: AppUserStatus;
-  phoneVerified: boolean;
+  emailVerified: boolean;
   totpEnabled: boolean;
   assignedProjectIds: string[];
   preferences: UserPreferences;
@@ -104,7 +105,7 @@ export interface AuthedRequest extends Request {
 
 export const SESSION_COOKIE = 'samaan_session';
 export const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
-export const OTP_TTL_SECONDS = 300; // 5 minutes
+export const OTP_TTL_SECONDS = 600; // 10 minutes
 export const OTP_MAX_ATTEMPTS = 5;
 const TOTP_CHALLENGE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 
@@ -236,21 +237,22 @@ export function hashSessionToken(rawToken: string): string {
 }
 
 export function hashOtpCode(
-  phone: string,
-  purpose: SmsOtpPurpose,
+  email: string,
+  purpose: EmailOtpPurpose,
   code: string,
   keyOverride?: string,
 ): string {
   const key = resolveEncryptionKey(keyOverride);
+  const cleanEmail = email.trim().toLowerCase();
   return crypto
     .createHmac('sha256', key)
-    .update(`${purpose}:${phone}:${code}`, 'utf8')
+    .update(`${purpose}:${cleanEmail}:${code}`, 'utf8')
     .digest('hex');
 }
 
 export function signTotpChallengeToken(
   userId: string,
-  method: 'password' | 'sms',
+  method: 'password' | 'email',
   keyOverride?: string,
 ): string {
   const key = resolveEncryptionKey(keyOverride);
@@ -263,7 +265,7 @@ export function signTotpChallengeToken(
 export function verifyTotpChallengeToken(
   token: string,
   keyOverride?: string,
-): { uid: string; method: 'password' | 'sms' } | null {
+): { uid: string; method: 'password' | 'email' } | null {
   const parts = String(token || '').split('.');
   if (parts.length !== 2) return null;
   const [payload, sig] = parts;
@@ -277,13 +279,13 @@ export function verifyTotpChallengeToken(
   try {
     const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')) as {
       uid?: string;
-      method?: 'password' | 'sms';
+      method?: 'password' | 'email';
       exp?: number;
     };
     if (!parsed.uid || typeof parsed.exp !== 'number' || parsed.exp < Date.now()) {
       return null;
     }
-    return { uid: parsed.uid, method: parsed.method === 'sms' ? 'sms' : 'password' };
+    return { uid: parsed.uid, method: parsed.method === 'email' ? 'email' : 'password' };
   } catch {
     return null;
   }
@@ -347,13 +349,8 @@ export function normalizeIranMobile(raw: string | undefined | null): {
   return { valid: true, normalized: res.normalized };
 }
 
-export function normalizeEmail(raw: string | undefined | null): {
-  valid: boolean;
-  normalized: string;
-} {
-  const clean = normalizeDigits(String(raw || '')).trim().toLowerCase();
-  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(clean) && clean.length <= 160;
-  return { valid, normalized: valid ? clean : '' };
+export function normalizeEmail(raw: string | undefined | null): EmailValidationResult {
+  return validateEmailAddress(raw);
 }
 
 // ---------------- COOKIES (HttpOnly, Secure, SameSite=Strict) ----------------
@@ -419,7 +416,7 @@ export function appUserToAuthenticatedUser(
     email: u.email,
     role: u.role,
     status: u.status,
-    phoneVerified: u.phoneVerified,
+    emailVerified: Boolean(u.emailVerified),
     totpEnabled: u.totpEnabled,
     assignedProjectIds: [...assignedProjectIds],
     preferences: { ...DEFAULT_PREFERENCES, ...(u.preferences || {}) },
@@ -446,7 +443,7 @@ export function appUserToStoredUser(
     role: legacyRole,
     appRole: u.role,
     status: u.status,
-    phoneVerified: u.phoneVerified,
+    emailVerified: Boolean(u.emailVerified),
     totpEnabled: u.totpEnabled,
     assignedProjectIds: [...assignedProjectIds],
     active: u.status === 'APPROVED',
@@ -470,7 +467,7 @@ export function sanitizeUser(user: StoredUser): UserAccount {
     role: user.role,
     appRole: user.appRole,
     status: user.status,
-    phoneVerified: user.phoneVerified,
+    emailVerified: Boolean(user.emailVerified),
     totpEnabled: Boolean(user.totpEnabled),
     assignedProjectIds: user.assignedProjectIds ? [...user.assignedProjectIds] : [],
     active: user.active,
@@ -549,7 +546,7 @@ export function requireRole(allowedRoles: UserRole[]) {
 interface AuthJsonState {
   users: AppUserRecord[];
   userProjectAccess: UserProjectAccessRecord[];
-  smsOtps: SmsOtpRecord[];
+  emailOtps: EmailOtpRecord[];
   sessions: AuthSessionRecord[];
 }
 
@@ -557,7 +554,7 @@ function emptyAuthJsonState(): AuthJsonState {
   return {
     users: [],
     userProjectAccess: [],
-    smsOtps: [],
+    emailOtps: [],
     sessions: [],
   };
 }
@@ -571,7 +568,8 @@ interface PgAppUserRow {
   password_hash: string;
   role: AppUserRole;
   status: AppUserStatus;
-  phone_verified: boolean;
+  email_verified?: boolean;
+  phone_verified?: boolean;
   totp_secret_enc: string | null;
   totp_enabled: boolean;
   requested_employer_id: string | null;
@@ -608,7 +606,9 @@ function mapPgUserRow(row: PgAppUserRow): AppUserRecord {
     role: row.role === 'SUPERUSER' ? 'SUPERUSER' : 'USER',
     status:
       row.status === 'APPROVED' || row.status === 'REJECTED' ? row.status : 'PENDING',
-    phoneVerified: Boolean(row.phone_verified),
+    emailVerified: Boolean(
+      row.email_verified ?? ((row.role === 'SUPERUSER' || row.status === 'APPROVED') && Boolean(row.email)),
+    ),
     totpSecretEnc: row.totp_secret_enc || null,
     totpEnabled: Boolean(row.totp_enabled),
     requestedEmployerId: row.requested_employer_id || null,
@@ -650,9 +650,16 @@ export class AuthRepository {
       }
       const raw = JSON.parse(fs.readFileSync(this.jsonFilePath, 'utf8')) as Partial<AuthJsonState>;
       this.state = {
-        users: Array.isArray(raw.users) ? raw.users : [],
+        users: Array.isArray(raw.users)
+          ? raw.users.map((u) => ({
+              ...u,
+              emailVerified: Boolean(
+                u.emailVerified ?? ((u.role === 'SUPERUSER' || u.status === 'APPROVED') && Boolean(u.email)),
+              ),
+            }))
+          : [],
         userProjectAccess: Array.isArray(raw.userProjectAccess) ? raw.userProjectAccess : [],
-        smsOtps: Array.isArray(raw.smsOtps) ? raw.smsOtps : [],
+        emailOtps: Array.isArray(raw.emailOtps) ? raw.emailOtps : [],
         sessions: Array.isArray(raw.sessions) ? raw.sessions : [],
       };
     } catch (err) {
@@ -737,7 +744,7 @@ export class AuthRepository {
                password_hash = $5,
                role = 'SUPERUSER',
                status = 'APPROVED',
-               phone_verified = TRUE,
+               email_verified = TRUE,
                approved_by = COALESCE(approved_by, 'env-seed'),
                approved_at = COALESCE(approved_at, $6::timestamptz)
            WHERE id = $7`,
@@ -759,7 +766,7 @@ export class AuthRepository {
         existing.passwordHash = passwordHash;
         existing.role = 'SUPERUSER';
         existing.status = 'APPROVED';
-        existing.phoneVerified = true;
+        existing.emailVerified = true;
         existing.approvedBy = existing.approvedBy || 'env-seed';
         existing.approvedAt = existing.approvedAt || now;
         this.saveJsonState();
@@ -775,7 +782,7 @@ export class AuthRepository {
       await pool.query(
         `INSERT INTO app_users (
            id, first_name, last_name, phone, email, password_hash,
-           role, status, phone_verified, totp_enabled,
+           role, status, email_verified, totp_enabled,
            requested_employer_id, requested_project_ids, preferences,
            must_change_password, created_at, approved_by, approved_at
          )
@@ -801,7 +808,7 @@ export class AuthRepository {
         passwordHash,
         role: 'SUPERUSER',
         status: 'APPROVED',
-        phoneVerified: true,
+        emailVerified: true,
         totpSecretEnc: null,
         totpEnabled: false,
         requestedEmployerId: null,
@@ -856,7 +863,7 @@ export class AuthRepository {
       passwordHash: hashPassword(input.password),
       role: 'SUPERUSER',
       status: 'APPROVED',
-      phoneVerified: true,
+      emailVerified: true,
       totpSecretEnc: null,
       totpEnabled: false,
       requestedEmployerId: null,
@@ -874,7 +881,7 @@ export class AuthRepository {
       await pool.query(
         `INSERT INTO app_users (
            id, first_name, last_name, phone, email, password_hash,
-           role, status, phone_verified, totp_enabled,
+           role, status, email_verified, totp_enabled,
            requested_employer_id, requested_project_ids, preferences,
            must_change_password, last_login_at, created_at, approved_by, approved_at
          )
@@ -929,20 +936,19 @@ export class AuthRepository {
     if (this.mode === 'postgres') {
       const pool = this.getDbPool();
       const res = await pool.query<PgAppUserRow>(
-        `SELECT * FROM app_users WHERE LOWER(email) = $1 LIMIT 1`,
+        `SELECT * FROM app_users WHERE LOWER(TRIM(email)) = $1 LIMIT 1`,
         [clean],
       );
       return res.rows[0] ? mapPgUserRow(res.rows[0]) : null;
     }
-    return this.state.users.find((u) => u.email.toLowerCase() === clean) || null;
+    return this.state.users.find((u) => u.email.trim().toLowerCase() === clean) || null;
   }
 
   public async findUserByIdentifier(rawIdentifier: string): Promise<AppUserRecord | null> {
     const trimmed = String(rawIdentifier || '').trim();
     if (!trimmed) return null;
     if (trimmed.includes('@')) {
-      const emailCheck = normalizeEmail(trimmed);
-      return emailCheck.valid ? this.findUserByEmail(emailCheck.normalized) : null;
+      return this.findUserByEmail(trimmed.toLowerCase());
     }
     const phoneCheck = normalizeIranMobile(trimmed);
     if (phoneCheck.valid) {
@@ -973,7 +979,7 @@ export class AuthRepository {
       passwordHash: hashPassword(input.password),
       role: 'USER',
       status: 'PENDING',
-      phoneVerified: true,
+      emailVerified: true,
       totpSecretEnc: null,
       totpEnabled: false,
       requestedEmployerId: input.requestedEmployerId || null,
@@ -991,7 +997,7 @@ export class AuthRepository {
       await pool.query(
         `INSERT INTO app_users (
            id, first_name, last_name, phone, email, password_hash,
-           role, status, phone_verified, totp_enabled,
+           role, status, email_verified, totp_enabled,
            requested_employer_id, requested_project_ids, preferences,
            must_change_password, created_at
          )
@@ -1042,7 +1048,7 @@ export class AuthRepository {
           email: u.email,
           role: u.role,
           status: u.status,
-          phoneVerified: u.phoneVerified,
+          emailVerified: u.emailVerified,
           totpEnabled: u.totpEnabled,
           requestedEmployerId: u.requestedEmployerId,
           requestedProjectIds: [...u.requestedProjectIds],
@@ -1073,7 +1079,7 @@ export class AuthRepository {
         email: u.email,
         role: u.role,
         status: u.status,
-        phoneVerified: u.phoneVerified,
+        emailVerified: u.emailVerified,
         totpEnabled: u.totpEnabled,
         requestedEmployerId: u.requestedEmployerId,
         requestedProjectIds: [...u.requestedProjectIds],
@@ -1295,6 +1301,32 @@ export class AuthRepository {
     return u;
   }
 
+  public async updateUserEmail(
+    userId: string,
+    normalizedEmail: string,
+    emailVerified = true,
+  ): Promise<AppUserRecord | null> {
+    const clean = normalizedEmail.trim().toLowerCase();
+    if (!clean) return null;
+    if (this.mode === 'postgres') {
+      const pool = this.getDbPool();
+      const res = await pool.query<PgAppUserRow>(
+        `UPDATE app_users
+         SET email = $1, email_verified = $2
+         WHERE id = $3
+         RETURNING *`,
+        [clean, emailVerified, userId],
+      );
+      return res.rows[0] ? mapPgUserRow(res.rows[0]) : null;
+    }
+    const u = this.state.users.find((x) => x.id === userId);
+    if (!u) return null;
+    u.email = clean;
+    u.emailVerified = emailVerified;
+    this.saveJsonState();
+    return u;
+  }
+
   public async recordUserLastLogin(userId: string): Promise<void> {
     const now = new Date().toISOString();
     if (this.mode === 'postgres') {
@@ -1312,45 +1344,45 @@ export class AuthRepository {
     }
   }
 
-  // ---------------- SMS OTP STORAGE ----------------
+  // ---------------- EMAIL OTP STORAGE (10-MINUTE EXPIRY, HMAC-HASHED) ----------------
 
-  public async createSmsOtp(
-    normalizedPhone: string,
-    purpose: SmsOtpPurpose,
+  public async createEmailOtp(
+    rawEmail: string,
+    purpose: EmailOtpPurpose,
     ttlSeconds = OTP_TTL_SECONDS,
-  ): Promise<{ id: string; code: string; expiresAt: string }> {
+  ): Promise<{ id: string; code: string; expiresAt: string; email: string }> {
+    const normalizedEmail = rawEmail.trim().toLowerCase();
     const code = String(crypto.randomInt(100000, 1000000));
     const id = crypto.randomUUID();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + ttlSeconds * 1000).toISOString();
-    const codeHash = hashOtpCode(normalizedPhone, purpose, code);
+    const codeHash = hashOtpCode(normalizedEmail, purpose, code);
 
     if (this.mode === 'postgres') {
-      const pool = this.getDbPool();
       await withTransaction(async (client) => {
-        // Invalidate any previous unconsumed OTPs for the same phone + purpose
+        // Invalidate any previous unconsumed OTPs for the same email + purpose
         await client.query(
-          `UPDATE sms_otps
+          `UPDATE email_otps
            SET consumed_at = $1::timestamptz
-           WHERE phone = $2 AND purpose = $3 AND consumed_at IS NULL`,
-          [now.toISOString(), normalizedPhone, purpose],
+           WHERE LOWER(email) = $2 AND purpose = $3 AND consumed_at IS NULL`,
+          [now.toISOString(), normalizedEmail, purpose],
         );
         await client.query(
-          `INSERT INTO sms_otps (id, phone, purpose, code_hash, attempts, expires_at, created_at)
+          `INSERT INTO email_otps (id, email, purpose, code_hash, attempts, expires_at, created_at)
            VALUES ($1, $2, $3, $4, 0, $5::timestamptz, $6::timestamptz)`,
-          [id, normalizedPhone, purpose, codeHash, expiresAt, now.toISOString()],
+          [id, normalizedEmail, purpose, codeHash, expiresAt, now.toISOString()],
         );
       }, this.poolOverride);
     } else {
       const nowIso = now.toISOString();
-      for (const otp of this.state.smsOtps) {
-        if (otp.phone === normalizedPhone && otp.purpose === purpose && !otp.consumedAt) {
+      for (const otp of this.state.emailOtps) {
+        if (otp.email.toLowerCase() === normalizedEmail && otp.purpose === purpose && !otp.consumedAt) {
           otp.consumedAt = nowIso;
         }
       }
-      this.state.smsOtps.push({
+      this.state.emailOtps.push({
         id,
-        phone: normalizedPhone,
+        email: normalizedEmail,
         purpose,
         codeHash,
         attempts: 0,
@@ -1358,28 +1390,28 @@ export class AuthRepository {
         consumedAt: null,
         createdAt: nowIso,
       });
-      // Keep JSON OTP history bounded
-      if (this.state.smsOtps.length > 500) {
-        this.state.smsOtps = this.state.smsOtps.slice(-300);
+      if (this.state.emailOtps.length > 500) {
+        this.state.emailOtps = this.state.emailOtps.slice(-300);
       }
       this.saveJsonState();
     }
 
-    return { id, code, expiresAt };
+    return { id, code, expiresAt, email: normalizedEmail };
   }
 
-  public async verifySmsOtp(
-    normalizedPhone: string,
-    purpose: SmsOtpPurpose,
+  public async verifyEmailOtp(
+    rawEmail: string,
+    purpose: EmailOtpPurpose,
     rawCode: string,
   ): Promise<{ ok: true } | { ok: false; reason: 'missing' | 'expired' | 'max_attempts' | 'mismatch' }> {
+    const normalizedEmail = rawEmail.trim().toLowerCase();
     const cleanCode = normalizeDigits(String(rawCode || '')).replace(/\s+/g, '');
     if (!/^\d{6}$/.test(cleanCode)) {
       return { ok: false, reason: 'mismatch' };
     }
     const now = Date.now();
     const nowIso = new Date(now).toISOString();
-    const candidateHash = hashOtpCode(normalizedPhone, purpose, cleanCode);
+    const candidateHash = hashOtpCode(normalizedEmail, purpose, cleanCode);
 
     const compareHashes = (a: string, b: string): boolean => {
       const aBuf = Buffer.from(a, 'hex');
@@ -1397,25 +1429,25 @@ export class AuthRepository {
           expires_at: string | Date;
         }>(
           `SELECT id, code_hash, attempts, expires_at
-           FROM sms_otps
-           WHERE phone = $1 AND purpose = $2 AND consumed_at IS NULL
+           FROM email_otps
+           WHERE LOWER(email) = $1 AND purpose = $2 AND consumed_at IS NULL
            ORDER BY created_at DESC
            LIMIT 1
            FOR UPDATE`,
-          [normalizedPhone, purpose],
+          [normalizedEmail, purpose],
         );
         const row = res.rows[0];
         if (!row) return { ok: false as const, reason: 'missing' as const };
         const expMs = new Date(row.expires_at).getTime();
         if (expMs <= now) {
-          await client.query(`UPDATE sms_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
+          await client.query(`UPDATE email_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
             nowIso,
             row.id,
           ]);
           return { ok: false as const, reason: 'expired' as const };
         }
         if (row.attempts >= OTP_MAX_ATTEMPTS) {
-          await client.query(`UPDATE sms_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
+          await client.query(`UPDATE email_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
             nowIso,
             row.id,
           ]);
@@ -1424,7 +1456,7 @@ export class AuthRepository {
         if (!compareHashes(row.code_hash, candidateHash)) {
           const nextAttempts = row.attempts + 1;
           await client.query(
-            `UPDATE sms_otps
+            `UPDATE email_otps
              SET attempts = $1,
                  consumed_at = CASE WHEN $1 >= $2 THEN $3::timestamptz ELSE consumed_at END
              WHERE id = $4`,
@@ -1435,7 +1467,7 @@ export class AuthRepository {
             reason: nextAttempts >= OTP_MAX_ATTEMPTS ? ('max_attempts' as const) : ('mismatch' as const),
           };
         }
-        await client.query(`UPDATE sms_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
+        await client.query(`UPDATE email_otps SET consumed_at = $1::timestamptz WHERE id = $2`, [
           nowIso,
           row.id,
         ]);
@@ -1443,8 +1475,8 @@ export class AuthRepository {
       }, this.poolOverride);
     }
 
-    const candidates = this.state.smsOtps
-      .filter((o) => o.phone === normalizedPhone && o.purpose === purpose && !o.consumedAt)
+    const candidates = this.state.emailOtps
+      .filter((o) => o.email.toLowerCase() === normalizedEmail && o.purpose === purpose && !o.consumedAt)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
     const latest = candidates[0];
     if (!latest) return { ok: false, reason: 'missing' };

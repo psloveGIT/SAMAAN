@@ -139,13 +139,23 @@ test('.env.example documents every required production variable with zero real s
     'SUPERUSER_PASSWORD',
     'SUPERUSER_FIRST_NAME',
     'SUPERUSER_LAST_NAME',
-    'SMS_PROVIDER',
-    'SMS_API_KEY',
-    'SMS_TEMPLATE_ID',
+    'SMTP_HOST',
+    'SMTP_PORT',
+    'SMTP_SECURE',
+    'SMTP_USER',
+    'SMTP_PASS',
+    'SMTP_FROM',
   ];
 
   for (const key of requiredKeys) {
     assert.match(envExample, new RegExp(`^${key}=`, 'm'), `.env.example must define ${key}`);
   }
+  assert.doesNotMatch(envExample, /^SMS_(PROVIDER|API_KEY|TEMPLATE_ID)=/m);
   assert.match(envExample, /^CORS_ORIGIN=https:\/\/samaanapp\.ir$/m);
+
+  const compose = readText('docker-compose.yml');
+  for (const smtpKey of ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASS', 'SMTP_FROM']) {
+    assert.ok(compose.includes(smtpKey), `docker-compose.yml must pass ${smtpKey} to app service`);
+  }
+  assert.doesNotMatch(compose, /SMS_PROVIDER|SMS_API_KEY|SMS_TEMPLATE_ID/);
 });

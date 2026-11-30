@@ -8,9 +8,11 @@ import {
   History,
   KeyRound,
   Mail,
+  MailCheck,
   Phone,
   RefreshCw,
   Save,
+  Send,
   Shield,
   ShieldCheck,
   ShieldOff,
@@ -21,11 +23,17 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { apiRequest, ApiError } from '../lib/api.ts';
+import {
+  MAPNA_CORPORATE_BADGE_EN,
+  MAPNA_CORPORATE_BADGE_FA,
+  validateEmailAddress,
+} from '../shared/emailValidation.ts';
 import type {
   AdminManagedUser,
   AppUserStatus,
   AuditLogEntry,
   ProjectInfo,
+  UserAccount,
 } from '../shared/types.ts';
 import { ChangePasswordModal } from './ChangePasswordModal.tsx';
 import { JalaliDateInput } from './JalaliDateInput.tsx';
@@ -55,18 +63,40 @@ interface AdminUsersResponse {
   employers: AdminEmployerSummary[];
 }
 
+interface SmtpStatusResponse {
+  configured: boolean;
+  mode: 'smtp' | 'dev_fallback' | 'unconfigured';
+  host: string;
+  port: number;
+  secure: boolean;
+  from: string;
+  userConfigured: boolean;
+  passConfigured: boolean;
+  isProduction: boolean;
+}
+
 interface UsersAuditViewProps {
   refreshSignal?: number;
 }
 
 export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 0 }) => {
-  const { prefs, t, user, isSuperuser, formatTimestamp, notify } = useApp();
+  const { prefs, t, user, isSuperuser, formatTimestamp, notify, setAuthenticatedUser } = useApp();
   const isFa = prefs.language === 'fa';
   const auditSectionRef = useRef<HTMLDivElement | null>(null);
 
   // Self-service modals
   const [changeOwnPwOpen, setChangeOwnPwOpen] = useState(false);
   const [totpModalOpen, setTotpModalOpen] = useState(false);
+  const [editEmailOpen, setEditEmailOpen] = useState(false);
+  const [draftEmail, setDraftEmail] = useState('');
+  const [savingEmail, setSavingEmail] = useState(false);
+
+  // Superuser SMTP status & test email state
+  const [smtpStatus, setSmtpStatus] = useState<SmtpStatusResponse | null>(null);
+  const [loadingSmtpStatus, setLoadingSmtpStatus] = useState(false);
+  const [testEmailTarget, setTestEmailTarget] = useState('');
+  const [sendingTestEmail, setSendingTestEmail] = useState(false);
+  const [testEmailResult, setTestEmailResult] = useState<{ ok: boolean; text: string } | null>(null);
 
   // Audit Log state
   const [auditQuery, setAuditQuery] = useState('');
@@ -132,13 +162,94 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
     }
   }, [isSuperuser, notify]);
 
+  const loadSmtpStatus = useCallback(async () => {
+    if (!isSuperuser) return;
+    setLoadingSmtpStatus(true);
+    try {
+      const res = await apiRequest<SmtpStatusResponse>('/api/admin/email/status');
+      setSmtpStatus(res);
+    } catch {
+      // Ignore if endpoint is unavailable in static offline mode
+    } finally {
+      setLoadingSmtpStatus(false);
+    }
+  }, [isSuperuser]);
+
+  const handleSaveOwnEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const check = validateEmailAddress(draftEmail);
+    if (!check.valid) {
+      notify('error', isFa ? check.errorFa || 'ایمیل نامعتبر است' : check.errorEn || 'Invalid email');
+      return;
+    }
+    setSavingEmail(true);
+    try {
+      const res = await apiRequest<{ ok: boolean; user: UserAccount }>('/api/auth/email', {
+        method: 'PATCH',
+        body: JSON.stringify({ email: check.normalized }),
+      });
+      if (res.user) {
+        setAuthenticatedUser(res.user);
+      }
+      setEditEmailOpen(false);
+      notify(
+        'success',
+        isFa ? 'نشانی ایمیل حساب کاربری با موفقیت به‌روزرسانی شد.' : 'Account email updated successfully.',
+      );
+      void loadAdminUsers();
+    } catch (err) {
+      if (err instanceof ApiError) notify('error', err.message);
+    } finally {
+      setSavingEmail(false);
+    }
+  };
+
+  const handleSendAdminTestEmail = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setTestEmailResult(null);
+    const check = validateEmailAddress(testEmailTarget);
+    if (!check.valid) {
+      const msg = isFa ? check.errorFa || 'نشانی ایمیل مقصد معتبر نیست.' : check.errorEn || 'Invalid destination email.';
+      setTestEmailResult({ ok: false, text: msg });
+      return;
+    }
+    setSendingTestEmail(true);
+    try {
+      const res = await apiRequest<{
+        ok: boolean;
+        messageFa?: string;
+        messageEn?: string;
+      }>('/api/admin/email/test', {
+        method: 'POST',
+        body: JSON.stringify({ to: check.normalized }),
+      });
+      const msg = isFa
+        ? res.messageFa || `ایمیل آزمایشی با موفقیت به ${check.normalized} ارسال شد.`
+        : res.messageEn || `Test email sent to ${check.normalized}.`;
+      setTestEmailResult({ ok: true, text: msg });
+      notify('success', msg);
+    } catch (err) {
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : isFa
+            ? 'ارسال ایمیل آزمایشی با خطا مواجه شد.'
+            : 'Failed to send test email.';
+      setTestEmailResult({ ok: false, text: msg });
+      notify('error', msg);
+    } finally {
+      setSendingTestEmail(false);
+    }
+  };
+
   useEffect(() => {
     void loadAudit();
   }, [loadAudit, refreshSignal]);
 
   useEffect(() => {
     void loadAdminUsers();
-  }, [loadAdminUsers, refreshSignal]);
+    void loadSmtpStatus();
+  }, [loadAdminUsers, loadSmtpStatus, refreshSignal]);
 
   const statusCounts = useMemo(() => {
     let pending = 0;
@@ -412,6 +523,19 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
 
             <button
               type="button"
+              data-testid="account-edit-email-btn"
+              onClick={() => {
+                setDraftEmail(user.email || '');
+                setEditEmailOpen(true);
+              }}
+              className="h-9 px-4 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] text-xs font-semibold flex items-center gap-2"
+            >
+              <Mail className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
+              <span>{isFa ? 'ویرایش ایمیل' : 'Update Email'}</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setChangeOwnPwOpen(true)}
               className="h-9 px-4 rounded-lg border border-[var(--border-strong)] hover:bg-[var(--bg-subtle)] text-xs font-semibold flex items-center gap-2"
             >
@@ -419,6 +543,140 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
               <span>{t.auth.changePassword}</span>
             </button>
           </div>
+        </div>
+      )}
+
+      {/* SUPERUSER ONLY: SMTP Email Service Status & Test Card */}
+      {isSuperuser && (
+        <div
+          data-testid="admin-smtp-card"
+          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
+                <MailCheck className="w-4 h-4 text-[var(--accent-primary)]" />
+                <span>
+                  {isFa
+                    ? 'وضعیت و آزمون سرویس ارسال ایمیل (SMTP)'
+                    : 'SMTP Email Service Status & Test'}
+                </span>
+                {smtpStatus && (
+                  <span
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
+                      smtpStatus.configured
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : smtpStatus.mode === 'dev_fallback'
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'bg-rose-500/15 text-rose-700 dark:text-rose-300'
+                    }`}
+                  >
+                    {smtpStatus.configured
+                      ? isFa
+                        ? 'متصل و پیکربندی‌شده'
+                        : 'Configured'
+                      : smtpStatus.mode === 'dev_fallback'
+                        ? isFa
+                          ? 'حالت پیش‌نمایش (بدون SMTP)'
+                          : 'Preview Fallback Mode'
+                        : isFa
+                          ? 'پیکربندی نشده'
+                          : 'Not Configured'}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {isFa
+                  ? 'کدهای تایید ۶ رقمی ثبت‌نام، ورود و بازیابی رمز عبور از طریق سرویس SMTP ارسال می‌شوند.'
+                  : '6-digit verification codes for registration, sign-in, and password reset are delivered via SMTP.'}
+              </p>
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingSmtpStatus}
+              onClick={() => void loadSmtpStatus()}
+              className="h-8 px-3 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)] text-xs font-medium flex items-center gap-1.5"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${loadingSmtpStatus ? 'animate-spin' : ''}`} />
+              <span>{isFa ? 'بررسی وضعیت' : 'Refresh Status'}</span>
+            </button>
+          </div>
+
+          {smtpStatus && (
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
+                <div className="text-[10.5px] text-[var(--text-muted)]">{isFa ? 'نشانی فرستنده' : 'Sender (From)'}</div>
+                <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                  {smtpStatus.from}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
+                <div className="text-[10.5px] text-[var(--text-muted)]">{isFa ? 'سرور SMTP' : 'SMTP Host'}</div>
+                <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                  {smtpStatus.host ? `${smtpStatus.host}:${smtpStatus.port} (${smtpStatus.secure ? 'TLS/SSL' : 'STARTTLS'})` : '—'}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
+                <div className="text-[10.5px] text-[var(--text-muted)]">{isFa ? 'احراز هویت SMTP' : 'SMTP Credentials'}</div>
+                <div className="text-[11.5px] font-semibold text-[var(--text-primary)] mt-0.5">
+                  {smtpStatus.userConfigured && smtpStatus.passConfigured
+                    ? isFa
+                      ? 'نام کاربری و رمز عبور تنظیم شده'
+                      : 'User & Password set'
+                    : isFa
+                      ? 'تنظیم نشده در فایل محیطی (.env)'
+                      : 'Missing in server .env'}
+                </div>
+              </div>
+            </div>
+          )}
+
+          <form onSubmit={handleSendAdminTestEmail} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+            <div className="flex-1 flex items-center h-10 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 gap-2 focus-within:border-[var(--accent-primary)]">
+              <Mail className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+              <input
+                type="email"
+                required
+                dir="ltr"
+                data-testid="admin-smtp-test-input"
+                value={testEmailTarget}
+                onChange={(e) => setTestEmailTarget(e.target.value)}
+                placeholder={user?.email || 'name@mapnagroup.com'}
+                className="flex-1 min-w-0 bg-transparent text-xs focus:outline-none text-left"
+              />
+            </div>
+            <button
+              type="submit"
+              disabled={sendingTestEmail || !testEmailTarget.trim()}
+              data-testid="admin-smtp-test-btn"
+              className="h-10 px-4 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-bold flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50 shrink-0"
+            >
+              <Send className="w-3.5 h-3.5" />
+              <span>
+                {sendingTestEmail
+                  ? isFa
+                    ? 'در حال ارسال...'
+                    : 'Sending...'
+                  : isFa
+                    ? 'ارسال ایمیل آزمایشی'
+                    : 'Send Test Email'}
+              </span>
+            </button>
+          </form>
+
+          {testEmailResult && (
+            <div
+              data-testid="admin-smtp-test-result"
+              className={`p-3 rounded-xl border text-xs font-medium ${
+                testEmailResult.ok
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--status-danger)]/50 bg-[var(--status-danger-bg)] text-[var(--status-danger)]'
+              }`}
+            >
+              {testEmailResult.text}
+            </div>
+          )}
         </div>
       )}
 
@@ -583,10 +841,10 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                             </span>
                           )}
 
-                          {u.phoneVerified && (
+                          {u.emailVerified && (
                             <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-500/15 text-sky-700 dark:text-sky-300 text-[10.5px] font-semibold">
                               <Check className="w-3 h-3" />
-                              {isFa ? 'موبایل تایید شده' : 'Phone Verified'}
+                              {isFa ? 'ایمیل تایید شده' : 'Email Verified'}
                             </span>
                           )}
 
@@ -972,6 +1230,89 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
         open={totpModalOpen}
         onClose={() => setTotpModalOpen(false)}
       />
+
+      {/* Self-service Update Account Email Modal */}
+      {editEmailOpen && (
+        <div
+          className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4"
+          onClick={() => setEditEmailOpen(false)}
+        >
+          <form
+            onSubmit={handleSaveOwnEmail}
+            data-testid="edit-own-email-modal"
+            className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 space-y-4 shadow-xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-bold text-[var(--text-primary)] flex items-center gap-2">
+                <Mail className="w-4 h-4 text-[var(--accent-primary)]" />
+                <span>{isFa ? 'تنظیم یا ویرایش ایمیل حساب کاربری' : 'Set or Update Account Email'}</span>
+              </h3>
+              <button type="button" onClick={() => setEditEmailOpen(false)}>
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              {isFa
+                ? 'نشانی ایمیل معتبر خود (ترجیحاً با پسوند @mapnagroup.com یا ایمیل شخصی معتبر) را برای دریافت کدهای تایید ورود و بازیابی رمز عبور وارد کنید.'
+                : 'Enter a valid corporate (@mapnagroup.com) or personal email address for Email OTP sign-in and password recovery.'}
+            </p>
+            <div>
+              <label className="block text-xs font-semibold text-[var(--text-secondary)] mb-1">
+                {isFa ? 'نشانی ایمیل جدید *' : 'New Email Address *'}
+              </label>
+              <input
+                type="email"
+                required
+                dir="ltr"
+                autoFocus
+                data-testid="edit-own-email-input"
+                value={draftEmail}
+                onChange={(e) => setDraftEmail(e.target.value)}
+                placeholder="name@mapnagroup.com"
+                className="w-full h-10 px-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-sm focus:outline-none focus:border-[var(--accent-primary)]"
+              />
+              {draftEmail.trim() && (() => {
+                const st = validateEmailAddress(draftEmail);
+                if (st.valid && st.isPreferredCorporate) {
+                  return (
+                    <div className="mt-1.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-500/12 border border-emerald-500/30 text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                      <span>{isFa ? MAPNA_CORPORATE_BADGE_FA : MAPNA_CORPORATE_BADGE_EN}</span>
+                    </div>
+                  );
+                }
+                if (!st.valid) {
+                  return (
+                    <div className="mt-1.5 text-[11px] text-[var(--status-danger)] font-medium">
+                      {isFa ? st.errorFa : st.errorEn}
+                    </div>
+                  );
+                }
+                return null;
+              })()}
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditEmailOpen(false)}
+                className="h-9 px-4 rounded-lg border border-[var(--border-subtle)] text-xs font-medium"
+              >
+                {t.controls.cancel}
+              </button>
+              <button
+                type="submit"
+                disabled={savingEmail || !validateEmailAddress(draftEmail).valid}
+                data-testid="edit-own-email-save-btn"
+                className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{savingEmail ? (isFa ? 'در حال ذخیره...' : 'Saving...') : (isFa ? 'ذخیره ایمیل' : 'Save Email')}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
 
       {/* Delete User Confirmation Modal */}
       {deleteTarget && (
