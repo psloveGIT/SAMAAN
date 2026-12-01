@@ -2937,10 +2937,26 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
                         ? 'حافظه محلی در دسترس نیست'
                         : 'Local storage unavailable'}
               </div>
-              <div className="text-[10px] text-[var(--text-muted)] tabular-nums">
-                {isFa
-                  ? `${isSuperuser ? 'صف همگام‌سازی' : 'تغییرات در صف ارسال'}: ${storageHealth.queuedMutationsCount.toLocaleString('fa-IR')} · پیوست‌های آفلاین: ${storageHealth.queuedAttachmentsCount.toLocaleString('fa-IR')}`
-                  : `${isSuperuser ? 'Sync queue' : 'Pending changes'}: ${storageHealth.queuedMutationsCount} · Offline attachments: ${storageHealth.queuedAttachmentsCount}`}
+              <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-muted)] tabular-nums">
+                <span>
+                  {isFa
+                    ? `${isSuperuser ? 'صف همگام‌سازی' : 'تغییرات در صف ارسال'}: ${storageHealth.queuedMutationsCount.toLocaleString('fa-IR')} · پیوست‌های آفلاین: ${storageHealth.queuedAttachmentsCount.toLocaleString('fa-IR')}`
+                    : `${isSuperuser ? 'Sync queue' : 'Pending changes'}: ${storageHealth.queuedMutationsCount} · Offline attachments: ${storageHealth.queuedAttachmentsCount}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('samaan:manual-sync-request'));
+                    setTimeout(() => {
+                      void loadStorageHealth();
+                    }, 1200);
+                  }}
+                  data-testid="backup-manual-sync-btn"
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[10px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors shrink-0"
+                >
+                  <RefreshCw className="w-2.5 h-2.5" />
+                  <span>{isFa ? 'همگام‌سازی اکنون' : 'Sync Now'}</span>
+                </button>
               </div>
             </div>
 

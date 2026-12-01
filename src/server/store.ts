@@ -105,6 +105,13 @@ export interface PostgresRecordRow {
   data: unknown;
   version: number;
   deleted_at: string | Date | null;
+  updated_by?: string | null;
+  updated_at?: string | Date | null;
+}
+
+export interface RecordAttributionMeta {
+  updatedBy: string | null;
+  updatedAt: string | null;
 }
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
@@ -305,6 +312,12 @@ export class SamaanStore {
    */
   public recordVersions = new Map<string, number>();
 
+  /**
+   * Per-record last-editor attribution metadata (`collection:recordId -> { updatedBy, updatedAt }`),
+   * used to display exact editor identity in multi-user conflict comparisons.
+   */
+  public recordMeta = new Map<string, RecordAttributionMeta>();
+
   private persistedSnapshots = new Map<string, string>();
   private stagedSnapshots = new Map<string, string>();
   private writeChain: Promise<void> = Promise.resolve();
@@ -373,6 +386,24 @@ export class SamaanStore {
     this.recordVersions.set(makeRecordKey(collectionName, recordId), version);
   }
 
+  public getRecordMeta(
+    collectionName: ProjectCollectionName,
+    recordId: string,
+  ): RecordAttributionMeta | null {
+    return this.recordMeta.get(makeRecordKey(collectionName, recordId)) || null;
+  }
+
+  public setRecordMeta(
+    collectionName: ProjectCollectionName,
+    recordId: string,
+    meta: RecordAttributionMeta,
+  ): void {
+    this.recordMeta.set(makeRecordKey(collectionName, recordId), {
+      updatedBy: meta.updatedBy ? String(meta.updatedBy).trim() : null,
+      updatedAt: meta.updatedAt ? String(meta.updatedAt) : null,
+    });
+  }
+
   public hasPendingWrites(): boolean {
     return this.pendingWriteCount > 0;
   }
@@ -426,6 +457,7 @@ export class SamaanStore {
     };
 
     this.recordVersions.clear();
+    this.recordMeta.clear();
     this.persistedSnapshots.clear();
     this.stagedSnapshots.clear();
 
@@ -434,6 +466,16 @@ export class SamaanStore {
       if (!VALID_COLLECTION_SET.has(col)) continue;
       const key = makeRecordKey(col, row.record_id);
       this.recordVersions.set(key, Number(row.version) || 1);
+      const isoUpdatedAt =
+        row.updated_at instanceof Date
+          ? row.updated_at.toISOString()
+          : typeof row.updated_at === 'string' && row.updated_at.trim()
+            ? row.updated_at.trim()
+            : null;
+      this.recordMeta.set(key, {
+        updatedBy: row.updated_by ? String(row.updated_by).trim() : null,
+        updatedAt: isoUpdatedAt,
+      });
 
       if (row.deleted_at) {
         // Keep deleted row's latest version in recordVersions for conflict checks,
@@ -488,6 +530,7 @@ export class SamaanStore {
     recordId: string,
     data: unknown,
     version: number,
+    meta?: { updatedBy?: string | null; updatedAt?: string | null },
   ): void {
     const key = makeRecordKey(collectionName, recordId);
     const cloned = JSON.parse(JSON.stringify(data));
@@ -525,6 +568,12 @@ export class SamaanStore {
           : cloned,
     );
     this.recordVersions.set(key, version);
+    if (meta) {
+      this.recordMeta.set(key, {
+        updatedBy: meta.updatedBy ? String(meta.updatedBy).trim() : null,
+        updatedAt: meta.updatedAt || new Date().toISOString(),
+      });
+    }
     this.persistedSnapshots.set(key, serialized);
     this.stagedSnapshots.set(key, serialized);
   }
@@ -536,6 +585,7 @@ export class SamaanStore {
     collectionName: ProjectCollectionName,
     recordId: string,
     version: number,
+    meta?: { updatedBy?: string | null; updatedAt?: string | null },
   ): void {
     const key = makeRecordKey(collectionName, recordId);
 
@@ -552,6 +602,12 @@ export class SamaanStore {
     }
 
     this.recordVersions.set(key, version);
+    if (meta) {
+      this.recordMeta.set(key, {
+        updatedBy: meta.updatedBy ? String(meta.updatedBy).trim() : null,
+        updatedAt: meta.updatedAt || new Date().toISOString(),
+      });
+    }
     this.persistedSnapshots.delete(key);
     this.stagedSnapshots.delete(key);
   }
@@ -681,9 +737,14 @@ export class SamaanStore {
           return nextVersions;
         }, this.poolOverride);
 
-        // Strictly synchronize in-memory recordVersions and persistedSnapshots with committed DB state
+        // Strictly synchronize in-memory recordVersions, recordMeta, and persistedSnapshots with committed DB state
+        const commitTs = new Date().toISOString();
         for (const [key, ver] of committedVersions.entries()) {
           this.recordVersions.set(key, ver);
+          this.recordMeta.set(key, {
+            updatedBy: actor,
+            updatedAt: commitTs,
+          });
         }
         for (const u of upserts) {
           this.persistedSnapshots.set(makeRecordKey(u.collectionName, u.recordId), u.json);
@@ -705,13 +766,16 @@ export class SamaanStore {
     this.writeChain = this.writeChain.then(runFlush, runFlush);
   }
 
-  private syncJsonVersionsAndExtract(): void {
+  private syncJsonVersionsAndExtract(actor?: string): void {
+    const effectiveActor = actor || this.currentActor || 'system';
+    const nowIso = new Date().toISOString();
     const currentMap = collectCurrentRecordMap(this.projectId, this.db, true);
     for (const [key, item] of currentMap.entries()) {
       const prevJson = this.persistedSnapshots.get(key);
       if (prevJson !== item.json) {
         const nextVer = (this.recordVersions.get(key) || 0) + 1;
         this.recordVersions.set(key, nextVer);
+        this.recordMeta.set(key, { updatedBy: effectiveActor, updatedAt: nowIso });
         this.persistedSnapshots.set(key, item.json);
         this.stagedSnapshots.set(key, item.json);
       }
@@ -720,6 +784,7 @@ export class SamaanStore {
       if (!currentMap.has(prevKey)) {
         const nextVer = (this.recordVersions.get(prevKey) || 0) + 1;
         this.recordVersions.set(prevKey, nextVer);
+        this.recordMeta.set(prevKey, { updatedBy: effectiveActor, updatedAt: nowIso });
         this.persistedSnapshots.delete(prevKey);
         this.stagedSnapshots.delete(prevKey);
       }
@@ -736,7 +801,7 @@ export class SamaanStore {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
-    this.syncJsonVersionsAndExtract();
+    this.syncJsonVersionsAndExtract(effectiveActor);
     this.writeAtomic(this.db);
   }
 
@@ -747,7 +812,7 @@ export class SamaanStore {
       this.enqueuePostgresDeltaFlush(effectiveActor);
       return;
     }
-    this.syncJsonVersionsAndExtract();
+    this.syncJsonVersionsAndExtract(effectiveActor);
     if (this.saveTimer) return;
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
@@ -1355,7 +1420,7 @@ export class ProjectManager {
       });
 
       const recRes = await pool.query<PostgresRecordRow>(
-        `SELECT collection_name, record_id, data, version, deleted_at
+        `SELECT collection_name, record_id, data, version, deleted_at, updated_by, updated_at
          FROM project_records
          WHERE project_id = $1`,
         [row.id],

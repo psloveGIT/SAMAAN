@@ -73,6 +73,7 @@ interface FakeRecordRow {
   data: unknown;
   version: number;
   updated_by: string | null;
+  updated_at?: string | null;
   deleted_at: string | null;
 }
 
@@ -225,7 +226,11 @@ class FakePostgresPool {
       return { rows: [], rowCount: exists ? 0 : 1 } as unknown as QueryResult;
     }
 
-    if (/^SELECT r\.collection_name, r\.record_id, r\.data, r\.version, r\.deleted_at FROM project_records r JOIN UNNEST/i.test(q)) {
+    if (
+      /^SELECT r\.collection_name, r\.record_id, r\.data, r\.version, r\.deleted_at(?:, r\.updated_by, r\.updated_at)? FROM project_records r JOIN UNNEST/i.test(
+        q,
+      )
+    ) {
       const [projectId, cols, recIds] = params as [string, string[], string[]];
       const rows: Array<Record<string, unknown>> = [];
       for (let i = 0; i < cols.length; i += 1) {
@@ -237,17 +242,33 @@ class FakePostgresPool {
             data: row.data,
             version: row.version,
             deleted_at: row.deleted_at,
+            updated_by: row.updated_by,
+            updated_at: row.updated_at || new Date().toISOString(),
           });
         }
       }
       return { rows, rowCount: rows.length } as unknown as QueryResult;
     }
 
-    if (/^SELECT data, version, deleted_at FROM project_records WHERE project_id = \$1 AND collection_name = \$2 AND record_id = \$3/i.test(q)) {
+    if (
+      /^SELECT data, version, deleted_at(?:, updated_by, updated_at)? FROM project_records WHERE project_id = \$1 AND collection_name = \$2 AND record_id = \$3/i.test(
+        q,
+      )
+    ) {
       const [projectId, col, recId] = params as [string, string, string];
       const row = this.records.get(this.makeKey(projectId, col, recId));
       return {
-        rows: row ? [{ data: row.data, version: row.version, deleted_at: row.deleted_at }] : [],
+        rows: row
+          ? [
+              {
+                data: row.data,
+                version: row.version,
+                deleted_at: row.deleted_at,
+                updated_by: row.updated_by,
+                updated_at: row.updated_at || new Date().toISOString(),
+              },
+            ]
+          : [],
         rowCount: row ? 1 : 0,
       } as unknown as QueryResult;
     }
@@ -854,3 +875,187 @@ test('authMedia validates protected file URLs and sends credentials + X-Samaan-P
   assert.equal(blob.type, 'application/pdf');
   assert.equal(blob.size, 5);
 });
+
+test('004_sync_attribution.sql migration uses idempotent ADD COLUMN IF NOT EXISTS guards', () => {
+  const migrationPath = path.resolve(process.cwd(), 'src/server/migrations/004_sync_attribution.sql');
+  assert.equal(fs.existsSync(migrationPath), true);
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS\s+updated_by/i);
+  assert.match(sql, /ADD COLUMN IF NOT EXISTS\s+updated_at/i);
+  assert.match(sql, /CREATE INDEX IF NOT EXISTS/i);
+});
+
+test('executeProjectSync performs 3-way non-overlapping auto-merge and reports user-attributed shared-field conflicts', async () => {
+  const tmpUploads = fs.mkdtempSync(path.join(os.tmpdir(), 'samaan-sync-3way-'));
+  try {
+    const fakePool = new FakePostgresPool();
+    const store = new SamaanStore('/tmp/unused-sync-3way.json', {
+      projectId: 'default',
+      storageMode: 'postgres',
+      skipDiskLoad: true,
+      pool: fakePool.asPool(),
+    });
+
+    const baseRecord = {
+      id: 'g-shared',
+      packingListNo: 'PL-800',
+      storageLocation: 'Yard A',
+      notes: 'Base note',
+      grossWeight: 300,
+    };
+    const legacyRecord = {
+      id: 'g-legacy',
+      packingListNo: 'PL-900',
+      storageLocation: 'Legacy Yard',
+    };
+
+    // Another user (operator1) already updated storageLocation on g-shared -> version 2
+    fakePool.records.set('default|general|g-shared', {
+      project_id: 'default',
+      collection_name: 'general',
+      record_id: 'g-shared',
+      data: { ...baseRecord, storageLocation: 'Hall B' },
+      version: 2,
+      updated_by: 'operator1',
+      updated_at: '2026-06-15T09:30:00.000Z',
+      deleted_at: null,
+    });
+    // Legacy record with null updated_by -> version 2
+    fakePool.records.set('default|general|g-legacy', {
+      project_id: 'default',
+      collection_name: 'general',
+      record_id: 'g-legacy',
+      data: { ...legacyRecord, storageLocation: 'Legacy Server Hall' },
+      version: 2,
+      updated_by: null,
+      updated_at: '2026-06-10T08:00:00.000Z',
+      deleted_at: null,
+    });
+
+    const resolveEditorName = (username: string | null | undefined) => {
+      if (username === 'operator1') return 'اپراتور انبار یک';
+      if (username === 'admin') return 'مدیر کل تست';
+      return null;
+    };
+
+    // 1) Admin edits ONLY `notes` (non-overlapping with operator1's `storageLocation` edit) -> auto-merges cleanly!
+    const autoMergeRes = await executeProjectSync({
+      projectId: 'default',
+      targetStore: store,
+      actorUser: ADMIN_ACTOR,
+      poolOverride: fakePool.asPool(),
+      uploadsRootDir: tmpUploads,
+      resolveEditorName,
+      mutations: [
+        {
+          collection: 'general',
+          recordId: 'g-shared',
+          action: 'upsert',
+          baseVersion: 1,
+          baseData: baseRecord,
+          data: { ...baseRecord, notes: 'Admin inspection note' },
+          clientUpdatedAt: '2026-06-15T09:35:00.000Z',
+        },
+      ],
+    });
+
+    assert.equal(autoMergeRes.ok, true);
+    assert.equal(autoMergeRes.conflicts.length, 0);
+    assert.equal(autoMergeRes.applied.length, 1);
+    assert.equal(autoMergeRes.applied[0].autoMerged, true);
+    assert.equal(autoMergeRes.applied[0].version, 3);
+    assert.equal(autoMergeRes.applied[0].newVersion, 3);
+    const mergedRow = autoMergeRes.applied[0].data as Record<string, unknown>;
+    assert.equal(mergedRow.storageLocation, 'Hall B');
+    assert.equal(mergedRow.notes, 'Admin inspection note');
+
+    // 2) Overlapping conflict on g-shared (both edit storageLocation) + legacy conflict on g-legacy (updated_by = null)
+    // Simulate operator1 updating g-shared storageLocation to 'Hall C' (v4)
+    fakePool.records.set('default|general|g-shared', {
+      project_id: 'default',
+      collection_name: 'general',
+      record_id: 'g-shared',
+      data: { ...mergedRow, storageLocation: 'Hall C' },
+      version: 4,
+      updated_by: 'operator1',
+      updated_at: '2026-06-15T10:00:00.000Z',
+      deleted_at: null,
+    });
+
+    const conflictRes = await executeProjectSync({
+      projectId: 'default',
+      targetStore: store,
+      actorUser: ADMIN_ACTOR,
+      poolOverride: fakePool.asPool(),
+      uploadsRootDir: tmpUploads,
+      resolveEditorName,
+      mutations: [
+        {
+          collection: 'general',
+          recordId: 'g-shared',
+          action: 'upsert',
+          baseVersion: 3,
+          baseData: mergedRow,
+          data: { ...mergedRow, storageLocation: 'Hall D', grossWeight: 350 },
+          clientUpdatedAt: '2026-06-15T10:05:00.000Z',
+        },
+        {
+          collection: 'general',
+          recordId: 'g-legacy',
+          action: 'upsert',
+          baseVersion: 1,
+          baseData: legacyRecord,
+          data: { ...legacyRecord, storageLocation: 'Admin Legacy Hall' },
+          clientUpdatedAt: '2026-06-15T10:06:00.000Z',
+        },
+      ],
+    });
+
+    assert.equal(conflictRes.ok, false);
+    assert.equal(conflictRes.conflicts.length, 2);
+
+    const sharedConflict = conflictRes.conflicts.find((c) => c.recordId === 'g-shared');
+    assert.ok(sharedConflict);
+    assert.deepEqual(sharedConflict.conflictingFields, ['storageLocation']);
+    assert.deepEqual(sharedConflict.autoMergedFields, ['grossWeight']);
+    assert.equal(sharedConflict.serverUpdatedBy, 'operator1');
+    assert.equal(sharedConflict.serverUpdatedByName, 'اپراتور انبار یک');
+    assert.equal(sharedConflict.serverUpdatedAt, '2026-06-15T10:00:00.000Z');
+    assert.equal(sharedConflict.clientUpdatedBy, 'admin');
+    assert.equal(sharedConflict.clientUpdatedByName, 'مدیر کل تست');
+
+    const legacyConflict = conflictRes.conflicts.find((c) => c.recordId === 'g-legacy');
+    assert.ok(legacyConflict);
+    assert.equal(legacyConflict.serverUpdatedBy ?? null, null);
+    assert.equal(legacyConflict.serverUpdatedByName ?? null, null);
+
+    // 3) Per-item resolution: resolve ONLY g-shared while leaving g-legacy untouched
+    const singleResolve = await executeProjectSyncResolve({
+      projectId: 'default',
+      targetStore: store,
+      actorUser: ADMIN_ACTOR,
+      poolOverride: fakePool.asPool(),
+      uploadsRootDir: tmpUploads,
+      resolveEditorName,
+      resolutions: [
+        {
+          collection: 'general',
+          recordId: 'g-shared',
+          choice: 'use_merged',
+          expectedServerVersion: 4,
+          data: { ...mergedRow, storageLocation: 'Hall C', grossWeight: 350 },
+        },
+      ],
+    });
+
+    assert.equal(singleResolve.ok, true);
+    assert.equal(singleResolve.resolved.length, 1);
+    assert.equal(singleResolve.resolved[0].version, 5);
+    assert.equal(singleResolve.resolved[0].newVersion, 5);
+    // g-legacy must still be untouched at version 2
+    assert.equal(fakePool.records.get('default|general|g-legacy')?.version, 2);
+  } finally {
+    fs.rmSync(tmpUploads, { recursive: true, force: true });
+  }
+});
+

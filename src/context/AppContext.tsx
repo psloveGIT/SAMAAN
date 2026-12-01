@@ -138,7 +138,7 @@ interface AppContextValue {
   refreshHistoryStatus: () => Promise<void>;
   performUndo: () => Promise<boolean>;
   performRedo: () => Promise<boolean>;
-  refreshAuth: () => Promise<void>;
+  refreshAuth: (options?: { silent?: boolean }) => Promise<void>;
   setAuthenticatedUser: (u: UserAccount | null) => void;
   logout: () => Promise<void>;
   formatDate: (isoOrRaw: string | undefined | null) => string;
@@ -222,8 +222,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, []);
 
-  const refreshAuth = useCallback(async () => {
-    setLoadingAuth(true);
+  const refreshAuth = useCallback(async (options?: { silent?: boolean }) => {
+    const isSilent = Boolean(options?.silent);
+    if (!isSilent) {
+      setLoadingAuth(true);
+    }
     try {
       const [projRes, empRes, data] = await Promise.all([
         apiRequest<{ projects: ProjectInfo[]; activeProjectId: string }>('/api/projects').catch(() => null),
@@ -260,9 +263,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       }
     } catch {
-      setUser(null);
+      if (!isSilent) {
+        setUser(null);
+      }
     } finally {
-      setLoadingAuth(false);
+      if (!isSilent) {
+        setLoadingAuth(false);
+      }
     }
   }, []);
 

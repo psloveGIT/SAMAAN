@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
   CloudOff,
+  GitMerge,
   Loader2,
   RefreshCw,
-  ShieldCheck,
-  UploadCloud,
-  Wifi,
-  X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import {
@@ -21,9 +20,13 @@ import {
   hydrateLocalProjectFromServerSnapshot,
   updateLocalVersionsFromSyncApplied,
 } from '../lib/browserEngine.ts';
-import { createPreSyncBackup, type LocalBackupSnapshotMeta } from '../lib/indexedDbBackup.ts';
+import { createPreSyncBackup } from '../lib/indexedDbBackup.ts';
 import {
+  AUTO_SYNC_DEBOUNCE_MS,
+  AUTO_SYNC_PERIODIC_MS,
   buildSyncQueueKey,
+  getSyncRetryDelayMs,
+  type QueuedSyncMutation,
   type SyncConflictItem,
   type SyncResolveResponsePayload,
   type SyncResponsePayload,
@@ -45,501 +48,665 @@ interface OfflineIndicatorProps {
   onSyncCompleted?: () => void;
 }
 
+type SyncVisualState = 'idle' | 'syncing' | 'synced' | 'error';
+
 export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncCompleted }) => {
-  const { user, activeProjectId, prefs, notify } = useApp();
+  const { user, activeProjectId, prefs } = useApp();
   const isFa = prefs.language === 'fa';
 
   const [networkState, setNetworkState] = useState<NetworkModeState>(() => getNetworkModeState());
   const [queuedCount, setQueuedCount] = useState(0);
-  const [confirmModalOpen, setConfirmModalOpen] = useState(false);
-  const [preSyncBackupMeta, setPreSyncBackupMeta] = useState<LocalBackupSnapshotMeta | null>(null);
-  const [preparingBackup, setPreparingBackup] = useState(false);
-  const [syncing, setSyncing] = useState(false);
-  const [syncPhaseText, setSyncPhaseText] = useState('');
-  const [syncProgress, setSyncProgress] = useState<{
-    completed: number;
-    total: number;
-    currentBatch: number;
-    totalBatches: number;
-  } | null>(null);
+  const [visualState, setVisualState] = useState<SyncVisualState>('idle');
+  const [syncedAutoMergedCount, setSyncedAutoMergedCount] = useState(0);
+  const [syncPercent, setSyncPercent] = useState<number | null>(null);
+  const [errorMessage, setErrorMessage] = useState('');
   const [conflicts, setConflicts] = useState<SyncConflictItem[]>([]);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
 
-  const backupInFlightRef = useRef(false);
-  const lastPromptedSignatureRef = useRef<string>('');
+  // Sync orchestration refs (strict lock + single follow-up queue + exponential retry backoff)
+  const syncInFlightRef = useRef(false);
+  const followUpQueuedRef = useRef(false);
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const syncedFadeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const retryAttemptRef = useRef(0);
+  const lastPreSyncBackupSigRef = useRef<string>('');
+  const mountedRef = useRef(true);
+  // Tracks `collection::recordId -> mutation.updatedAt` for conflicts already surfaced to the user
+  // so background auto-sync never re-sends unresolved conflicts in an endless loop.
+  const unresolvedConflictSigRef = useRef<Map<string, string>>(new Map());
+  const conflictsRef = useRef<SyncConflictItem[]>([]);
+  const conflictModalOpenRef = useRef(false);
+
+  useEffect(() => {
+    conflictsRef.current = conflicts;
+  }, [conflicts]);
+
+  useEffect(() => {
+    conflictModalOpenRef.current = conflictModalOpen;
+  }, [conflictModalOpen]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
+      if (retryTimerRef.current) clearTimeout(retryTimerRef.current);
+      if (syncedFadeTimerRef.current) clearTimeout(syncedFadeTimerRef.current);
+    };
+  }, []);
+
+  const clearRetryTimer = useCallback(() => {
+    if (retryTimerRef.current) {
+      clearTimeout(retryTimerRef.current);
+      retryTimerRef.current = null;
+    }
+  }, []);
+
+  const showSyncedBriefly = useCallback((autoMergedCount = 0) => {
+    if (syncedFadeTimerRef.current) {
+      clearTimeout(syncedFadeTimerRef.current);
+    }
+    setSyncedAutoMergedCount(autoMergedCount);
+    setVisualState('synced');
+    syncedFadeTimerRef.current = setTimeout(() => {
+      if (mountedRef.current) {
+        setVisualState((cur) => (cur === 'synced' ? 'idle' : cur));
+      }
+    }, 3000);
+  }, []);
 
   const refreshQueueCount = useCallback(async () => {
     if (!activeProjectId) return 0;
     try {
       const list = await listSyncQueue(activeProjectId);
-      setQueuedCount(list.length);
+      if (mountedRef.current) {
+        setQueuedCount(list.length);
+      }
       return list.length;
     } catch {
       return 0;
     }
   }, [activeProjectId]);
 
-  /**
-   * Fail-safe reconnect handler:
-   * 1) NEVER auto-overwrites silently.
-   * 2) Automatically creates a mandatory Pre-Sync Backup (`pre_sync_<timestamp>.enc`) in BOTH OPFS & IndexedDB.
-   * 3) Opens the clear RTL Persian confirmation modal asking the user to approve syncing N changes.
-   */
-  const openPreSyncConfirmation = useCallback(
-    async (forcePrompt = false) => {
-      if (!user || !activeProjectId || backupInFlightRef.current) return;
-      const queue = await listSyncQueue(activeProjectId);
-      setQueuedCount(queue.length);
-      if (queue.length === 0) return;
+  const filterEligibleMutations = useCallback((queue: QueuedSyncMutation[]): QueuedSyncMutation[] => {
+    if (unresolvedConflictSigRef.current.size === 0) return queue;
+    return queue.filter((m) => {
+      const heldUpdatedAt = unresolvedConflictSigRef.current.get(m.id);
+      if (!heldUpdatedAt) return true;
+      // Allow re-syncing if the user made a newer edit to this record after the conflict was detected
+      return m.updatedAt !== heldUpdatedAt;
+    });
+  }, []);
 
-      const sig = `${activeProjectId}:${queue.map((q) => `${q.id}@${q.updatedAt}`).join('|')}`;
-      if (!forcePrompt && lastPromptedSignatureRef.current === sig && confirmModalOpen) {
+  const runAutomaticSync = useCallback(
+    async (options?: {
+      reason?: 'init' | 'debounce' | 'reconnect' | 'visibility' | 'periodic' | 'retry' | 'manual';
+      createSilentPreSyncBackup?: boolean;
+    }) => {
+      if (!user || !activeProjectId) return;
+
+      const currentNet = getNetworkModeState();
+      const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+      if (browserOffline || currentNet.isOffline || !currentNet.serverReachable) {
+        await refreshQueueCount();
         return;
       }
 
-      backupInFlightRef.current = true;
-      setPreparingBackup(true);
+      // Single-flight lock: queue at most one follow-up pass if edits arrive mid-sync
+      if (syncInFlightRef.current) {
+        followUpQueuedRef.current = true;
+        return;
+      }
+
+      const fullQueue = await listSyncQueue(activeProjectId);
+      if (mountedRef.current) {
+        setQueuedCount(fullQueue.length);
+      }
+      const syncableQueue = filterEligibleMutations(fullQueue);
+      if (syncableQueue.length === 0) {
+        // Nothing pending to push; stay completely silent and do not disrupt UI
+        if (options?.reason === 'manual' && conflictsRef.current.length === 0) {
+          showSyncedBriefly(0);
+        }
+        return;
+      }
+
+      syncInFlightRef.current = true;
+      followUpQueuedRef.current = false;
+      clearRetryTimer();
+      setErrorMessage('');
+      setSyncPercent(null);
+      setVisualState('syncing');
+
+      let totalAppliedCount = 0;
+      let totalAutoMergedCount = 0;
+      const detectedConflicts: SyncConflictItem[] = [];
+      const sentUpdatedAtMap = new Map<string, string>();
+      for (const item of syncableQueue) {
+        sentUpdatedAtMap.set(item.id, item.updatedAt);
+      }
+
       try {
-        const localSnapshot = await exportLocalProjectSnapshot(activeProjectId);
-        const backupMeta = await createPreSyncBackup(activeProjectId, localSnapshot, isFa);
-        setPreSyncBackupMeta(backupMeta);
-        lastPromptedSignatureRef.current = sig;
-        setConfirmModalOpen(true);
-      } catch {
-        // Even if backup encounters an edge case on restricted storage, still ask user explicitly before syncing
-        setConfirmModalOpen(true);
+        // Silent pre-sync safety backup on reconnect (OPFS + IndexedDB) with zero confirmation popup
+        if (options?.createSilentPreSyncBackup) {
+          const backupSig = `${activeProjectId}:${syncableQueue.map((q) => `${q.id}@${q.updatedAt}`).join('|')}`;
+          if (lastPreSyncBackupSigRef.current !== backupSig) {
+            try {
+              const localSnapshot = await exportLocalProjectSnapshot(activeProjectId);
+              await createPreSyncBackup(activeProjectId, localSnapshot, isFa);
+              lastPreSyncBackupSigRef.current = backupSig;
+            } catch {
+              // Non-fatal: continue syncing even if OPFS/backup storage is restricted
+            }
+          }
+        }
+
+        const { preparedMutations } = await uploadQueuedAttachmentsBeforeSync(
+          activeProjectId,
+          syncableQueue,
+        );
+
+        const totalMutations = preparedMutations.length;
+        const batches = chunkItemsByCountAndBytes(preparedMutations, {
+          maxItems: 400,
+          maxBytes: 1_400_000,
+        });
+        const totalBatches = batches.length;
+        let processedCount = 0;
+
+        for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
+          const batch = batches[batchIdx];
+          if (totalBatches > 1 && mountedRef.current) {
+            setSyncPercent(Math.min(99, Math.round((processedCount / totalMutations) * 100)));
+          }
+
+          const syncRes = await executeWithRetry(
+            () =>
+              apiRequest<SyncResponsePayload>(
+                `/api/sync/${encodeURIComponent(activeProjectId)}`,
+                {
+                  method: 'POST',
+                  headers: { 'X-Samaan-Project': activeProjectId },
+                  body: JSON.stringify({
+                    mutations: batch.map((m) => ({
+                      collection: m.collection,
+                      recordId: m.recordId,
+                      action: m.action,
+                      baseVersion: m.baseVersion,
+                      baseData: m.baseData,
+                      data: m.data,
+                      clientUpdatedAt: m.updatedAt,
+                    })),
+                  }),
+                },
+              ),
+            {
+              maxRetries: 2,
+              baseDelayMs: 700,
+            },
+          );
+
+          const appliedItems = Array.isArray(syncRes.applied) ? syncRes.applied : [];
+          const appliedIds = appliedItems.map((item) =>
+            buildSyncQueueKey(item.collection, item.recordId),
+          );
+          if (appliedIds.length > 0) {
+            const remainingCount = await removeSyncQueueItems(activeProjectId, appliedIds);
+            if (mountedRef.current) {
+              setQueuedCount(remainingCount);
+            }
+            for (const id of appliedIds) {
+              unresolvedConflictSigRef.current.delete(id);
+            }
+            await updateLocalVersionsFromSyncApplied(activeProjectId, appliedItems);
+            totalAppliedCount += appliedIds.length;
+            totalAutoMergedCount += appliedItems.filter((item) => item.autoMerged).length;
+          }
+
+          if (Array.isArray(syncRes.conflicts) && syncRes.conflicts.length > 0) {
+            detectedConflicts.push(...syncRes.conflicts);
+          }
+
+          processedCount += batch.length;
+          if (totalBatches > 1 && mountedRef.current) {
+            setSyncPercent(Math.min(100, Math.round((processedCount / totalMutations) * 100)));
+          }
+
+          if (batchIdx < totalBatches - 1) {
+            await new Promise<void>((r) => setTimeout(r, 0));
+          }
+        }
+
+        // Sync succeeded (even if some items conflicted); reset retry backoff
+        retryAttemptRef.current = 0;
+
+        if (detectedConflicts.length > 0) {
+          for (const conflict of detectedConflicts) {
+            const key = buildSyncQueueKey(conflict.collection, conflict.recordId);
+            unresolvedConflictSigRef.current.set(
+              key,
+              sentUpdatedAtMap.get(key) || conflict.clientUpdatedAt || new Date().toISOString(),
+            );
+          }
+
+          // Merge with any previously deferred unresolved conflicts without duplicating keys
+          const mergedMap = new Map<string, SyncConflictItem>();
+          for (const existing of conflictsRef.current) {
+            mergedMap.set(buildSyncQueueKey(existing.collection, existing.recordId), existing);
+          }
+          for (const incoming of detectedConflicts) {
+            mergedMap.set(buildSyncQueueKey(incoming.collection, incoming.recordId), incoming);
+          }
+          const nextConflicts = Array.from(mergedMap.values());
+          if (mountedRef.current) {
+            setConflicts(nextConflicts);
+            setConflictModalOpen(true);
+            setVisualState(totalAppliedCount > 0 ? 'synced' : 'idle');
+          }
+        } else if (totalAppliedCount > 0) {
+          // Refresh local mirror silently in background without blocking or disrupting active inputs
+          void (async () => {
+            try {
+              const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
+              await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
+            } catch {
+              // Non-fatal mirror refresh
+            }
+          })();
+
+          if (mountedRef.current) {
+            showSyncedBriefly(totalAutoMergedCount);
+          }
+          // Only notify workspace views to refresh when server auto-merged fields from other users
+          if (totalAutoMergedCount > 0) {
+            onSyncCompleted?.();
+          }
+        } else if (mountedRef.current) {
+          setVisualState('idle');
+        }
+
+        await refreshQueueCount();
+      } catch (err) {
+        await refreshQueueCount();
+        const isAuthError = err instanceof ApiError && (err.status === 401 || err.status === 403);
+        const stillOnline =
+          typeof navigator === 'undefined' || navigator.onLine !== false;
+
+        if (mountedRef.current) {
+          if (isAuthError) {
+            setErrorMessage(
+              err.message ||
+                (isFa
+                  ? 'نشست شما نیاز به ورود مجدد دارد.'
+                  : 'Session expired. Please sign in again.'),
+            );
+            setVisualState('error');
+          } else if (stillOnline) {
+            setErrorMessage(
+              isFa
+                ? 'خطا در همگام‌سازی — تلاش مجدد خودکار...'
+                : 'Sync error — retrying automatically...',
+            );
+            setVisualState('error');
+
+            // Exponential backoff retry while browser remains online: 5s, 15s, 30s, max 60s
+            const delayMs = getSyncRetryDelayMs(retryAttemptRef.current);
+            retryAttemptRef.current += 1;
+            clearRetryTimer();
+            retryTimerRef.current = setTimeout(() => {
+              if (mountedRef.current) {
+                void runAutomaticSync({ reason: 'retry' });
+              }
+            }, delayMs);
+          } else {
+            // Browser went offline mid-sync; offline badge will take over cleanly
+            setVisualState('idle');
+          }
+        }
       } finally {
-        backupInFlightRef.current = false;
-        setPreparingBackup(false);
+        syncInFlightRef.current = false;
+        if (mountedRef.current) {
+          setSyncPercent(null);
+        }
+
+        // If new local edits arrived while this sync was running, run one immediate follow-up pass
+        if (followUpQueuedRef.current && mountedRef.current) {
+          followUpQueuedRef.current = false;
+          setTimeout(() => {
+            if (mountedRef.current) {
+              void runAutomaticSync({ reason: 'debounce' });
+            }
+          }, 150);
+        }
       }
     },
-    [user, activeProjectId, isFa, confirmModalOpen],
+    [
+      user,
+      activeProjectId,
+      isFa,
+      refreshQueueCount,
+      filterEligibleMutations,
+      clearRetryTimer,
+      showSyncedBriefly,
+      onSyncCompleted,
+    ],
   );
 
-  // Sync queue subscription + project change check
+  // Keep a ref to latest runAutomaticSync so timers/listeners don't tear down unnecessarily
+  const runAutomaticSyncRef = useRef(runAutomaticSync);
   useEffect(() => {
-    void refreshQueueCount();
-    const unsubQueue = subscribeSyncQueue((projId, count) => {
-      if (projId === activeProjectId) {
-        setQueuedCount(count);
+    runAutomaticSyncRef.current = runAutomaticSync;
+  }, [runAutomaticSync]);
+
+  // Reset per-project conflict/backoff state on project change and trigger initial online sync
+  useEffect(() => {
+    unresolvedConflictSigRef.current.clear();
+    retryAttemptRef.current = 0;
+    clearRetryTimer();
+    setConflicts([]);
+    setConflictModalOpen(false);
+    setVisualState('idle');
+    setErrorMessage('');
+
+    if (!user || !activeProjectId) return;
+    void refreshQueueCount().then((count) => {
+      if (count > 0 && mountedRef.current) {
+        void runAutomaticSyncRef.current({ reason: 'init' });
       }
     });
-    return unsubQueue;
-  }, [activeProjectId, refreshQueueCount]);
+  }, [user?.id, activeProjectId, clearRetryTimer, refreshQueueCount]);
 
-  // Network state subscription + reconnect trigger
+  // Trigger #2: Debounced auto-sync (~1.8s) whenever local mutations are enqueued
   useEffect(() => {
+    if (!user || !activeProjectId) return;
+
+    const unsubQueue = subscribeSyncQueue((projId, count) => {
+      if (projId !== activeProjectId) return;
+      setQueuedCount(count);
+      if (count <= 0) return;
+
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+      }
+      debounceTimerRef.current = setTimeout(() => {
+        if (mountedRef.current) {
+          void runAutomaticSyncRef.current({ reason: 'debounce' });
+        }
+      }, AUTO_SYNC_DEBOUNCE_MS);
+    });
+
+    return () => {
+      unsubQueue();
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current);
+        debounceTimerRef.current = null;
+      }
+    };
+  }, [user, activeProjectId]);
+
+  // Trigger #3: Reconnect (`online` + `samaan:server-reconnected`), tab return (`visibilitychange`),
+  // and optional quiet manual sync request (`samaan:manual-sync-request`)
+  useEffect(() => {
+    if (!user || !activeProjectId) return;
+
     const unsubNet = subscribeNetworkMode((next) => {
       setNetworkState(next);
     });
 
-    const onReconnected = () => {
+    const handleReconnected = () => {
       setNetworkState(getNetworkModeState());
-      void openPreSyncConfirmation(false);
+      retryAttemptRef.current = 0;
+      clearRetryTimer();
+      void runAutomaticSyncRef.current({
+        reason: 'reconnect',
+        createSilentPreSyncBackup: true,
+      });
     };
 
-    window.addEventListener('samaan:server-reconnected', onReconnected);
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        void runAutomaticSyncRef.current({ reason: 'visibility' });
+      }
+    };
+
+    const handleManualSyncRequest = () => {
+      retryAttemptRef.current = 0;
+      clearRetryTimer();
+      void runAutomaticSyncRef.current({ reason: 'manual' });
+    };
+
+    window.addEventListener('online', handleReconnected);
+    window.addEventListener('samaan:server-reconnected', handleReconnected);
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    window.addEventListener('samaan:manual-sync-request', handleManualSyncRequest);
+
     return () => {
       unsubNet();
-      window.removeEventListener('samaan:server-reconnected', onReconnected);
+      window.removeEventListener('online', handleReconnected);
+      window.removeEventListener('samaan:server-reconnected', handleReconnected);
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      window.removeEventListener('samaan:manual-sync-request', handleManualSyncRequest);
     };
-  }, [openPreSyncConfirmation]);
+  }, [user, activeProjectId, clearRetryTimer]);
 
-  // Approve & execute sync: upload queued binary attachments first -> chunked POST /api/sync/:projectId
-  // (<= 400 mutations & <= 1.4 MB per batch) with automatic retry & immediate per-batch queue persistence
-  const handleApproveSync = async () => {
-    if (!activeProjectId || syncing) return;
-    setSyncing(true);
-    setSyncProgress(null);
-    let totalAppliedCount = 0;
-    let totalMutations = 0;
-    const allConflicts: SyncConflictItem[] = [];
+  // Trigger #4: Silent periodic background check every 60 seconds while online & tab visible
+  useEffect(() => {
+    if (!user || !activeProjectId) return;
 
-    try {
-      const queue = await listSyncQueue(activeProjectId);
-      if (queue.length === 0) {
-        setConfirmModalOpen(false);
-        setQueuedCount(0);
-        return;
+    const intervalId = setInterval(() => {
+      if (
+        document.visibilityState === 'visible' &&
+        !syncInFlightRef.current &&
+        !conflictModalOpenRef.current
+      ) {
+        void runAutomaticSyncRef.current({ reason: 'periodic' });
       }
+    }, AUTO_SYNC_PERIODIC_MS);
 
-      setSyncPhaseText(
-        isFa
-          ? 'در حال بارگذاری فایل‌های پیوست آفلاین...'
-          : 'Uploading queued offline attachments...',
-      );
-      const { uploadedCount, preparedMutations } = await uploadQueuedAttachmentsBeforeSync(
-        activeProjectId,
-        queue,
-      );
-
-      totalMutations = preparedMutations.length;
-      const batches = chunkItemsByCountAndBytes(preparedMutations, {
-        maxItems: 400,
-        maxBytes: 1_400_000,
-      });
-      const totalBatches = batches.length;
-      let processedCount = 0;
-
-      setSyncProgress({
-        completed: 0,
-        total: totalMutations,
-        currentBatch: 1,
-        totalBatches,
-      });
-
-      for (let batchIdx = 0; batchIdx < totalBatches; batchIdx += 1) {
-        const batch = batches[batchIdx];
-        const batchNumber = batchIdx + 1;
-
-        setSyncProgress({
-          completed: processedCount,
-          total: totalMutations,
-          currentBatch: batchNumber,
-          totalBatches,
-        });
-        setSyncPhaseText(
-          totalBatches > 1
-            ? isFa
-              ? `در حال همگام‌سازی بسته ${batchNumber.toLocaleString('fa-IR')} از ${totalBatches.toLocaleString('fa-IR')} (${processedCount.toLocaleString('fa-IR')} از ${totalMutations.toLocaleString('fa-IR')} تغییر)...`
-              : `Syncing batch ${batchNumber} of ${totalBatches} (${processedCount}/${totalMutations} changes)...`
-            : isFa
-              ? `در حال همگام‌سازی ${totalMutations.toLocaleString('fa-IR')} تغییر با سرور...`
-              : `Synchronizing ${totalMutations} change(s) with server...`,
-        );
-
-        const syncRes = await executeWithRetry(
-          () =>
-            apiRequest<SyncResponsePayload>(
-              `/api/sync/${encodeURIComponent(activeProjectId)}`,
-              {
-                method: 'POST',
-                headers: { 'X-Samaan-Project': activeProjectId },
-                body: JSON.stringify({
-                  mutations: batch.map((m) => ({
-                    collection: m.collection,
-                    recordId: m.recordId,
-                    action: m.action,
-                    baseVersion: m.baseVersion,
-                    data: m.data,
-                  })),
-                }),
-              },
-            ),
-          {
-            maxRetries: 3,
-            baseDelayMs: 900,
-            onRetry: (attempt) => {
-              setSyncPhaseText(
-                isFa
-                  ? `خطای موقت در بسته ${batchNumber.toLocaleString('fa-IR')} از ${totalBatches.toLocaleString('fa-IR')} — تلاش مجدد خودکار (${attempt.toLocaleString('fa-IR')} از ۳)...`
-                  : `Temporary error on batch ${batchNumber}/${totalBatches} — auto-retrying (${attempt}/3)...`,
-              );
-            },
-          },
-        );
-
-        // Persist progress immediately after EACH successful batch so network interruptions never redo work
-        const appliedItems = Array.isArray(syncRes.applied) ? syncRes.applied : [];
-        const appliedIds = appliedItems.map((item) =>
-          buildSyncQueueKey(item.collection, item.recordId),
-        );
-        if (appliedIds.length > 0) {
-          const remainingCount = await removeSyncQueueItems(activeProjectId, appliedIds);
-          setQueuedCount(remainingCount);
-          await updateLocalVersionsFromSyncApplied(activeProjectId, appliedItems);
-          totalAppliedCount += appliedIds.length;
-        }
-
-        if (Array.isArray(syncRes.conflicts) && syncRes.conflicts.length > 0) {
-          allConflicts.push(...syncRes.conflicts);
-        }
-
-        processedCount += batch.length;
-        setSyncProgress({
-          completed: processedCount,
-          total: totalMutations,
-          currentBatch: batchNumber,
-          totalBatches,
-        });
-
-        // Yield a frame between batches so progress bar paints smoothly with 0ms UI freeze
-        if (batchIdx < totalBatches - 1) {
-          await new Promise<void>((r) => setTimeout(r, 0));
-        }
-      }
-
-      setConfirmModalOpen(false);
-
-      if (allConflicts.length > 0) {
-        setConflicts(allConflicts);
-        notify(
-          'warning',
-          isFa
-            ? `${totalAppliedCount > 0 ? `${totalAppliedCount.toLocaleString('fa-IR')} تغییر ثبت شد و ` : ''}${allConflicts.length.toLocaleString('fa-IR')} مورد تعارض شناسایی شد. لطفاً در پنجره مقایسه، نسخه نهایی را انتخاب کنید.`
-            : `${totalAppliedCount > 0 ? `${totalAppliedCount} change(s) applied and ` : ''}${allConflicts.length} conflict(s) detected. Please resolve them manually.`,
-        );
-      } else {
-        // Refresh local mirror in background so the UI never freezes after syncing 20,000+ rows
-        void (async () => {
-          try {
-            const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
-            await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
-          } catch {
-            // Non-fatal mirror refresh
-          }
-        })();
-
-        const attNote =
-          uploadedCount > 0
-            ? isFa
-              ? ` (${uploadedCount.toLocaleString('fa-IR')} پیوست نیز بارگذاری شد)`
-              : ` (${uploadedCount} attachment(s) uploaded)`
-            : '';
-        notify(
-          'success',
-          isFa
-            ? `همگام‌سازی ${totalAppliedCount.toLocaleString('fa-IR')} تغییر با سرور با موفقیت انجام شد.${attNote}`
-            : `Synchronized ${totalAppliedCount} change(s) with server.${attNote}`,
-        );
-        onSyncCompleted?.();
-      }
-      await refreshQueueCount();
-    } catch (err) {
-      await refreshQueueCount();
-      const baseMsg =
-        err instanceof ApiError
-          ? err.message
-          : isFa
-            ? 'خطا در همگام‌سازی با سرور. نسخه پشتیبان پیش‌ازهمگام‌سازی و صف تغییرات شما محفوظ است.'
-            : 'Sync failed. Your pre-sync backup and offline queue remain safe.';
-      if (totalAppliedCount > 0) {
-        const remaining = Math.max(0, totalMutations - totalAppliedCount);
-        notify(
-          'warning',
-          isFa
-            ? `${totalAppliedCount.toLocaleString('fa-IR')} تغییر با موفقیت روی سرور ثبت شد، اما در ادامه خطا رخ داد (${remaining.toLocaleString('fa-IR')} تغییر باقی‌مانده محفوظ است): ${baseMsg}`
-            : `${totalAppliedCount} change(s) synced before an error occurred (${remaining} remaining safely queued): ${baseMsg}`,
-        );
-      } else {
-        notify('error', baseMsg);
-      }
-    } finally {
-      setSyncing(false);
-      setSyncPhaseText('');
-      setSyncProgress(null);
-    }
-  };
+    return () => clearInterval(intervalId);
+  }, [user, activeProjectId]);
 
   const handleConflictsResolved = async (
     result: SyncResolveResponsePayload,
     resolvedQueueIds: string[],
+    submittedConflictKeys: string[],
   ) => {
     if (resolvedQueueIds.length > 0) {
       await removeSyncQueueItems(activeProjectId, resolvedQueueIds);
+      for (const id of resolvedQueueIds) {
+        unresolvedConflictSigRef.current.delete(id);
+      }
     }
     if (result.resolved?.length) {
       await updateLocalVersionsFromSyncApplied(activeProjectId, result.resolved);
     }
 
-    if (Array.isArray(result.conflicts) && result.conflicts.length > 0) {
-      setConflicts(result.conflicts);
-      notify(
-        'warning',
-        isFa
-          ? 'برخی رکوردها همزمان روی سرور مجدداً تغییر کردند. لطفاً دوباره بررسی و تأیید کنید.'
-          : 'Some records changed again on the server. Please review and re-confirm.',
-      );
-    } else {
-      setConflicts([]);
-      try {
-        const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
-        await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
-      } catch {
-        // Non-fatal mirror refresh
-      }
-      notify(
-        'success',
-        isFa
-          ? `رفع تعارض برای ${result.resolved.length.toLocaleString('fa-IR')} رکورد با موفقیت ثبت شد.`
-          : `Resolved ${result.resolved.length} conflict(s) successfully.`,
-      );
+    const submittedSet = new Set(submittedConflictKeys);
+    const remainingFromOthers = conflictsRef.current.filter(
+      (c) => !submittedSet.has(buildSyncQueueKey(c.collection, c.recordId)),
+    );
+    const reconflicted = Array.isArray(result.conflicts) ? result.conflicts : [];
+    const nextConflicts = [...remainingFromOthers, ...reconflicted];
+
+    setConflicts(nextConflicts);
+
+    if (nextConflicts.length === 0) {
+      setConflictModalOpen(false);
+      // Silently refresh local mirror
+      void (async () => {
+        try {
+          const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
+          await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
+        } catch {
+          // Non-fatal mirror refresh
+        }
+      })();
+      showSyncedBriefly(0);
       onSyncCompleted?.();
+    } else {
+      if (result.resolved?.length) {
+        onSyncCompleted?.();
+      }
     }
+
     await refreshQueueCount();
   };
 
   if (!user) return null;
 
   const isOffline = networkState.isOffline || !networkState.serverReachable;
+  const hasDeferredConflicts = conflicts.length > 0 && !conflictModalOpen;
+
+  // Determine the single most actionable minimal corner indicator (never clutter the workspace)
+  const renderCornerIndicator = () => {
+    // 1. Unresolved concurrent conflicts (modal temporarily closed) — persistent clickable badge
+    if (hasDeferredConflicts) {
+      return (
+        <button
+          type="button"
+          onClick={() => setConflictModalOpen(true)}
+          data-testid="sync-conflict-badge"
+          className="pointer-events-auto flex items-center gap-2 px-3 py-2 rounded-xl border border-amber-500/45 bg-[var(--bg-surface)] hover:bg-amber-500/10 text-xs font-semibold text-[var(--text-primary)] shadow-md transition-colors"
+        >
+          <GitMerge className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span className="tabular-nums">
+            {isFa
+              ? `${conflicts.length.toLocaleString('fa-IR')} تعارض همزمان · مشاهده و تصمیم‌گیری`
+              : `${conflicts.length} conflict(s) · Review & decide`}
+          </span>
+        </button>
+      );
+    }
+
+    // 2. Offline mode — compact non-intrusive badge
+    if (isOffline) {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="sync-offline-badge"
+          className="pointer-events-none flex items-center gap-2 px-3 py-2 rounded-xl border border-amber-500/35 bg-[var(--bg-surface)]/95 text-xs text-[var(--text-primary)] shadow-md"
+        >
+          <CloudOff className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span className="font-medium tabular-nums">
+            {queuedCount > 0
+              ? isFa
+                ? `حالت آفلاین — ${queuedCount.toLocaleString('fa-IR')} تغییر در صف همگام‌سازی خودکار`
+                : `Offline — ${queuedCount} change(s) queued for auto-sync`
+              : isFa
+                ? 'حالت آفلاین — همگام‌سازی خودکار پس از اتصال'
+                : 'Offline — auto-sync when reconnected'}
+          </span>
+        </div>
+      );
+    }
+
+    // 3. Actively syncing in background
+    if (visualState === 'syncing') {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="sync-status-syncing"
+          className="pointer-events-none flex items-center gap-2 px-3 py-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/95 text-xs text-[var(--text-primary)] shadow-md"
+        >
+          <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent-primary)] shrink-0" />
+          <span className="font-medium">
+            {isFa ? 'در حال همگام‌سازی با سرور...' : 'Syncing with server...'}
+          </span>
+          {syncPercent !== null && (
+            <span className="tabular-nums text-[11px] font-semibold text-[var(--accent-primary)]">
+              {isFa ? `${syncPercent.toLocaleString('fa-IR')}٪` : `${syncPercent}%`}
+            </span>
+          )}
+        </div>
+      );
+    }
+
+    // 4. Temporary network/server error — warning + automatic backoff + clickable manual retry
+    if (visualState === 'error') {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="sync-status-error"
+          className="pointer-events-auto flex items-center gap-2.5 px-3 py-2 rounded-xl border border-amber-500/45 bg-[var(--bg-surface)] text-xs text-[var(--text-primary)] shadow-md"
+        >
+          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+          <span className="font-medium">
+            {errorMessage ||
+              (isFa
+                ? 'خطا در همگام‌سازی — تلاش مجدد خودکار...'
+                : 'Sync error — retrying automatically...')}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              retryAttemptRef.current = 0;
+              clearRetryTimer();
+              void runAutomaticSync({ reason: 'manual' });
+            }}
+            data-testid="sync-retry-btn"
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-[11px] font-semibold text-[var(--text-primary)] transition-colors"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+          </button>
+        </div>
+      );
+    }
+
+    // 5. Completed — subtle green check, auto-hides after 3 seconds
+    if (visualState === 'synced') {
+      return (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="sync-status-synced"
+          className="pointer-events-none flex items-center gap-2 px-3 py-2 rounded-xl border border-emerald-500/35 bg-[var(--bg-surface)]/95 text-xs text-[var(--text-primary)] shadow-md"
+        >
+          <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <span className="font-medium tabular-nums">
+            {syncedAutoMergedCount > 0
+              ? isFa
+                ? `همگام‌سازی با سرور انجام شد (${syncedAutoMergedCount.toLocaleString('fa-IR')} ادغام خودکار)`
+                : `Synced with server (${syncedAutoMergedCount} auto-merged)`
+              : isFa
+                ? 'همگام‌سازی با سرور انجام شد'
+                : 'Synced with server'}
+          </span>
+        </div>
+      );
+    }
+
+    // 6. Idle — render nothing
+    return null;
+  };
+
+  const indicatorNode = renderCornerIndicator();
 
   return (
     <>
-      {/* Subtle floating trigger ONLY when offline with queued changes OR online with pending un-synced queue */}
-      {queuedCount > 0 && !confirmModalOpen && conflicts.length === 0 && (
+      {indicatorNode && (
         <div
           dir={isFa ? 'rtl' : 'ltr'}
-          className="fixed bottom-4 start-4 z-[70] print:hidden"
-          data-testid="pending-sync-banner"
+          className={`fixed bottom-4 ${isFa ? 'left-4' : 'right-4'} z-[70] pointer-events-none print:hidden`}
+          data-testid="sync-corner-indicator"
         >
-          {isOffline ? (
-            <div className="flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl border border-amber-500/45 bg-[var(--bg-elevated)] shadow-lg text-xs">
-              <CloudOff className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
-              <span className="font-semibold text-[var(--text-primary)] tabular-nums">
-                {isFa
-                  ? `حالت آفلاین · ${queuedCount.toLocaleString('fa-IR')} تغییر در صف همگام‌سازی ذخیره شد`
-                  : `Offline · ${queuedCount} change(s) queued for sync`}
-              </span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={() => void openPreSyncConfirmation(true)}
-              disabled={preparingBackup}
-              className="flex items-center gap-2.5 px-4 py-2.5 rounded-xl border border-emerald-500/50 bg-[var(--bg-elevated)] hover:bg-emerald-500/10 shadow-lg text-xs font-semibold text-[var(--text-primary)] transition-colors"
-            >
-              {preparingBackup ? (
-                <Loader2 className="w-4 h-4 animate-spin text-emerald-600 shrink-0" />
-              ) : (
-                <UploadCloud className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
-              )}
-              <span className="tabular-nums">
-                {isFa
-                  ? `آماده همگام‌سازی ${queuedCount.toLocaleString('fa-IR')} تغییر آفلاین با سرور`
-                  : `Ready to sync ${queuedCount} offline change(s)`}
-              </span>
-            </button>
-          )}
+          {indicatorNode}
         </div>
       )}
 
-      {/* Mandatory Pre-Sync Backup & Reconnect Confirmation Modal */}
-      {confirmModalOpen && (
-        <div
-          dir={isFa ? 'rtl' : 'ltr'}
-          className="fixed inset-0 z-[85] flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4 print:hidden"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="presync-confirm-title"
-          data-testid="presync-confirmation-modal"
-        >
-          <div className="w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl overflow-hidden">
-            <div className="px-5 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-9 h-9 rounded-xl bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
-                  <Wifi className="w-5 h-5" />
-                </div>
-                <h3 id="presync-confirm-title" className="text-sm font-bold text-[var(--text-primary)]">
-                  {isFa ? 'اتصال به سرور برقرار شد — تأیید همگام‌سازی' : 'Server Reconnected — Confirm Sync'}
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setConfirmModalOpen(false)}
-                disabled={syncing}
-                aria-label={isFa ? 'بستن' : 'Close'}
-                className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)]"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4">
-              <p className="text-sm leading-relaxed font-medium text-[var(--text-primary)]">
-                {isFa
-                  ? `اتصال به سرور برقرار شد. یک نسخه پشتیبان امن روی دستگاه شما ذخیره شد. آیا مایل به همگامسازی ${queuedCount.toLocaleString('fa-IR')} تغییر با سرور هستید؟`
-                  : `Server connection restored. A secure pre-sync backup has been saved on your device. Would you like to sync ${queuedCount} change(s) with the server?`}
-              </p>
-
-              {/* Pre-Sync Backup Confirmation Box */}
-              <div className="p-3 rounded-xl border border-emerald-500/35 bg-emerald-500/10 text-xs space-y-1">
-                <div className="font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-1.5">
-                  <ShieldCheck className="w-4 h-4 shrink-0" />
-                  <span>
-                    {isFa
-                      ? 'نسخه پشتیبان امن پیش‌ازهمگام‌سازی ذخیره شد (OPFS + IndexedDB)'
-                      : 'Pre-Sync Safety Backup Saved (OPFS + IndexedDB)'}
-                  </span>
-                </div>
-                {preSyncBackupMeta?.opfsFileName && (
-                  <div className="text-[11px] text-[var(--text-secondary)] font-mono" dir="ltr">
-                    backups/{activeProjectId}/{preSyncBackupMeta.opfsFileName}
-                  </div>
-                )}
-              </div>
-
-              {syncing && (syncPhaseText || syncProgress) && (
-                <div className="space-y-2 pt-1" data-testid="sync-batch-progress">
-                  <div className="flex items-center justify-between gap-2 text-xs text-[var(--accent-primary)] font-semibold">
-                    <span className="flex items-center gap-2 min-w-0">
-                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                      <span className="truncate">{syncPhaseText}</span>
-                    </span>
-                    {syncProgress && syncProgress.total > 0 && (
-                      <span className="tabular-nums shrink-0 font-bold">
-                        {Math.min(100, Math.round((syncProgress.completed / syncProgress.total) * 100)).toLocaleString(
-                          isFa ? 'fa-IR' : 'en-US',
-                        )}
-                        {isFa ? '٪' : '%'}
-                      </span>
-                    )}
-                  </div>
-                  {syncProgress && syncProgress.total > 0 && (
-                    <div className="w-full h-2 rounded-full bg-[var(--bg-subtle)] overflow-hidden">
-                      <div
-                        className="h-full bg-[var(--accent-primary)] transition-all duration-200 rounded-full"
-                        style={{
-                          width: `${Math.min(100, Math.round((syncProgress.completed / syncProgress.total) * 100))}%`,
-                        }}
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            </div>
-
-            <div className="px-5 py-3.5 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex items-center justify-end gap-2">
-              <button
-                type="button"
-                disabled={syncing}
-                onClick={() => setConfirmModalOpen(false)}
-                className="h-9 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs font-medium text-[var(--text-primary)]"
-              >
-                {isFa ? 'فعلاً نه' : 'Not Now'}
-              </button>
-              <button
-                type="button"
-                disabled={syncing}
-                onClick={() => void handleApproveSync()}
-                data-testid="presync-approve-btn"
-                className="h-9 px-5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-2 disabled:opacity-50 shadow-sm"
-              >
-                {syncing ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <RefreshCw className="w-4 h-4" />
-                )}
-                <span>
-                  {syncing
-                    ? isFa
-                      ? 'در حال همگام‌سازی...'
-                      : 'Synchronizing...'
-                    : isFa
-                      ? 'بله، همگام‌سازی انجام شود'
-                      : 'Yes, Sync Now'}
-                </span>
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Side-by-side Manual Conflict Resolution Modal */}
+      {/* User-Attributed Side-by-Side Concurrent Conflict Comparison Modal */}
       <ConflictDiffModal
-        open={conflicts.length > 0}
+        open={conflictModalOpen && conflicts.length > 0}
         projectId={activeProjectId}
         conflicts={conflicts}
-        onClose={() => setConflicts([])}
-        onResolved={(res, ids) => void handleConflictsResolved(res, ids)}
+        onClose={() => setConflictModalOpen(false)}
+        onResolved={(res, ids, submittedKeys) =>
+          void handleConflictsResolved(res, ids, submittedKeys)
+        }
       />
     </>
   );

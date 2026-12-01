@@ -174,7 +174,7 @@ export const Layout: React.FC<LayoutProps> = ({
   React.useEffect(() => {
     if (prevStaticFallbackRef.current !== networkState.staticFallback) {
       prevStaticFallbackRef.current = networkState.staticFallback;
-      void refreshAuth().then(() => {
+      void refreshAuth({ silent: true }).then(() => {
         onNetworkModeChanged?.();
       });
     }

@@ -1421,7 +1421,13 @@ export async function listSyncQueue(projectId: string): Promise<QueuedSyncMutati
       } catch {
         // ignore
       }
-      resolve(rows.sort((a, b) => a.queuedAt.localeCompare(b.queuedAt)));
+      resolve(
+        rows.sort((a, b) =>
+          String(a.queuedAt || a.updatedAt || '').localeCompare(
+            String(b.queuedAt || b.updatedAt || ''),
+          ),
+        ),
+      );
     };
     const timer = setTimeout(() => finish([]), 20000);
     try {
@@ -1504,7 +1510,10 @@ export async function enqueueProjectMutations(
     recordId: string;
     action: 'upsert' | 'delete';
     baseVersion: number;
+    baseData?: unknown;
     data?: unknown;
+    updatedBy?: string;
+    updatedByName?: string;
   }>,
 ): Promise<QueuedSyncMutation[]> {
   if (incoming.length === 0) {
@@ -1545,7 +1554,10 @@ export async function enqueueProjectMutations(
       recordId: item.recordId,
       action: item.action,
       baseVersion: item.baseVersion,
+      baseData: item.baseData,
       data: item.data,
+      updatedBy: item.updatedBy,
+      updatedByName: item.updatedByName,
       attachmentRefs,
     });
 

@@ -1002,7 +1002,16 @@ export async function handleStaticApiRequest<T>(url: string, options: RequestIni
         recordVersions,
       );
       if (diffs.length > 0) {
-        await enqueueProjectMutations(activeProjectId, diffs);
+        const actorUsername = currentUserObj?.username || undefined;
+        const actorFullName = currentUserObj?.fullName || currentUserObj?.username || undefined;
+        await enqueueProjectMutations(
+          activeProjectId,
+          diffs.map((diff) => ({
+            ...diff,
+            updatedBy: actorUsername,
+            updatedByName: actorFullName,
+          })),
+        );
       }
     } catch {
       // Do not fail user mutation if background queue capture encounters an edge case

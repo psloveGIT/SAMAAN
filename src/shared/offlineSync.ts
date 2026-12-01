@@ -11,6 +11,39 @@
 export const AUTO_BACKUP_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes (900,000 ms)
 export const MAX_AUTO_BACKUPS_PER_PROJECT = 24; // 6 hours of rolling 15-min snapshots
 export const LAYER3_MAX_BYTES = 1_500_000; // Strictly capped under 1.5 MB for localStorage
+export const AUTO_SYNC_DEBOUNCE_MS = 1_800; // Batch rapid local edits (1.5–2s)
+export const AUTO_SYNC_PERIODIC_MS = 60_000; // Silent background check every 60s
+export const SYNC_RETRY_BACKOFF_MS = [5_000, 15_000, 30_000, 60_000] as const;
+
+export const LEGACY_EDITOR_FALLBACK_FA = 'نسخه قبلی سامانه';
+export const LEGACY_EDITOR_FALLBACK_EN = 'Previous system record';
+
+export function getSyncRetryDelayMs(attemptIndex: number): number {
+  const safeIdx = Math.max(0, Math.floor(attemptIndex));
+  return SYNC_RETRY_BACKOFF_MS[Math.min(safeIdx, SYNC_RETRY_BACKOFF_MS.length - 1)];
+}
+
+export function formatEditorAttribution(
+  displayName: string | null | undefined,
+  username: string | null | undefined,
+  isFa: boolean,
+): string {
+  const cleanName = String(displayName || '').trim();
+  const cleanUser = String(username || '').trim();
+  const isSystemPlaceholder =
+    !cleanName &&
+    (!cleanUser ||
+      cleanUser.toLowerCase() === 'system' ||
+      cleanUser.toLowerCase() === 'json_migration');
+
+  if (isSystemPlaceholder) {
+    return isFa ? LEGACY_EDITOR_FALLBACK_FA : LEGACY_EDITOR_FALLBACK_EN;
+  }
+  if (cleanName && cleanUser && cleanName.toLowerCase() !== cleanUser.toLowerCase()) {
+    return `${cleanName} (${cleanUser})`;
+  }
+  return cleanName || cleanUser || (isFa ? LEGACY_EDITOR_FALLBACK_FA : LEGACY_EDITOR_FALLBACK_EN);
+}
 
 export const ALL_SYNC_COLLECTIONS = [
   'users',
@@ -50,9 +83,12 @@ export interface QueuedSyncMutation {
   recordId: string;
   action: SyncMutationAction;
   baseVersion: number;
+  baseData?: unknown;
   data?: unknown;
   queuedAt: string;
   updatedAt: string;
+  updatedBy?: string;
+  updatedByName?: string;
   attachmentRefs?: QueuedAttachmentRef[];
 }
 
@@ -73,7 +109,11 @@ export interface SyncAppliedItem {
   collection: SyncCollectionName;
   recordId: string;
   action: SyncMutationAction;
-  newVersion: number;
+  newVersion?: number;
+  version?: number;
+  data?: unknown;
+  autoMerged?: boolean;
+  autoMergedFields?: string[];
 }
 
 export interface SyncConflictItem {
@@ -81,9 +121,18 @@ export interface SyncConflictItem {
   recordId: string;
   serverVersion: number;
   clientVersion: number;
+  baseData?: unknown;
   serverData: unknown;
   clientData: unknown;
   serverDeleted?: boolean;
+  conflictingFields?: string[];
+  autoMergedFields?: string[];
+  serverUpdatedBy?: string | null;
+  serverUpdatedByName?: string | null;
+  serverUpdatedAt?: string | null;
+  clientUpdatedBy?: string | null;
+  clientUpdatedByName?: string | null;
+  clientUpdatedAt?: string | null;
 }
 
 export interface SyncResponsePayload {
@@ -111,7 +160,9 @@ export interface SyncResolveResponsePayload {
     collection: SyncCollectionName;
     recordId: string;
     choice: SyncResolutionChoice;
-    newVersion: number;
+    newVersion?: number;
+    version?: number;
+    data?: unknown;
   }>;
   conflicts: SyncConflictItem[];
   auditEntryId?: string;
@@ -122,9 +173,20 @@ export interface ConflictFieldDiff {
   field: string;
   labelFa: string;
   labelEn: string;
+  baseValue?: unknown;
   serverValue: unknown;
   clientValue: unknown;
   status: 'changed' | 'added' | 'removed' | 'same';
+  isConflicting: boolean;
+  isAutoMerged: boolean;
+  autoMergedSide?: 'server' | 'client';
+}
+
+export interface ThreeWayMergeResult {
+  hasConflicts: boolean;
+  mergedData: Record<string, unknown>;
+  conflictingFields: string[];
+  autoMergedFields: string[];
 }
 
 export interface StorageLayerHealth {
@@ -258,11 +320,21 @@ export function buildSyncQueueKey(collection: SyncCollectionName, recordId: stri
 }
 
 /**
+ * Produces a lightweight base snapshot suitable for 3-way field diffing in IndexedDB/HTTP
+ * by stripping heavy inline base64 binary payloads while keeping every text, numeric,
+ * and structured metadata field intact.
+ */
+export function sanitizeBaseDataForDiff(value: unknown): unknown {
+  if (value === undefined || value === null) return value;
+  return stripBinaryForTextSummary(value);
+}
+
+/**
  * Smartly merges an incoming offline mutation into an existing queue for a project:
- * - Preserves the original `baseVersion` captured before the first offline edit.
+ * - Preserves the original `baseVersion` AND lightweight `baseData` captured before the first edit.
  * - Create (`baseVersion === 0`) followed by Delete cancels out and removes the item from the queue.
  * - Upsert followed by Upsert keeps the latest payload and merges attachment refs.
- * - Existing record (`baseVersion > 0`) Upsert followed by Delete becomes a Delete with the original `baseVersion`.
+ * - Existing record (`baseVersion > 0`) Upsert followed by Delete becomes a Delete with the original `baseVersion` and `baseData`.
  */
 export function coalesceSyncMutation(
   queue: QueuedSyncMutation[],
@@ -275,6 +347,8 @@ export function coalesceSyncMutation(
   const nowIso = incoming.updatedAt || new Date().toISOString();
   const next = queue.map((item) => ({ ...item }));
   const existingIdx = next.findIndex((item) => item.id === id);
+  const cleanIncomingBase =
+    incoming.baseData !== undefined ? sanitizeBaseDataForDiff(incoming.baseData) : undefined;
 
   if (existingIdx < 0) {
     next.push({
@@ -284,15 +358,19 @@ export function coalesceSyncMutation(
       recordId: incoming.recordId,
       action: incoming.action,
       baseVersion: Math.max(0, Math.floor(Number(incoming.baseVersion) || 0)),
+      baseData: cleanIncomingBase,
       data: incoming.action === 'upsert' ? incoming.data : undefined,
       queuedAt: incoming.queuedAt || nowIso,
       updatedAt: nowIso,
+      updatedBy: incoming.updatedBy,
+      updatedByName: incoming.updatedByName,
       attachmentRefs: incoming.attachmentRefs?.length ? [...incoming.attachmentRefs] : undefined,
     });
     return next;
   }
 
   const prev = next[existingIdx];
+  const preservedBaseData = prev.baseData !== undefined ? prev.baseData : cleanIncomingBase;
 
   // If record was newly created offline (baseVersion === 0) and then deleted offline, drop it cleanly
   if (prev.action === 'upsert' && prev.baseVersion === 0 && incoming.action === 'delete') {
@@ -304,9 +382,12 @@ export function coalesceSyncMutation(
     next[existingIdx] = {
       ...prev,
       action: 'delete',
+      baseData: preservedBaseData,
       data: undefined,
       attachmentRefs: undefined,
       updatedAt: nowIso,
+      updatedBy: incoming.updatedBy || prev.updatedBy,
+      updatedByName: incoming.updatedByName || prev.updatedByName,
     };
     return next;
   }
@@ -324,10 +405,13 @@ export function coalesceSyncMutation(
   next[existingIdx] = {
     ...prev,
     action: 'upsert',
-    // Preserve original baseVersion from server before offline edits started
+    // Preserve original baseVersion and baseData from server before local edits started
     baseVersion: prev.baseVersion,
+    baseData: preservedBaseData,
     data: incoming.data,
     updatedAt: nowIso,
+    updatedBy: incoming.updatedBy || prev.updatedBy,
+    updatedByName: incoming.updatedByName || prev.updatedByName,
     attachmentRefs: mergedRefs.length > 0 ? mergedRefs : undefined,
   };
   return next;
@@ -354,14 +438,33 @@ export function valuesAreDeepEqual(a: unknown, b: unknown): boolean {
   return stableStringify(a) === stableStringify(b);
 }
 
+function isBinaryPlaceholderValue(val: unknown): boolean {
+  return val === '[binary-omitted]';
+}
+
+function compareFieldWithStrippedBase(baseVal: unknown, targetVal: unknown): boolean {
+  if (isBinaryPlaceholderValue(baseVal)) {
+    const strippedTarget = stripBinaryForTextSummary(targetVal);
+    return valuesAreDeepEqual(baseVal, strippedTarget);
+  }
+  return valuesAreDeepEqual(baseVal, targetVal);
+}
+
 /**
- * Computes field-by-field diff entries between server and offline client versions of a record.
+ * Performs a deterministic 3-way field-level merge (`baseData` vs `serverData` vs `clientData`):
+ * - Non-overlapping field edits (only server changed OR only client changed) are merged cleanly.
+ * - Identical edits on both sides converge without conflict.
+ * - Overlapping edits where both sides modified the same field to different values are flagged in `conflictingFields`.
+ * - If `baseData` is missing/invalid, any field differing between server and client is flagged as conflicting
+ *   so no field is ever silently overwritten.
  */
-export function computeRecordFieldDiffs(
+export function computeThreeWayMerge(
+  baseData: unknown,
   serverData: unknown,
   clientData: unknown,
-  isFa = true,
-): ConflictFieldDiff[] {
+): ThreeWayMergeResult {
+  const hasBase = Boolean(baseData && typeof baseData === 'object' && !Array.isArray(baseData));
+  const baseObj = hasBase ? (baseData as Record<string, unknown>) : {};
   const srvObj =
     serverData && typeof serverData === 'object' && !Array.isArray(serverData)
       ? (serverData as Record<string, unknown>)
@@ -371,15 +474,109 @@ export function computeRecordFieldDiffs(
       ? (clientData as Record<string, unknown>)
       : {};
 
+  const mergedData: Record<string, unknown> = { ...srvObj };
+  const conflictingFields: string[] = [];
+  const autoMergedFields: string[] = [];
+
+  const allKeys = new Set<string>([
+    ...Object.keys(baseObj),
+    ...Object.keys(srvObj),
+    ...Object.keys(cliObj),
+  ]);
+
+  for (const field of allKeys) {
+    if (IGNORED_DIFF_KEYS.has(field)) continue;
+
+    const srvVal = srvObj[field];
+    const cliVal = cliObj[field];
+
+    // Already identical on both sides -> converged cleanly
+    if (valuesAreDeepEqual(srvVal, cliVal)) {
+      continue;
+    }
+
+    if (!hasBase) {
+      // Without a common ancestor snapshot, never guess — require user confirmation on differing fields
+      conflictingFields.push(field);
+      continue;
+    }
+
+    const baseVal = baseObj[field];
+    const serverChanged = !compareFieldWithStrippedBase(baseVal, srvVal);
+    const clientChanged = !compareFieldWithStrippedBase(baseVal, cliVal);
+
+    if (clientChanged && !serverChanged) {
+      // Only client edited this field -> safely apply client change onto merged record
+      if (Object.prototype.hasOwnProperty.call(cliObj, field)) {
+        mergedData[field] = cliVal;
+      } else {
+        delete mergedData[field];
+      }
+      autoMergedFields.push(field);
+    } else if (serverChanged && !clientChanged) {
+      // Only server edited this field -> safely keep server change
+      autoMergedFields.push(field);
+    } else {
+      // Both sides modified the same field to different values -> true conflict!
+      conflictingFields.push(field);
+    }
+  }
+
+  return {
+    hasConflicts: conflictingFields.length > 0,
+    mergedData,
+    conflictingFields,
+    autoMergedFields,
+  };
+}
+
+/**
+ * Computes field-by-field diff entries between server and local versions of a record,
+ * tagging true overlapping conflicts vs non-overlapping auto-merged fields and sorting
+ * overlapping conflicts first for immediate user attention.
+ */
+export function computeRecordFieldDiffs(
+  serverData: unknown,
+  clientData: unknown,
+  isFa = true,
+  options?: {
+    baseData?: unknown;
+    conflictingFields?: string[];
+    autoMergedFields?: string[];
+  },
+): ConflictFieldDiff[] {
+  const srvObj =
+    serverData && typeof serverData === 'object' && !Array.isArray(serverData)
+      ? (serverData as Record<string, unknown>)
+      : {};
+  const cliObj =
+    clientData && typeof clientData === 'object' && !Array.isArray(clientData)
+      ? (clientData as Record<string, unknown>)
+      : {};
+  const hasBase = Boolean(
+    options?.baseData && typeof options.baseData === 'object' && !Array.isArray(options.baseData),
+  );
+  const baseObj = hasBase ? (options?.baseData as Record<string, unknown>) : {};
+
+  const explicitConflicts = new Set<string>(options?.conflictingFields || []);
+  const explicitAutoMerged = new Set<string>(options?.autoMergedFields || []);
+
   const keySet = new Set<string>([...Object.keys(srvObj), ...Object.keys(cliObj)]);
   const diffs: ConflictFieldDiff[] = [];
 
   for (const field of keySet) {
     if (IGNORED_DIFF_KEYS.has(field)) continue;
-    const hasSrv = Object.prototype.hasOwnProperty.call(srvObj, field) && srvObj[field] !== undefined && srvObj[field] !== '';
-    const hasCli = Object.prototype.hasOwnProperty.call(cliObj, field) && cliObj[field] !== undefined && cliObj[field] !== '';
+    const hasSrv =
+      Object.prototype.hasOwnProperty.call(srvObj, field) &&
+      srvObj[field] !== undefined &&
+      srvObj[field] !== '';
+    const hasCli =
+      Object.prototype.hasOwnProperty.call(cliObj, field) &&
+      cliObj[field] !== undefined &&
+      cliObj[field] !== '';
     const srvVal = srvObj[field];
     const cliVal = cliObj[field];
+    const baseVal = hasBase ? baseObj[field] : undefined;
 
     let status: ConflictFieldDiff['status'] = 'same';
     if (!valuesAreDeepEqual(srvVal, cliVal)) {
@@ -388,21 +585,55 @@ export function computeRecordFieldDiffs(
       else status = 'changed';
     }
 
+    let isConflicting = false;
+    let isAutoMerged = false;
+    let autoMergedSide: 'server' | 'client' | undefined;
+
+    if (status !== 'same') {
+      if (explicitConflicts.size > 0 || explicitAutoMerged.size > 0) {
+        isConflicting = explicitConflicts.has(field) || !explicitAutoMerged.has(field);
+        isAutoMerged = !isConflicting && explicitAutoMerged.has(field);
+      } else if (hasBase) {
+        const serverChanged = !compareFieldWithStrippedBase(baseVal, srvVal);
+        const clientChanged = !compareFieldWithStrippedBase(baseVal, cliVal);
+        if (serverChanged && clientChanged) {
+          isConflicting = true;
+        } else {
+          isAutoMerged = true;
+        }
+      } else {
+        isConflicting = true;
+      }
+
+      if (isAutoMerged && hasBase) {
+        const clientChanged = !compareFieldWithStrippedBase(baseVal, cliVal);
+        autoMergedSide = clientChanged ? 'client' : 'server';
+      } else if (isAutoMerged) {
+        autoMergedSide = 'server';
+      }
+    }
+
     diffs.push({
       field,
       labelFa: getFieldLabel(field, true),
       labelEn: getFieldLabel(field, false),
+      baseValue: baseVal,
       serverValue: srvVal,
       clientValue: cliVal,
       status,
+      isConflicting,
+      isAutoMerged,
+      autoMergedSide,
     });
   }
 
-  // Put differing fields first, then unchanged fields alphabetically
+  // Sort order: 1) True overlapping conflicts, 2) Auto-merged differing fields, 3) Identical fields
   return diffs.sort((a, b) => {
-    const aDiff = a.status === 'same' ? 1 : 0;
-    const bDiff = b.status === 'same' ? 1 : 0;
-    if (aDiff !== bDiff) return aDiff - bDiff;
+    const rank = (d: ConflictFieldDiff) =>
+      d.isConflicting ? 0 : d.status !== 'same' ? 1 : 2;
+    const ra = rank(a);
+    const rb = rank(b);
+    if (ra !== rb) return ra - rb;
     return (isFa ? a.labelFa : a.labelEn).localeCompare(isFa ? b.labelFa : b.labelEn);
   });
 }
@@ -648,7 +879,8 @@ export function capSummaryUnderLimit(
 
 /**
  * Extracts record-level create/update/delete diffs between a previous and next database state
- * across all 19 SAMAAN collections so every offline mutation can be queued accurately with `baseVersion`.
+ * across all 19 SAMAAN collections so every mutation can be queued accurately with `baseVersion`
+ * and a lightweight binary-stripped `baseData` snapshot for 3-way conflict merging.
  */
 export function extractCollectionRecordDiffs(
   prevDb: Record<string, unknown>,
@@ -659,6 +891,7 @@ export function extractCollectionRecordDiffs(
   recordId: string;
   action: SyncMutationAction;
   baseVersion: number;
+  baseData?: unknown;
   data?: unknown;
 }> {
   const diffs: Array<{
@@ -666,6 +899,7 @@ export function extractCollectionRecordDiffs(
     recordId: string;
     action: SyncMutationAction;
     baseVersion: number;
+    baseData?: unknown;
     data?: unknown;
   }> = [];
 
@@ -684,6 +918,7 @@ export function extractCollectionRecordDiffs(
           recordId: 'categories',
           action: 'upsert',
           baseVersion: recordVersions[vKey] ?? 0,
+          baseData: prevVal ? sanitizeBaseDataForDiff(prevVal) : undefined,
           data: nextVal,
         });
       }
@@ -712,6 +947,7 @@ export function extractCollectionRecordDiffs(
             recordId: pk,
             action: 'delete',
             baseVersion: recordVersions[vKey] ?? 1,
+            baseData: sanitizeBaseDataForDiff(prevMap[pk]),
           });
         } else if (hasNext && hadPrev && !valuesAreDeepEqual(prevMap[pk], nextMap[pk])) {
           diffs.push({
@@ -719,6 +955,7 @@ export function extractCollectionRecordDiffs(
             recordId: pk,
             action: 'upsert',
             baseVersion: recordVersions[vKey] ?? 1,
+            baseData: sanitizeBaseDataForDiff(prevMap[pk]),
             data: nextMap[pk],
           });
         }
@@ -760,6 +997,7 @@ export function extractCollectionRecordDiffs(
           recordId: id,
           action: 'upsert',
           baseVersion: recordVersions[vKey] ?? 1,
+          baseData: sanitizeBaseDataForDiff(prevItem),
           data: nextItem,
         });
       }
@@ -773,6 +1011,7 @@ export function extractCollectionRecordDiffs(
           recordId: id,
           action: 'delete',
           baseVersion: recordVersions[vKey] ?? 1,
+          baseData: sanitizeBaseDataForDiff(prevById.get(id)),
         });
       }
     }

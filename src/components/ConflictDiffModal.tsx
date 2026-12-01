@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Clock,
   GitMerge,
   Loader2,
   Server,
-  Smartphone,
+  Sparkles,
+  UserCheck,
+  Users,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
@@ -18,7 +21,9 @@ import {
   buildSyncQueueKey,
   computeRecordFieldDiffs,
   formatDiffValue,
+  formatEditorAttribution,
   getCollectionLabel,
+  type ConflictFieldDiff,
   type SyncConflictItem,
   type SyncResolutionChoice,
   type SyncResolutionPayload,
@@ -30,11 +35,17 @@ interface ConflictDiffModalProps {
   projectId: string;
   conflicts: SyncConflictItem[];
   onClose: () => void;
-  onResolved: (result: SyncResolveResponsePayload, resolvedQueueIds: string[]) => void;
+  onResolved: (
+    result: SyncResolveResponsePayload,
+    resolvedQueueIds: string[],
+    submittedConflictKeys: string[],
+  ) => void;
 }
 
 interface RecordResolutionDraft {
-  choice: SyncResolutionChoice;
+  /** Explicitly chosen whole-record mode (only set when user picks a record button or all fields) */
+  choice?: SyncResolutionChoice;
+  /** Per-field explicit choices; conflicting fields remain undefined until user selects */
   fieldPicks: Record<string, 'server' | 'client'>;
 }
 
@@ -51,15 +62,120 @@ function summarizeRecordIdentity(item: SyncConflictItem, isFa: boolean): string 
   const parts: string[] = [];
   const pk = src.packingListNo || src.shipmentNo;
   const pkg = src.packageNo;
-  const docNo = src.mivNo || src.gcvNo || src.bmrNo || src.minutesNo || src.reportNo || src.invitationNo || src.docNo;
-  const tag = src.tagNo || src.partNo || src.materialCode;
+  const docNo =
+    src.mivNo ||
+    src.gcvNo ||
+    src.bmrNo ||
+    src.minutesNo ||
+    src.reportNo ||
+    src.invitationNo ||
+    src.receiptNo ||
+    src.docNo;
+  const tag = src.tagNo || src.partNo || src.materialCode || src.itemCode || src.mtoCode;
+  const title = src.description || src.formTitle || src.name;
 
   if (pk) parts.push(`${isFa ? 'پکینگ' : 'PL'}: ${String(pk)}`);
   if (pkg) parts.push(`${isFa ? 'بسته' : 'Pkg'}: ${String(pkg)}`);
   if (docNo) parts.push(`${isFa ? 'سند' : 'Doc'}: ${String(docNo)}`);
   if (tag) parts.push(String(tag));
+  if (parts.length === 0 && title) parts.push(String(title).slice(0, 60));
 
   return parts.length > 0 ? parts.join(' · ') : item.recordId;
+}
+
+function buildInitialFieldPicksForConflict(diffs: ConflictFieldDiff[]): Record<string, 'server' | 'client'> {
+  const picks: Record<string, 'server' | 'client'> = {};
+  for (const diff of diffs) {
+    // Non-overlapping auto-merged fields default to their safe non-conflicting side;
+    // conflicting fields are NEVER silently pre-selected and require explicit user choice.
+    if (diff.isAutoMerged && diff.autoMergedSide) {
+      picks[diff.field] = diff.autoMergedSide;
+    }
+  }
+  return picks;
+}
+
+function getEffectiveFieldPicks(
+  diffs: ConflictFieldDiff[],
+  draft: RecordResolutionDraft | undefined,
+): Record<string, 'server' | 'client'> {
+  const base = buildInitialFieldPicksForConflict(diffs);
+  if (draft?.fieldPicks) {
+    Object.assign(base, draft.fieldPicks);
+  }
+  return base;
+}
+
+function getUndecidedConflictingFields(
+  conflict: SyncConflictItem,
+  diffs: ConflictFieldDiff[],
+  draft: RecordResolutionDraft | undefined,
+): ConflictFieldDiff[] {
+  const conflictingDiffs = diffs.filter((d) => d.isConflicting || (d.status !== 'same' && !d.isAutoMerged));
+  if (conflictingDiffs.length === 0) {
+    return [];
+  }
+  const effectivePicks = getEffectiveFieldPicks(diffs, draft);
+  return conflictingDiffs.filter((d) => !effectivePicks[d.field]);
+}
+
+function isConflictReadyToCommit(
+  conflict: SyncConflictItem,
+  diffs: ConflictFieldDiff[],
+  draft: RecordResolutionDraft | undefined,
+): boolean {
+  const isDeleteConflict =
+    Boolean(conflict.serverDeleted) || conflict.clientData === undefined || conflict.clientData === null;
+  if (isDeleteConflict) {
+    return draft?.choice === 'use_server' || draft?.choice === 'use_client';
+  }
+  const conflictingDiffs = diffs.filter((d) => d.isConflicting || (d.status !== 'same' && !d.isAutoMerged));
+  if (conflictingDiffs.length === 0) {
+    return Boolean(draft?.choice);
+  }
+  return getUndecidedConflictingFields(conflict, diffs, draft).length === 0;
+}
+
+function buildResolutionPayloadForConflict(
+  conflict: SyncConflictItem,
+  diffs: ConflictFieldDiff[],
+  draft: RecordResolutionDraft,
+): SyncResolutionPayload {
+  if (draft.choice === 'use_server') {
+    return {
+      collection: conflict.collection,
+      recordId: conflict.recordId,
+      choice: 'use_server',
+      expectedServerVersion: conflict.serverVersion,
+    };
+  }
+  if (draft.choice === 'use_client') {
+    if (conflict.clientData === undefined || conflict.clientData === null) {
+      return {
+        collection: conflict.collection,
+        recordId: conflict.recordId,
+        choice: 'delete',
+        expectedServerVersion: conflict.serverVersion,
+      };
+    }
+    return {
+      collection: conflict.collection,
+      recordId: conflict.recordId,
+      choice: 'use_client',
+      expectedServerVersion: conflict.serverVersion,
+      data: conflict.clientData,
+    };
+  }
+
+  const effectivePicks = getEffectiveFieldPicks(diffs, draft);
+  const merged = buildMergedRecord(conflict.serverData, conflict.clientData, effectivePicks);
+  return {
+    collection: conflict.collection,
+    recordId: conflict.recordId,
+    choice: 'use_merged',
+    expectedServerVersion: conflict.serverVersion,
+    data: merged,
+  };
 }
 
 export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
@@ -69,21 +185,44 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
   onClose,
   onResolved,
 }) => {
-  const { prefs, notify } = useApp();
+  const { user, prefs, notify, formatTimestamp } = useApp();
   const isFa = prefs.language === 'fa';
 
   const [drafts, setDrafts] = useState<Record<string, RecordResolutionDraft>>({});
   const [expandedSameMap, setExpandedSameMap] = useState<Record<string, boolean>>({});
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingBatch, setSubmittingBatch] = useState(false);
+  const [submittingItemKey, setSubmittingItemKey] = useState<string | null>(null);
   const [errorText, setErrorText] = useState('');
 
+  // Prune stale drafts when resolved conflicts leave the list
+  useEffect(() => {
+    const activeKeys = new Set(conflicts.map((c) => getConflictKey(c)));
+    setDrafts((prev) => {
+      const next: Record<string, RecordResolutionDraft> = {};
+      let changed = false;
+      for (const [k, v] of Object.entries(prev)) {
+        if (activeKeys.has(k)) {
+          next[k] = v;
+        } else {
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [conflicts]);
+
   const computedDiffsMap = useMemo(() => {
-    const map: Record<string, ReturnType<typeof computeRecordFieldDiffs>> = {};
+    const map: Record<string, ConflictFieldDiff[]> = {};
     for (const conflict of conflicts) {
       map[getConflictKey(conflict)] = computeRecordFieldDiffs(
         conflict.serverData,
         conflict.clientData,
         isFa,
+        {
+          baseData: conflict.baseData,
+          conflictingFields: conflict.conflictingFields,
+          autoMergedFields: conflict.autoMergedFields,
+        },
       );
     }
     return map;
@@ -91,9 +230,7 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
 
   if (!open || conflicts.length === 0) return null;
 
-  const getDraft = (conflict: SyncConflictItem): RecordResolutionDraft | null => {
-    return drafts[getConflictKey(conflict)] || null;
-  };
+  const isBusy = submittingBatch || submittingItemKey !== null;
 
   const setRecordChoice = (conflict: SyncConflictItem, choice: 'use_server' | 'use_client') => {
     const key = getConflictKey(conflict);
@@ -119,29 +256,29 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
     const key = getConflictKey(conflict);
     const diffs = computedDiffsMap[key] || [];
     const current = drafts[key];
-    const basePicks: Record<string, 'server' | 'client'> = { ...(current?.fieldPicks || {}) };
+    // Preserve only explicit prior picks + safe auto-merged defaults; never silently pre-pick other conflicting fields
+    const nextPicks: Record<string, 'server' | 'client'> = {
+      ...buildInitialFieldPicksForConflict(diffs),
+      ...(current?.fieldPicks || {}),
+      [field]: side,
+    };
 
-    // Initialize any unset diff fields from current choice (or server by default)
-    for (const d of diffs) {
-      if (d.status !== 'same' && !basePicks[d.field]) {
-        basePicks[d.field] = current?.choice === 'use_client' ? 'client' : 'server';
-      }
-    }
-    basePicks[field] = side;
+    const diffFields = diffs.filter((d) => d.status !== 'same');
+    const allPicked = diffFields.length > 0 && diffFields.every((d) => Boolean(nextPicks[d.field]));
+    const allServer = allPicked && diffFields.every((d) => nextPicks[d.field] === 'server');
+    const allClient = allPicked && diffFields.every((d) => nextPicks[d.field] === 'client');
 
-    const diffFields = diffs.filter((d) => d.status !== 'same').map((d) => d.field);
-    const allServer = diffFields.length > 0 && diffFields.every((f) => basePicks[f] === 'server');
-    const allClient = diffFields.length > 0 && diffFields.every((f) => basePicks[f] === 'client');
-
-    const nextChoice: SyncResolutionChoice = allServer
+    const nextChoice: SyncResolutionChoice | undefined = allServer
       ? 'use_server'
       : allClient
         ? 'use_client'
-        : 'use_merged';
+        : allPicked
+          ? 'use_merged'
+          : undefined;
 
     setDrafts((prev) => ({
       ...prev,
-      [key]: { choice: nextChoice, fieldPicks: basePicks },
+      [key]: { choice: nextChoice, fieldPicks: nextPicks },
     }));
     setErrorText('');
   };
@@ -163,62 +300,36 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
     setErrorText('');
   };
 
-  const decidedCount = conflicts.filter((c) => Boolean(drafts[getConflictKey(c)])).length;
+  const readyConflicts = conflicts.filter((c) => {
+    const key = getConflictKey(c);
+    return isConflictReadyToCommit(c, computedDiffsMap[key] || [], drafts[key]);
+  });
+  const decidedCount = readyConflicts.length;
   const allDecided = decidedCount === conflicts.length;
 
-  const handleSubmitResolutions = async () => {
-    if (!allDecided) {
+  const commitResolutions = async (targetConflicts: SyncConflictItem[], singleKey?: string) => {
+    if (targetConflicts.length === 0) {
       setErrorText(
         isFa
-          ? 'لطفاً برای همه رکوردهای دارای تعارض، نسخه مورد نظر را انتخاب کنید.'
-          : 'Please choose a resolution for every conflicting record.',
+          ? 'لطفاً ابتدا برای فیلدهای دارای تعارض، نسخه مورد نظر را انتخاب کنید.'
+          : 'Please explicitly choose a value for every conflicting field first.',
       );
       return;
     }
 
-    setSubmitting(true);
+    if (singleKey) {
+      setSubmittingItemKey(singleKey);
+    } else {
+      setSubmittingBatch(true);
+    }
     setErrorText('');
+
     try {
-      const resolutions: SyncResolutionPayload[] = conflicts.map((conflict) => {
+      const resolutions: SyncResolutionPayload[] = targetConflicts.map((conflict) => {
         const key = getConflictKey(conflict);
-        const draft = drafts[key];
-        if (draft.choice === 'use_server') {
-          return {
-            collection: conflict.collection,
-            recordId: conflict.recordId,
-            choice: 'use_server',
-            expectedServerVersion: conflict.serverVersion,
-          };
-        }
-        if (draft.choice === 'use_client') {
-          if (conflict.clientData === undefined || conflict.clientData === null) {
-            return {
-              collection: conflict.collection,
-              recordId: conflict.recordId,
-              choice: 'delete',
-              expectedServerVersion: conflict.serverVersion,
-            };
-          }
-          return {
-            collection: conflict.collection,
-            recordId: conflict.recordId,
-            choice: 'use_client',
-            expectedServerVersion: conflict.serverVersion,
-            data: conflict.clientData,
-          };
-        }
-        const merged = buildMergedRecord(
-          conflict.serverData,
-          conflict.clientData,
-          draft.fieldPicks,
-        );
-        return {
-          collection: conflict.collection,
-          recordId: conflict.recordId,
-          choice: 'use_merged',
-          expectedServerVersion: conflict.serverVersion,
-          data: merged,
-        };
+        const diffs = computedDiffsMap[key] || [];
+        const draft = drafts[key] || { fieldPicks: {} };
+        return buildResolutionPayloadForConflict(conflict, diffs, draft);
       });
 
       const res = await apiRequest<SyncResolveResponsePayload>(
@@ -233,7 +344,8 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
       const resolvedQueueIds = (res.resolved || []).map((item) =>
         buildSyncQueueKey(item.collection, item.recordId),
       );
-      onResolved(res, resolvedQueueIds);
+      const submittedKeys = targetConflicts.map((c) => getConflictKey(c));
+      onResolved(res, resolvedQueueIds, submittedKeys);
     } catch (err) {
       const msg =
         err instanceof ApiError
@@ -244,7 +356,8 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
       setErrorText(msg);
       notify('error', msg);
     } finally {
-      setSubmitting(false);
+      setSubmittingBatch(false);
+      setSubmittingItemKey(null);
     }
   };
 
@@ -260,45 +373,52 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
       <div className="w-full max-w-5xl max-h-[92vh] rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] shadow-2xl flex flex-col overflow-hidden">
         {/* Header */}
         <div className="px-5 py-4 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-start gap-3">
-            <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
+          <div className="flex items-start gap-3 min-w-0">
+            <div className="w-10 h-10 rounded-xl border border-amber-500/30 bg-amber-500/12 text-amber-600 dark:text-amber-400 flex items-center justify-center shrink-0">
               <GitMerge className="w-5 h-5" />
             </div>
-            <div>
-              <h2 id="conflict-diff-modal-title" className="text-sm sm:text-base font-bold text-[var(--text-primary)]">
+            <div className="min-w-0">
+              <h2
+                id="conflict-diff-modal-title"
+                className="text-sm sm:text-base font-bold text-[var(--text-primary)]"
+              >
                 {isFa
-                  ? `رفع دستی تعارض همگام‌سازی (${conflicts.length.toLocaleString('fa-IR')} رکورد)`
-                  : `Manual Sync Conflict Resolution (${conflicts.length} record${conflicts.length > 1 ? 's' : ''})`}
+                  ? `مقایسه و رفع تعارض همزمان (${conflicts.length.toLocaleString('fa-IR')} مورد)`
+                  : `Concurrent Edit Comparison (${conflicts.length} item${conflicts.length > 1 ? 's' : ''})`}
               </h2>
-              <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+              <p className="text-xs text-[var(--text-secondary)] mt-0.5 leading-relaxed">
                 {isFa
-                  ? 'نسخه سرور و نسخه آفلاین شما در فیلدهای زیر تفاوت دارند. برای هر رکورد نسخه مورد نظر را انتخاب کنید یا روی هر فیلد برای ترکیب دستی کلیک نمایید.'
-                  : 'Server and offline copies differ below. Pick a version per record, or click individual fields to merge.'}
+                  ? 'تغییرات غیرهمپوشان به‌صورت خودکار ادغام شده‌اند. برای فیلدهای مشترک زیر، نسخه مورد تأیید خود را انتخاب و هر مورد را تأیید کنید.'
+                  : 'Non-overlapping edits were merged automatically. Choose the value to keep for each conflicting field and confirm per item.'}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => selectAll('use_server')}
-              className="h-8 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs font-medium text-[var(--text-primary)]"
+              data-testid="conflict-select-all-server"
+              className="h-8 px-3 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
             >
-              {isFa ? 'انتخاب همه: نسخه سرور' : 'All: Keep Server'}
+              {isFa ? 'انتخاب همه: نسخه سرور' : 'Select All: Server'}
             </button>
             <button
               type="button"
+              disabled={isBusy}
               onClick={() => selectAll('use_client')}
-              className="h-8 px-3 rounded-lg border border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] hover:bg-[var(--accent-primary)] hover:text-[var(--accent-contrast)] text-xs font-semibold text-[var(--accent-primary)] transition-colors"
+              data-testid="conflict-select-all-client"
+              className="h-8 px-3 rounded-lg border border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] hover:bg-[var(--accent-primary)] hover:text-[var(--accent-contrast)] text-xs font-semibold text-[var(--accent-primary)] transition-colors disabled:opacity-50"
             >
-              {isFa ? 'انتخاب همه: نسخه من' : 'All: Apply Mine'}
+              {isFa ? 'انتخاب همه: تغییرات من' : 'Select All: My Changes'}
             </button>
             <button
               type="button"
               onClick={onClose}
-              disabled={submitting}
-              aria-label={isFa ? 'بستن پنجره تعارض' : 'Close conflict modal'}
-              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)]"
+              disabled={isBusy}
+              aria-label={isFa ? 'بستن موقت پنجره تعارض' : 'Close temporarily'}
+              className="p-1.5 rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-subtle)] hover:text-[var(--text-primary)] disabled:opacity-50"
             >
               <X className="w-4 h-4" />
             </button>
@@ -312,19 +432,46 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
             const diffs = computedDiffsMap[key] || [];
             const changedDiffs = diffs.filter((d) => d.status !== 'same');
             const sameDiffs = diffs.filter((d) => d.status === 'same');
-            const draft = getDraft(conflict);
+            const conflictingOnly = diffs.filter((d) => d.isConflicting);
+            const autoMergedOnly = diffs.filter((d) => d.isAutoMerged);
+            const draft = drafts[key];
+            const effectivePicks = getEffectiveFieldPicks(diffs, draft);
+            const undecidedFields = getUndecidedConflictingFields(conflict, diffs, draft);
+            const itemReady = isConflictReadyToCommit(conflict, diffs, draft);
+            const itemSubmitting = submittingItemKey === key;
             const showSame = Boolean(expandedSameMap[key]);
             const visibleDiffs = showSame ? diffs : changedDiffs.length > 0 ? changedDiffs : diffs;
+
+            const serverEditorLabel = formatEditorAttribution(
+              conflict.serverUpdatedByName,
+              conflict.serverUpdatedBy,
+              isFa,
+            );
+            const clientEditorLabel = formatEditorAttribution(
+              conflict.clientUpdatedByName || user?.fullName,
+              conflict.clientUpdatedBy || user?.username,
+              isFa,
+            );
+            const serverTimeLabel = conflict.serverUpdatedAt
+              ? formatTimestamp(conflict.serverUpdatedAt)
+              : isFa
+                ? 'ثبت قبلی'
+                : 'Earlier';
+            const clientTimeLabel = conflict.clientUpdatedAt
+              ? formatTimestamp(conflict.clientUpdatedAt)
+              : isFa
+                ? 'اکنون'
+                : 'Just now';
 
             return (
               <div
                 key={key}
                 data-testid={`conflict-card-${conflict.recordId}`}
-                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xs overflow-hidden"
+                className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden"
               >
-                {/* Record Card Header + Decision Buttons */}
-                <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/40 flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-0.5 min-w-0">
+                {/* Record Identity & Quick-Pick Header */}
+                <div className="px-4 py-3 border-b border-[var(--border-subtle)] bg-[var(--bg-subtle)]/35 flex flex-wrap items-center justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-[var(--text-primary)]">
                       <span className="px-2 py-0.5 rounded bg-[var(--bg-canvas)] border border-[var(--border-subtle)] tabular-nums">
                         #{isFa ? (idx + 1).toLocaleString('fa-IR') : idx + 1}
@@ -333,40 +480,54 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
                         {getCollectionLabel(conflict.collection, isFa)}
                       </span>
                       <span className="text-[var(--text-muted)]">·</span>
-                      <span className="bidi-plaintext truncate">{summarizeRecordIdentity(conflict, isFa)}</span>
+                      <span className="bidi-plaintext truncate">
+                        {summarizeRecordIdentity(conflict, isFa)}
+                      </span>
                     </div>
-                    <div className="flex flex-wrap items-center gap-3 text-[11px] text-[var(--text-secondary)] tabular-nums">
-                      <span>
+
+                    <div className="flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--text-secondary)] tabular-nums">
+                      <span className="inline-flex items-center gap-1 text-amber-700 dark:text-amber-300 font-semibold">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                         {isFa
-                          ? `نسخه سرور: v${conflict.serverVersion.toLocaleString('fa-IR')}`
-                          : `Server: v${conflict.serverVersion}`}
+                          ? `${(conflictingOnly.length || changedDiffs.length).toLocaleString('fa-IR')} فیلد دارای تعارض`
+                          : `${conflictingOnly.length || changedDiffs.length} conflicting field(s)`}
                       </span>
-                      <span>
-                        {isFa
-                          ? `نسخه مبنای آفلاین شما: v${conflict.clientVersion.toLocaleString('fa-IR')}`
-                          : `Your base: v${conflict.clientVersion}`}
-                      </span>
-                      <span className="text-amber-700 dark:text-amber-300 font-semibold">
-                        {isFa
-                          ? `${changedDiffs.length.toLocaleString('fa-IR')} فیلد متفاوت`
-                          : `${changedDiffs.length} differing field(s)`}
-                      </span>
+
+                      {autoMergedOnly.length > 0 && (
+                        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 font-medium">
+                          <Sparkles className="w-3 h-3 shrink-0" />
+                          {isFa
+                            ? `${autoMergedOnly.length.toLocaleString('fa-IR')} فیلد ادغام خودکار`
+                            : `${autoMergedOnly.length} auto-merged`}
+                        </span>
+                      )}
+
                       {draft?.choice === 'use_merged' && (
                         <span className="px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-700 dark:text-sky-300 font-semibold">
-                          {isFa ? 'ترکیب دستی فیلدها' : 'Custom Field Merge'}
+                          {isFa ? 'ترکیب انتخابی فیلدها' : 'Custom Field Merge'}
+                        </span>
+                      )}
+
+                      {!itemReady && undecidedFields.length > 0 && (
+                        <span className="text-[var(--text-muted)]">
+                          {isFa
+                            ? `(${undecidedFields.length.toLocaleString('fa-IR')} فیلد در انتظار انتخاب)`
+                            : `(${undecidedFields.length} pending choice)`}
                         </span>
                       )}
                     </div>
                   </div>
 
-                  {/* Per-record required action buttons */}
+                  {/* Per-record quick pick + per-item confirm */}
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => setRecordChoice(conflict, 'use_server')}
-                      className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                      data-testid={`conflict-pick-server-${conflict.recordId}`}
+                      className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
                         draft?.choice === 'use_server'
-                          ? 'border-sky-600 bg-sky-600 text-white shadow-xs'
+                          ? 'border-sky-600 bg-sky-600 text-white'
                           : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
                       }`}
                     >
@@ -375,62 +536,142 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
                       ) : (
                         <Server className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400" />
                       )}
-                      <span>{isFa ? 'نگهداری نسخه سرور' : 'Keep Server Version'}</span>
+                      <span>{isFa ? 'نسخه سرور' : 'Keep Server'}</span>
                     </button>
 
                     <button
                       type="button"
+                      disabled={isBusy}
                       onClick={() => setRecordChoice(conflict, 'use_client')}
-                      className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors ${
+                      data-testid={`conflict-pick-client-${conflict.recordId}`}
+                      className={`h-8 px-3 rounded-lg border text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-50 ${
                         draft?.choice === 'use_client'
-                          ? 'border-emerald-600 bg-emerald-600 text-white shadow-xs'
+                          ? 'border-emerald-600 bg-emerald-600 text-white'
                           : 'border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-subtle)]'
                       }`}
                     >
                       {draft?.choice === 'use_client' ? (
                         <Check className="w-3.5 h-3.5" />
                       ) : (
-                        <Smartphone className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+                        <UserCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                       )}
-                      <span>{isFa ? 'اعمال نسخه من' : 'Apply My Version'}</span>
+                      <span>{isFa ? 'تغییرات من' : 'Apply Mine'}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={isBusy || !itemReady}
+                      onClick={() => void commitResolutions([conflict], key)}
+                      data-testid={`conflict-confirm-item-${conflict.recordId}`}
+                      className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-1.5 transition-colors disabled:opacity-45"
+                    >
+                      {itemSubmitting ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                      )}
+                      <span>{isFa ? 'تأیید و ثبت این مورد' : 'Confirm This Item'}</span>
                     </button>
                   </div>
                 </div>
 
+                {/* User Attribution Comparison Strip */}
+                <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x md:divide-x-reverse divide-[var(--border-subtle)] border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 text-xs">
+                  <div
+                    className="px-4 py-2.5 flex items-start gap-2.5"
+                    data-testid={`conflict-server-attribution-${conflict.recordId}`}
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-sky-500/12 text-sky-700 dark:text-sky-300 flex items-center justify-center shrink-0 mt-0.5">
+                      <Users className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[11px] font-semibold text-sky-700 dark:text-sky-300">
+                        {isFa ? 'نسخه ثبت‌شده در سرور (کاربر دیگر)' : 'Registered Server Version (Other User)'}
+                      </div>
+                      <div className="font-bold text-[var(--text-primary)] truncate bidi-plaintext">
+                        {serverEditorLabel}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)] tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>{serverTimeLabel}</span>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {isFa
+                            ? `نسخه v${conflict.serverVersion.toLocaleString('fa-IR')}`
+                            : `v${conflict.serverVersion}`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="px-4 py-2.5 flex items-start gap-2.5"
+                    data-testid={`conflict-client-attribution-${conflict.recordId}`}
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0 mt-0.5">
+                      <UserCheck className="w-3.5 h-3.5" />
+                    </div>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300">
+                        {isFa ? 'تغییرات در انتظار ثبت (شما)' : 'Pending Changes (You)'}
+                      </div>
+                      <div className="font-bold text-[var(--text-primary)] truncate bidi-plaintext">
+                        {clientEditorLabel}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-[var(--text-muted)] tabular-nums">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock className="w-3 h-3" />
+                          <span>{clientTimeLabel}</span>
+                        </span>
+                        <span>·</span>
+                        <span>
+                          {isFa
+                            ? `مبنا v${conflict.clientVersion.toLocaleString('fa-IR')}`
+                            : `Base v${conflict.clientVersion}`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 {/* Deleted-side notice if applicable */}
-                {(conflict.serverDeleted || conflict.clientData === undefined || conflict.clientData === null) && (
+                {(conflict.serverDeleted ||
+                  conflict.clientData === undefined ||
+                  conflict.clientData === null) && (
                   <div className="px-4 py-2.5 bg-amber-500/10 border-b border-amber-500/25 text-xs text-amber-800 dark:text-amber-200 flex items-center gap-2">
                     <AlertTriangle className="w-4 h-4 shrink-0" />
                     <span>
                       {conflict.serverDeleted
                         ? isFa
-                          ? 'این رکورد روی سرور حذف شده است، اما در نسخه آفلاین شما ویرایش شده است.'
-                          : 'This record was deleted on the server, while modified in your offline copy.'
+                          ? 'این رکورد توسط کاربر دیگر روی سرور حذف شده است، اما شما آن را ویرایش کرده‌اید.'
+                          : 'This record was deleted on the server while you edited it.'
                         : isFa
-                          ? 'شما این رکورد را به‌صورت آفلاین حذف کرده‌اید، اما روی سرور تغییر کرده است.'
-                          : 'You deleted this record offline, while it was updated on the server.'}
+                          ? 'شما این رکورد را حذف کرده‌اید، اما کاربر دیگر آن را روی سرور تغییر داده است.'
+                          : 'You deleted this record while another user modified it on the server.'}
                     </span>
                   </div>
                 )}
 
-                {/* Side-by-side Diff Table */}
+                {/* Side-by-side Field Comparison Table */}
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs border-collapse">
                     <thead>
                       <tr className="border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)]">
-                        <th className="py-2 px-3 text-start font-semibold w-44">
-                          {isFa ? 'نام فیلد' : 'Field'}
+                        <th className="py-2 px-3 text-start font-semibold w-52">
+                          {isFa ? 'فیلد' : 'Field'}
                         </th>
-                        <th className="py-2 px-3 text-start font-semibold w-[40%]">
+                        <th className="py-2 px-3 text-start font-semibold w-[38%]">
                           <span className="inline-flex items-center gap-1.5 text-sky-700 dark:text-sky-300">
                             <Server className="w-3.5 h-3.5" />
-                            <span>{isFa ? 'نسخه سرور' : 'Server Version'}</span>
+                            <span>{isFa ? 'مقدار ثبت‌شده روی سرور' : 'Registered Server Value'}</span>
                           </span>
                         </th>
-                        <th className="py-2 px-3 text-start font-semibold w-[40%]">
+                        <th className="py-2 px-3 text-start font-semibold w-[38%]">
                           <span className="inline-flex items-center gap-1.5 text-emerald-700 dark:text-emerald-300">
-                            <Smartphone className="w-3.5 h-3.5" />
-                            <span>{isFa ? 'نسخه آفلاین شما' : 'Your Offline Version'}</span>
+                            <UserCheck className="w-3.5 h-3.5" />
+                            <span>{isFa ? 'مقدار تغییریافته شما' : 'Your Pending Value'}</span>
                           </span>
                         </th>
                       </tr>
@@ -438,34 +679,43 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
                     <tbody className="divide-y divide-[var(--border-subtle)]">
                       {visibleDiffs.map((diff) => {
                         const isDiff = diff.status !== 'same';
-                        const pickedSide = draft?.fieldPicks?.[diff.field]
-                          || (draft?.choice === 'use_server' ? 'server' : draft?.choice === 'use_client' ? 'client' : undefined);
+                        const pickedSide = effectivePicks[diff.field];
+                        const isUnpickedConflict = diff.isConflicting && !pickedSide;
 
-                        const rowHighlight =
-                          diff.status === 'changed'
-                            ? 'bg-amber-500/8'
-                            : diff.status === 'added'
-                              ? 'bg-emerald-500/8'
-                              : diff.status === 'removed'
-                                ? 'bg-rose-500/8'
-                                : '';
+                        const rowHighlight = diff.isConflicting
+                          ? 'bg-amber-500/8'
+                          : diff.isAutoMerged
+                            ? 'bg-emerald-500/6'
+                            : isDiff
+                              ? 'bg-amber-500/5'
+                              : '';
 
                         return (
-                          <tr key={diff.field} className={rowHighlight}>
+                          <tr
+                            key={diff.field}
+                            className={rowHighlight}
+                            data-testid={`conflict-field-${conflict.recordId}-${diff.field}`}
+                          >
                             <td className="py-2 px-3 font-semibold text-[var(--text-primary)] align-top">
-                              <div className="flex items-center gap-1.5">
-                                {isDiff && (
-                                  <span
-                                    className={`w-2 h-2 rounded-full shrink-0 ${
-                                      diff.status === 'changed'
-                                        ? 'bg-amber-500'
-                                        : diff.status === 'added'
-                                          ? 'bg-emerald-500'
-                                          : 'bg-rose-500'
-                                    }`}
-                                  />
+                              <div className="space-y-1">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span>{isFa ? diff.labelFa : diff.labelEn}</span>
+                                  {diff.isConflicting && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-500/15 text-amber-800 dark:text-amber-300 border border-amber-500/30">
+                                      {isFa ? 'تعارض همزمان' : 'Conflict'}
+                                    </span>
+                                  )}
+                                  {diff.isAutoMerged && (
+                                    <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-emerald-500/12 text-emerald-700 dark:text-emerald-300 border border-emerald-500/25">
+                                      {isFa ? 'ادغام خودکار' : 'Auto-merged'}
+                                    </span>
+                                  )}
+                                </div>
+                                {isUnpickedConflict && (
+                                  <div className="text-[10px] font-normal text-amber-700 dark:text-amber-300">
+                                    {isFa ? 'لطفاً یک مقدار را انتخاب کنید' : 'Please pick one value'}
+                                  </div>
                                 )}
-                                <span>{isFa ? diff.labelFa : diff.labelEn}</span>
                               </div>
                             </td>
 
@@ -474,15 +724,27 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
                               {isDiff ? (
                                 <button
                                   type="button"
+                                  disabled={isBusy}
                                   onClick={() => toggleFieldPick(conflict, diff.field, 'server')}
-                                  className={`w-full text-start px-2.5 py-1.5 rounded-lg border transition-colors bidi-plaintext ${
+                                  data-testid={`conflict-cell-server-${conflict.recordId}-${diff.field}`}
+                                  aria-pressed={pickedSide === 'server'}
+                                  className={`w-full text-start px-2.5 py-1.5 rounded-lg border transition-colors bidi-plaintext flex items-start justify-between gap-2 disabled:opacity-50 ${
                                     pickedSide === 'server'
-                                      ? 'border-sky-600 bg-sky-500/15 text-[var(--text-primary)] font-semibold ring-1 ring-sky-500/30'
-                                      : 'border-transparent hover:border-sky-500/40 bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]'
+                                      ? 'border-sky-600 bg-sky-500/15 text-[var(--text-primary)] font-semibold'
+                                      : 'border-[var(--border-subtle)] hover:border-sky-500/50 bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]'
                                   }`}
-                                  title={isFa ? 'انتخاب مقدار نسخه سرور برای این فیلد' : 'Pick server value for this field'}
+                                  title={
+                                    isFa
+                                      ? 'انتخاب مقدار ثبت‌شده در سرور برای این فیلد'
+                                      : 'Pick server value for this field'
+                                  }
                                 >
-                                  {formatDiffValue(diff.serverValue, isFa)}
+                                  <span className="min-w-0 break-words">
+                                    {formatDiffValue(diff.serverValue, isFa)}
+                                  </span>
+                                  {pickedSide === 'server' && (
+                                    <Check className="w-3.5 h-3.5 text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                                  )}
                                 </button>
                               ) : (
                                 <div className="px-2.5 py-1.5 text-[var(--text-muted)] bidi-plaintext">
@@ -491,20 +753,32 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
                               )}
                             </td>
 
-                            {/* Client Offline Value Cell */}
+                            {/* Current User Value Cell */}
                             <td className="py-1.5 px-2.5 align-top">
                               {isDiff ? (
                                 <button
                                   type="button"
+                                  disabled={isBusy}
                                   onClick={() => toggleFieldPick(conflict, diff.field, 'client')}
-                                  className={`w-full text-start px-2.5 py-1.5 rounded-lg border transition-colors bidi-plaintext ${
+                                  data-testid={`conflict-cell-client-${conflict.recordId}-${diff.field}`}
+                                  aria-pressed={pickedSide === 'client'}
+                                  className={`w-full text-start px-2.5 py-1.5 rounded-lg border transition-colors bidi-plaintext flex items-start justify-between gap-2 disabled:opacity-50 ${
                                     pickedSide === 'client'
-                                      ? 'border-emerald-600 bg-emerald-500/15 text-[var(--text-primary)] font-semibold ring-1 ring-emerald-500/30'
-                                      : 'border-transparent hover:border-emerald-500/40 bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]'
+                                      ? 'border-emerald-600 bg-emerald-500/15 text-[var(--text-primary)] font-semibold'
+                                      : 'border-[var(--border-subtle)] hover:border-emerald-500/50 bg-[var(--bg-canvas)]/70 text-[var(--text-secondary)]'
                                   }`}
-                                  title={isFa ? 'انتخاب مقدار نسخه آفلاین برای این فیلد' : 'Pick your offline value for this field'}
+                                  title={
+                                    isFa
+                                      ? 'انتخاب مقدار تغییریافته شما برای این فیلد'
+                                      : 'Pick your pending value for this field'
+                                  }
                                 >
-                                  {formatDiffValue(diff.clientValue, isFa)}
+                                  <span className="min-w-0 break-words">
+                                    {formatDiffValue(diff.clientValue, isFa)}
+                                  </span>
+                                  {pickedSide === 'client' && (
+                                    <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                                  )}
                                 </button>
                               ) : (
                                 <div className="px-2.5 py-1.5 text-[var(--text-muted)] bidi-plaintext">
@@ -529,7 +803,11 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
                       }
                       className="text-[11px] font-medium text-[var(--text-secondary)] hover:text-[var(--accent-primary)] inline-flex items-center gap-1"
                     >
-                      {showSame ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                      {showSame ? (
+                        <ChevronUp className="w-3.5 h-3.5" />
+                      ) : (
+                        <ChevronDown className="w-3.5 h-3.5" />
+                      )}
                       <span>
                         {showSame
                           ? isFa
@@ -558,41 +836,46 @@ export const ConflictDiffModal: React.FC<ConflictDiffModalProps> = ({
             ) : (
               <span className="text-[var(--text-secondary)] tabular-nums">
                 {isFa
-                  ? `تصمیم‌گیری‌شده: ${decidedCount.toLocaleString('fa-IR')} از ${conflicts.length.toLocaleString('fa-IR')} رکورد`
-                  : `Resolved: ${decidedCount} of ${conflicts.length} record(s)`}
+                  ? `آماده ثبت: ${decidedCount.toLocaleString('fa-IR')} از ${conflicts.length.toLocaleString('fa-IR')} مورد`
+                  : `Ready to commit: ${decidedCount} of ${conflicts.length} item(s)`}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={onClose}
-              disabled={submitting}
-              className="h-9 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-medium text-[var(--text-primary)]"
+              disabled={isBusy}
+              data-testid="conflict-defer-btn"
+              className="h-9 px-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-medium text-[var(--text-primary)] disabled:opacity-50"
             >
-              {isFa ? 'انصراف' : 'Cancel'}
+              {isFa ? 'تصمیم‌گیری بعداً' : 'Decide Later'}
             </button>
             <button
               type="button"
-              disabled={submitting || !allDecided}
-              onClick={() => void handleSubmitResolutions()}
+              disabled={isBusy || decidedCount === 0}
+              onClick={() => void commitResolutions(readyConflicts)}
               data-testid="conflict-resolve-submit"
-              className="h-9 px-5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-2 disabled:opacity-50 shadow-sm"
+              className="h-9 px-5 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-2 disabled:opacity-50"
             >
-              {submitting ? (
+              {submittingBatch ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <CheckCircle2 className="w-4 h-4" />
               )}
               <span>
-                {submitting
+                {submittingBatch
                   ? isFa
                     ? 'در حال ثبت و همگام‌سازی...'
                     : 'Applying resolutions...'
-                  : isFa
-                    ? 'ثبت نهایی رفع تعارض‌ها'
-                    : 'Commit Conflict Resolutions'}
+                  : allDecided
+                    ? isFa
+                      ? `تأیید و ثبت همه موارد (${conflicts.length.toLocaleString('fa-IR')})`
+                      : `Confirm All (${conflicts.length})`
+                    : isFa
+                      ? `تأیید موارد انتخاب‌شده (${decidedCount.toLocaleString('fa-IR')})`
+                      : `Confirm Selected (${decidedCount})`}
               </span>
             </button>
           </div>

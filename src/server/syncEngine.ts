@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import type { Pool } from 'pg';
+import { computeThreeWayMerge } from '../shared/offlineSync.ts';
 import type { AuditLogEntry, UserAccount } from '../shared/types.ts';
 import { withTransaction } from './db.ts';
 import { extractAttachmentsInRecord } from './fileStorage.ts';
@@ -26,7 +27,9 @@ export interface SyncMutationInput {
   recordId: string;
   action: SyncAction;
   baseVersion: number;
+  baseData?: unknown;
   data?: unknown;
+  clientUpdatedAt?: string;
 }
 
 export interface SyncConflictItem {
@@ -34,9 +37,18 @@ export interface SyncConflictItem {
   recordId: string;
   serverVersion: number;
   clientVersion: number;
+  baseData?: unknown;
   serverData: unknown;
   clientData: unknown;
   serverDeleted?: boolean;
+  conflictingFields?: string[];
+  autoMergedFields?: string[];
+  serverUpdatedBy?: string | null;
+  serverUpdatedByName?: string | null;
+  serverUpdatedAt?: string | null;
+  clientUpdatedBy?: string | null;
+  clientUpdatedByName?: string | null;
+  clientUpdatedAt?: string | null;
 }
 
 export interface SyncAppliedItem {
@@ -44,7 +56,10 @@ export interface SyncAppliedItem {
   recordId: string;
   action: SyncAction;
   version: number;
+  newVersion: number;
   data: unknown;
+  autoMerged?: boolean;
+  autoMergedFields?: string[];
 }
 
 export interface SyncResult {
@@ -71,6 +86,7 @@ export interface SyncResolvedItem {
   recordId: string;
   choice: SyncResolutionChoice;
   version: number;
+  newVersion: number;
   data: unknown;
 }
 
@@ -83,12 +99,18 @@ export interface SyncResolveResult {
   resolvedAt: string;
 }
 
+export type EditorNameResolver = (
+  username: string | null | undefined,
+) => Promise<string | null> | string | null;
+
 interface NormalizedMutation {
   collection: ProjectCollectionName;
   recordId: string;
   action: SyncAction;
   baseVersion: number;
+  baseData: unknown;
   data: unknown;
+  clientUpdatedAt?: string;
 }
 
 interface NormalizedResolution {
@@ -97,6 +119,15 @@ interface NormalizedResolution {
   choice: SyncResolutionChoice;
   expectedServerVersion?: number;
   data: unknown;
+}
+
+function toIsoTimestamp(val: string | Date | null | undefined): string | null {
+  if (!val) return null;
+  if (val instanceof Date) {
+    return Number.isNaN(val.getTime()) ? null : val.toISOString();
+  }
+  const str = String(val).trim();
+  return str || null;
 }
 
 function validateCollectionAndRecordId(
@@ -169,12 +200,22 @@ function normalizeMutations(
         400,
       );
     }
+    const baseData =
+      m.baseData && typeof m.baseData === 'object' && !Array.isArray(m.baseData)
+        ? m.baseData
+        : undefined;
+    const clientUpdatedAt =
+      typeof m.clientUpdatedAt === 'string' && m.clientUpdatedAt.trim()
+        ? m.clientUpdatedAt.trim()
+        : undefined;
     return {
       collection,
       recordId,
       action,
       baseVersion,
+      baseData,
       data: action === 'upsert' ? m.data : null,
+      clientUpdatedAt,
     };
   });
 }
@@ -291,12 +332,194 @@ function readCurrentInMemoryRecord(
   return found ? JSON.parse(JSON.stringify(found)) : null;
 }
 
+function readTimestampFromRecordData(data: unknown): string | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const obj = data as Record<string, unknown>;
+  const raw = obj.updatedAt || obj.createdAt;
+  return typeof raw === 'string' && raw.trim() ? raw.trim() : null;
+}
+
+async function resolveDisplayNameWithFallback(
+  username: string | null | undefined,
+  targetStore: SamaanStore,
+  resolveEditorName?: EditorNameResolver,
+  cache?: Map<string, string | null>,
+): Promise<string | null> {
+  const clean = String(username || '').trim();
+  if (!clean) return null;
+  const lower = clean.toLowerCase();
+  if (lower === 'system' || lower === 'json_migration') {
+    return null;
+  }
+
+  if (cache?.has(lower)) {
+    return cache.get(lower) ?? null;
+  }
+
+  let resolved: string | null = null;
+  if (resolveEditorName) {
+    try {
+      const fromResolver = await resolveEditorName(clean);
+      if (fromResolver && String(fromResolver).trim()) {
+        resolved = String(fromResolver).trim();
+      }
+    } catch {
+      // Fall through to project store lookup
+    }
+  }
+
+  if (!resolved) {
+    const matched = targetStore.db.users.find(
+      (u) =>
+        u.username?.toLowerCase() === lower ||
+        u.id?.toLowerCase() === lower ||
+        u.email?.toLowerCase() === lower,
+    );
+    if (matched?.fullName?.trim()) {
+      resolved = matched.fullName.trim();
+    }
+  }
+
+  cache?.set(lower, resolved);
+  return resolved;
+}
+
+async function enrichConflictsWithAttribution(
+  conflicts: SyncConflictItem[],
+  targetStore: SamaanStore,
+  actorUser: UserAccount,
+  resolveEditorName?: EditorNameResolver,
+): Promise<void> {
+  if (conflicts.length === 0) return;
+  const cache = new Map<string, string | null>();
+  for (const conflict of conflicts) {
+    if (!conflict.serverUpdatedByName && conflict.serverUpdatedBy) {
+      conflict.serverUpdatedByName = await resolveDisplayNameWithFallback(
+        conflict.serverUpdatedBy,
+        targetStore,
+        resolveEditorName,
+        cache,
+      );
+    }
+    if (!conflict.clientUpdatedBy) {
+      conflict.clientUpdatedBy = actorUser.username;
+    }
+    if (!conflict.clientUpdatedByName) {
+      conflict.clientUpdatedByName = actorUser.fullName || actorUser.username;
+    }
+  }
+}
+
 /**
- * Executes a conflict-aware offline sync batch atomically.
+ * Evaluates a version mismatch between server and client:
+ * - If both sides are active upserts and a lightweight `baseData` ancestor exists, performs a
+ *   deterministic 3-way merge. Non-overlapping edits auto-merge silently!
+ * - If both sides are active upserts with identical field values (even without `baseData`),
+ *   recognizes convergence without raising a false conflict.
+ * - Otherwise returns a conflict descriptor with exact `conflictingFields` and `autoMergedFields`.
+ */
+function evaluateVersionMismatch(params: {
+  mut: NormalizedMutation;
+  serverVersion: number;
+  serverData: unknown;
+  serverDeleted: boolean;
+  serverUpdatedBy: string | null;
+  serverUpdatedAt: string | null;
+  actorUser: UserAccount;
+  syncedAt: string;
+}):
+  | { kind: 'auto_merge'; mergedData: Record<string, unknown>; autoMergedFields: string[] }
+  | { kind: 'converged'; serverData: unknown }
+  | { kind: 'conflict'; conflict: SyncConflictItem } {
+  const {
+    mut,
+    serverVersion,
+    serverData,
+    serverDeleted,
+    serverUpdatedBy,
+    serverUpdatedAt,
+    actorUser,
+    syncedAt,
+  } = params;
+
+  const serverIsObject =
+    !serverDeleted &&
+    Boolean(serverData && typeof serverData === 'object' && !Array.isArray(serverData));
+  const clientIsObject =
+    mut.action === 'upsert' &&
+    Boolean(mut.data && typeof mut.data === 'object' && !Array.isArray(mut.data));
+
+  if (serverIsObject && clientIsObject) {
+    const mergeResult = computeThreeWayMerge(mut.baseData, serverData, mut.data);
+    if (!mergeResult.hasConflicts) {
+      if (mergeResult.autoMergedFields.length === 0) {
+        return { kind: 'converged', serverData };
+      }
+      return {
+        kind: 'auto_merge',
+        mergedData: mergeResult.mergedData,
+        autoMergedFields: mergeResult.autoMergedFields,
+      };
+    }
+
+    return {
+      kind: 'conflict',
+      conflict: {
+        collection: mut.collection,
+        recordId: mut.recordId,
+        serverVersion,
+        clientVersion: mut.baseVersion,
+        baseData: mut.baseData,
+        serverData,
+        clientData: mut.data,
+        serverDeleted: false,
+        conflictingFields: mergeResult.conflictingFields,
+        autoMergedFields: mergeResult.autoMergedFields,
+        serverUpdatedBy,
+        serverUpdatedAt: serverUpdatedAt || readTimestampFromRecordData(serverData),
+        clientUpdatedBy: actorUser.username,
+        clientUpdatedByName: actorUser.fullName || actorUser.username,
+        clientUpdatedAt: mut.clientUpdatedAt || readTimestampFromRecordData(mut.data) || syncedAt,
+      },
+    };
+  }
+
+  // Delete vs delete already converged
+  if (serverDeleted && mut.action === 'delete') {
+    return { kind: 'converged', serverData: null };
+  }
+
+  const fallbackMerge = computeThreeWayMerge(mut.baseData, serverData, mut.data);
+  return {
+    kind: 'conflict',
+    conflict: {
+      collection: mut.collection,
+      recordId: mut.recordId,
+      serverVersion,
+      clientVersion: mut.baseVersion,
+      baseData: mut.baseData,
+      serverData: serverDeleted ? null : serverData,
+      clientData: mut.action === 'delete' ? null : mut.data,
+      serverDeleted,
+      conflictingFields: fallbackMerge.conflictingFields,
+      autoMergedFields: fallbackMerge.autoMergedFields,
+      serverUpdatedBy,
+      serverUpdatedAt: serverUpdatedAt || readTimestampFromRecordData(serverData),
+      clientUpdatedBy: actorUser.username,
+      clientUpdatedByName: actorUser.fullName || actorUser.username,
+      clientUpdatedAt: mut.clientUpdatedAt || readTimestampFromRecordData(mut.data) || syncedAt,
+    },
+  };
+}
+
+/**
+ * Executes a conflict-aware sync batch atomically with 3-way non-overlapping field auto-merge
+ * and user-attributed conflict reporting.
  * - In PostgreSQL mode: runs inside a single transaction with `SELECT ... FOR UPDATE`,
- *   compares `baseVersion` vs `project_records.version`, commits non-conflicting mutations
- *   (incrementing `version`), and returns exact conflicts without overwriting server data.
- * - Keeps in-memory `targetStore` and `recordVersions` strictly synchronized after commit.
+ *   compares `baseVersion` vs `project_records.version`, auto-merges non-overlapping fields when
+ *   `baseData` proves no shared field collided, commits cleanly, and returns user-attributed
+ *   conflicts only when overlapping fields (or delete-vs-edit) require explicit confirmation.
+ * - Keeps in-memory `targetStore`, `recordVersions`, and `recordMeta` strictly synchronized.
  */
 export async function executeProjectSync(params: {
   projectId: string;
@@ -305,8 +528,10 @@ export async function executeProjectSync(params: {
   actorUser: UserAccount;
   poolOverride?: Pool;
   uploadsRootDir?: string;
+  resolveEditorName?: EditorNameResolver;
 }): Promise<SyncResult> {
-  const { projectId, targetStore, actorUser, poolOverride, uploadsRootDir } = params;
+  const { projectId, targetStore, actorUser, poolOverride, uploadsRootDir, resolveEditorName } =
+    params;
   const normalized = normalizeMutations(params.mutations, actorUser);
   const syncedAt = new Date().toISOString();
 
@@ -325,7 +550,6 @@ export async function executeProjectSync(params: {
   const touchedCollections = new Set<ProjectCollectionName>();
 
   if (targetStore.storageMode === 'postgres') {
-    // Ensure any prior in-flight HTTP writes on this project store have committed first
     await targetStore.awaitFlush();
 
     await withTransaction(async (client) => {
@@ -341,7 +565,6 @@ export async function executeProjectSync(params: {
       }
 
       if (!hasDuplicateKeyInBatch) {
-        // Fast path: 1 bulk parameterized SELECT FOR UPDATE + 1 bulk upsert + optional bulk deletes
         const reqCols = normalized.map((m) => m.collection);
         const reqIds = normalized.map((m) => m.recordId);
 
@@ -351,8 +574,10 @@ export async function executeProjectSync(params: {
           data: unknown;
           version: number;
           deleted_at: string | Date | null;
+          updated_by?: string | null;
+          updated_at?: string | Date | null;
         }>(
-          `SELECT r.collection_name, r.record_id, r.data, r.version, r.deleted_at
+          `SELECT r.collection_name, r.record_id, r.data, r.version, r.deleted_at, r.updated_by, r.updated_at
            FROM project_records r
            JOIN UNNEST($2::text[], $3::text[]) AS k(collection_name, record_id)
              ON r.collection_name = k.collection_name AND r.record_id = k.record_id
@@ -363,13 +588,21 @@ export async function executeProjectSync(params: {
 
         const existingMap = new Map<
           string,
-          { data: unknown; version: number; deleted_at: string | Date | null }
+          {
+            data: unknown;
+            version: number;
+            deleted_at: string | Date | null;
+            updated_by: string | null;
+            updated_at: string | null;
+          }
         >();
         for (const row of existingRes.rows) {
           existingMap.set(`${row.collection_name}:${row.record_id}`, {
             data: row.data,
             version: Number(row.version),
             deleted_at: row.deleted_at,
+            updated_by: row.updated_by ? String(row.updated_by).trim() : null,
+            updated_at: toIsoTimestamp(row.updated_at),
           });
         }
 
@@ -378,6 +611,8 @@ export async function executeProjectSync(params: {
           recordId: string;
           prepared: unknown;
           fallbackVersion: number;
+          autoMerged?: boolean;
+          autoMergedFields?: string[];
         }> = [];
         const deletesExistingToRun: Array<{
           collection: ProjectCollectionName;
@@ -394,15 +629,48 @@ export async function executeProjectSync(params: {
           const serverVersion = existingRow ? existingRow.version : 0;
 
           if (serverVersion !== mut.baseVersion) {
-            conflicts.push({
-              collection: mut.collection,
-              recordId: mut.recordId,
+            const storeMeta = targetStore.getRecordMeta(mut.collection, mut.recordId);
+            const evaluation = evaluateVersionMismatch({
+              mut,
               serverVersion,
-              clientVersion: mut.baseVersion,
               serverData: existingRow && !existingRow.deleted_at ? existingRow.data : null,
-              clientData: mut.action === 'delete' ? null : mut.data,
               serverDeleted: Boolean(existingRow?.deleted_at),
+              serverUpdatedBy: existingRow?.updated_by || storeMeta?.updatedBy || null,
+              serverUpdatedAt: existingRow?.updated_at || storeMeta?.updatedAt || null,
+              actorUser,
+              syncedAt,
             });
+
+            if (evaluation.kind === 'converged') {
+              applied.push({
+                collection: mut.collection,
+                recordId: mut.recordId,
+                action: mut.action,
+                version: serverVersion,
+                newVersion: serverVersion,
+                data: evaluation.serverData,
+              });
+              continue;
+            }
+            if (evaluation.kind === 'auto_merge') {
+              const prepared = prepareUpsertPayload(
+                projectId,
+                mut.collection,
+                mut.recordId,
+                evaluation.mergedData,
+                uploadsRootDir,
+              );
+              upsertsToRun.push({
+                collection: mut.collection,
+                recordId: mut.recordId,
+                prepared,
+                fallbackVersion: serverVersion + 1,
+                autoMerged: true,
+                autoMergedFields: evaluation.autoMergedFields,
+              });
+              continue;
+            }
+            conflicts.push(evaluation.conflict);
             continue;
           }
 
@@ -466,7 +734,11 @@ export async function executeProjectSync(params: {
               recordId: u.recordId,
               action: 'upsert',
               version: nextVersion,
+              newVersion: nextVersion,
               data: u.prepared,
+              ...(u.autoMerged
+                ? { autoMerged: true, autoMergedFields: u.autoMergedFields }
+                : {}),
             });
             touchedCollections.add(u.collection);
           }
@@ -501,6 +773,7 @@ export async function executeProjectSync(params: {
               recordId: d.recordId,
               action: 'delete',
               version: nextVersion,
+              newVersion: nextVersion,
               data: null,
             });
             touchedCollections.add(d.collection);
@@ -532,6 +805,7 @@ export async function executeProjectSync(params: {
               recordId: d.recordId,
               action: 'delete',
               version: nextVersion,
+              newVersion: nextVersion,
               data: null,
             });
             touchedCollections.add(d.collection);
@@ -540,14 +814,16 @@ export async function executeProjectSync(params: {
         return;
       }
 
-      // Sequential fallback only when a single batch intentionally contains duplicate keys
+      // Sequential fallback when a single batch intentionally contains duplicate keys
       for (const mut of normalized) {
         const existingRes = await client.query<{
           data: unknown;
           version: number;
           deleted_at: string | Date | null;
+          updated_by?: string | null;
+          updated_at?: string | Date | null;
         }>(
-          `SELECT data, version, deleted_at
+          `SELECT data, version, deleted_at, updated_by, updated_at
            FROM project_records
            WHERE project_id = $1 AND collection_name = $2 AND record_id = $3
            FOR UPDATE`,
@@ -557,17 +833,44 @@ export async function executeProjectSync(params: {
         const existingRow = existingRes.rows[0];
         const serverVersion = existingRow ? Number(existingRow.version) : 0;
 
+        let payloadToUpsert = mut.data;
+        let autoMerged = false;
+        let autoMergedFields: string[] | undefined;
+
         if (serverVersion !== mut.baseVersion) {
-          conflicts.push({
-            collection: mut.collection,
-            recordId: mut.recordId,
+          const storeMeta = targetStore.getRecordMeta(mut.collection, mut.recordId);
+          const evaluation = evaluateVersionMismatch({
+            mut,
             serverVersion,
-            clientVersion: mut.baseVersion,
             serverData: existingRow && !existingRow.deleted_at ? existingRow.data : null,
-            clientData: mut.action === 'delete' ? null : mut.data,
             serverDeleted: Boolean(existingRow?.deleted_at),
+            serverUpdatedBy:
+              (existingRow?.updated_by ? String(existingRow.updated_by).trim() : null) ||
+              storeMeta?.updatedBy ||
+              null,
+            serverUpdatedAt: toIsoTimestamp(existingRow?.updated_at) || storeMeta?.updatedAt || null,
+            actorUser,
+            syncedAt,
           });
-          continue;
+
+          if (evaluation.kind === 'converged') {
+            applied.push({
+              collection: mut.collection,
+              recordId: mut.recordId,
+              action: mut.action,
+              version: serverVersion,
+              newVersion: serverVersion,
+              data: evaluation.serverData,
+            });
+            continue;
+          }
+          if (evaluation.kind === 'conflict') {
+            conflicts.push(evaluation.conflict);
+            continue;
+          }
+          payloadToUpsert = evaluation.mergedData;
+          autoMerged = true;
+          autoMergedFields = evaluation.autoMergedFields;
         }
 
         if (mut.action === 'upsert') {
@@ -575,7 +878,7 @@ export async function executeProjectSync(params: {
             projectId,
             mut.collection,
             mut.recordId,
-            mut.data,
+            payloadToUpsert,
             uploadsRootDir,
           );
           const res = await client.query<{ version: number }>(
@@ -596,7 +899,9 @@ export async function executeProjectSync(params: {
             recordId: mut.recordId,
             action: 'upsert',
             version: nextVersion,
+            newVersion: nextVersion,
             data: prepared,
+            ...(autoMerged ? { autoMerged: true, autoMergedFields } : {}),
           });
           touchedCollections.add(mut.collection);
         } else {
@@ -627,6 +932,7 @@ export async function executeProjectSync(params: {
             recordId: mut.recordId,
             action: 'delete',
             version: nextVersion,
+            newVersion: nextVersion,
             data: null,
           });
           touchedCollections.add(mut.collection);
@@ -634,22 +940,25 @@ export async function executeProjectSync(params: {
       }
     }, poolOverride);
 
-    // Mirror committed PostgreSQL mutations into in-memory SamaanStore cache
     for (const item of applied) {
+      const meta = { updatedBy: actorUser.username, updatedAt: syncedAt };
       if (item.action === 'upsert') {
         targetStore.applyCommittedSyncUpsert(
           item.collection,
           item.recordId,
           item.data,
           item.version,
+          meta,
         );
       } else {
-        targetStore.applyCommittedSyncDelete(item.collection, item.recordId, item.version);
+        targetStore.applyCommittedSyncDelete(item.collection, item.recordId, item.version, meta);
       }
     }
     if (touchedCollections.size > 0) {
       targetStore.finalizeSyncRefresh(touchedCollections);
     }
+
+    await enrichConflictsWithAttribution(conflicts, targetStore, actorUser, resolveEditorName);
 
     return {
       ok: conflicts.length === 0,
@@ -660,48 +969,82 @@ export async function executeProjectSync(params: {
     };
   }
 
-  // JSON fallback mode: identical optimistic version-checking semantics
+  // JSON fallback mode: identical optimistic version-checking + 3-way auto-merge semantics
   for (const mut of normalized) {
     const serverVersion = targetStore.getRecordVersion(mut.collection, mut.recordId);
     const currentData = readCurrentInMemoryRecord(targetStore, mut.collection, mut.recordId);
+    const serverDeleted = serverVersion > 0 && currentData === null;
+    let payloadToUpsert = mut.data;
+    let autoMerged = false;
+    let autoMergedFields: string[] | undefined;
 
     if (serverVersion !== mut.baseVersion) {
-      conflicts.push({
-        collection: mut.collection,
-        recordId: mut.recordId,
+      const storeMeta = targetStore.getRecordMeta(mut.collection, mut.recordId);
+      const evaluation = evaluateVersionMismatch({
+        mut,
         serverVersion,
-        clientVersion: mut.baseVersion,
         serverData: currentData,
-        clientData: mut.action === 'delete' ? null : mut.data,
-        serverDeleted: serverVersion > 0 && currentData === null,
+        serverDeleted,
+        serverUpdatedBy: storeMeta?.updatedBy || null,
+        serverUpdatedAt: storeMeta?.updatedAt || readTimestampFromRecordData(currentData),
+        actorUser,
+        syncedAt,
       });
-      continue;
+
+      if (evaluation.kind === 'converged') {
+        applied.push({
+          collection: mut.collection,
+          recordId: mut.recordId,
+          action: mut.action,
+          version: serverVersion,
+          newVersion: serverVersion,
+          data: evaluation.serverData,
+        });
+        continue;
+      }
+      if (evaluation.kind === 'conflict') {
+        conflicts.push(evaluation.conflict);
+        continue;
+      }
+      payloadToUpsert = evaluation.mergedData;
+      autoMerged = true;
+      autoMergedFields = evaluation.autoMergedFields;
     }
 
     const nextVersion = serverVersion + 1;
+    const meta = { updatedBy: actorUser.username, updatedAt: syncedAt };
     if (mut.action === 'upsert') {
       const prepared = prepareUpsertPayload(
         projectId,
         mut.collection,
         mut.recordId,
-        mut.data,
+        payloadToUpsert,
         uploadsRootDir,
       );
-      targetStore.applyCommittedSyncUpsert(mut.collection, mut.recordId, prepared, nextVersion);
+      targetStore.applyCommittedSyncUpsert(
+        mut.collection,
+        mut.recordId,
+        prepared,
+        nextVersion,
+        meta,
+      );
       applied.push({
         collection: mut.collection,
         recordId: mut.recordId,
         action: 'upsert',
         version: nextVersion,
+        newVersion: nextVersion,
         data: prepared,
+        ...(autoMerged ? { autoMerged: true, autoMergedFields } : {}),
       });
     } else {
-      targetStore.applyCommittedSyncDelete(mut.collection, mut.recordId, nextVersion);
+      targetStore.applyCommittedSyncDelete(mut.collection, mut.recordId, nextVersion, meta);
       applied.push({
         collection: mut.collection,
         recordId: mut.recordId,
         action: 'delete',
         version: nextVersion,
+        newVersion: nextVersion,
         data: null,
       });
     }
@@ -711,6 +1054,8 @@ export async function executeProjectSync(params: {
   if (touchedCollections.size > 0) {
     targetStore.finalizeSyncRefresh(touchedCollections);
   }
+
+  await enrichConflictsWithAttribution(conflicts, targetStore, actorUser, resolveEditorName);
 
   return {
     ok: conflicts.length === 0,
@@ -723,7 +1068,8 @@ export async function executeProjectSync(params: {
 
 /**
  * Atomically commits user-chosen conflict resolutions (`use_client`, `use_server`, `use_merged`,
- * or `delete`) inside a PostgreSQL transaction and records a sync conflict-resolution audit log entry.
+ * or `delete`) — supporting both single-item and multi-item confirmations — and records a
+ * detailed audit log entry.
  */
 export async function executeProjectSyncResolve(params: {
   projectId: string;
@@ -732,8 +1078,10 @@ export async function executeProjectSyncResolve(params: {
   actorUser: UserAccount;
   poolOverride?: Pool;
   uploadsRootDir?: string;
+  resolveEditorName?: EditorNameResolver;
 }): Promise<SyncResolveResult> {
-  const { projectId, targetStore, actorUser, poolOverride, uploadsRootDir } = params;
+  const { projectId, targetStore, actorUser, poolOverride, uploadsRootDir, resolveEditorName } =
+    params;
   const normalized = normalizeResolutions(params.resolutions, actorUser);
   const resolvedAt = new Date().toISOString();
 
@@ -764,8 +1112,10 @@ export async function executeProjectSyncResolve(params: {
           data: unknown;
           version: number;
           deleted_at: string | Date | null;
+          updated_by?: string | null;
+          updated_at?: string | Date | null;
         }>(
-          `SELECT data, version, deleted_at
+          `SELECT data, version, deleted_at, updated_by, updated_at
            FROM project_records
            WHERE project_id = $1 AND collection_name = $2 AND record_id = $3
            FOR UPDATE`,
@@ -778,14 +1128,30 @@ export async function executeProjectSyncResolve(params: {
           item.expectedServerVersion !== undefined &&
           serverVersion !== item.expectedServerVersion
         ) {
+          const storeMeta = targetStore.getRecordMeta(item.collection, item.recordId);
+          const serverData = existingRow && !existingRow.deleted_at ? existingRow.data : null;
+          const mergeCheck = computeThreeWayMerge(null, serverData, item.data);
           conflicts.push({
             collection: item.collection,
             recordId: item.recordId,
             serverVersion,
             clientVersion: item.expectedServerVersion,
-            serverData: existingRow && !existingRow.deleted_at ? existingRow.data : null,
+            serverData,
             clientData: item.data,
             serverDeleted: Boolean(existingRow?.deleted_at),
+            conflictingFields: mergeCheck.conflictingFields,
+            autoMergedFields: [],
+            serverUpdatedBy:
+              (existingRow?.updated_by ? String(existingRow.updated_by).trim() : null) ||
+              storeMeta?.updatedBy ||
+              null,
+            serverUpdatedAt:
+              toIsoTimestamp(existingRow?.updated_at) ||
+              storeMeta?.updatedAt ||
+              readTimestampFromRecordData(serverData),
+            clientUpdatedBy: actorUser.username,
+            clientUpdatedByName: actorUser.fullName || actorUser.username,
+            clientUpdatedAt: resolvedAt,
           });
           continue;
         }
@@ -796,6 +1162,7 @@ export async function executeProjectSyncResolve(params: {
             recordId: item.recordId,
             choice: 'use_server',
             version: serverVersion,
+            newVersion: serverVersion,
             data: existingRow && !existingRow.deleted_at ? existingRow.data : null,
           });
           continue;
@@ -829,6 +1196,7 @@ export async function executeProjectSyncResolve(params: {
             recordId: item.recordId,
             choice: 'delete',
             version: nextVersion,
+            newVersion: nextVersion,
             data: null,
           });
           touchedCollections.add(item.collection);
@@ -860,6 +1228,7 @@ export async function executeProjectSyncResolve(params: {
           recordId: item.recordId,
           choice: item.choice,
           version: nextVersion,
+          newVersion: nextVersion,
           data: prepared,
         });
         touchedCollections.add(item.collection);
@@ -872,7 +1241,7 @@ export async function executeProjectSyncResolve(params: {
       const detailsText = Object.entries(countsByChoice)
         .map(([k, v]) => `${k}:${v}`)
         .join('، ');
-      auditEntry.summary = `رفع تعارض همگام‌سازی آفلاین برای ${resolved.length} رکورد (${detailsText || 'بدون تغییر'})`;
+      auditEntry.summary = `رفع تعارض همگام‌سازی همزمان برای ${resolved.length} رکورد (${detailsText || 'بدون تغییر'})`;
 
       const auditRes = await client.query<{ version: number }>(
         `INSERT INTO project_records (project_id, collection_name, record_id, data, version, updated_at, updated_by, deleted_at)
@@ -884,21 +1253,25 @@ export async function executeProjectSyncResolve(params: {
       touchedCollections.add('auditLogs');
     }, poolOverride);
 
+    const meta = { updatedBy: actorUser.username, updatedAt: resolvedAt };
     for (const item of resolved) {
       if (item.choice === 'use_server') continue;
       if (item.choice === 'delete') {
-        targetStore.applyCommittedSyncDelete(item.collection, item.recordId, item.version);
+        targetStore.applyCommittedSyncDelete(item.collection, item.recordId, item.version, meta);
       } else {
         targetStore.applyCommittedSyncUpsert(
           item.collection,
           item.recordId,
           item.data,
           item.version,
+          meta,
         );
       }
     }
-    targetStore.applyCommittedSyncUpsert('auditLogs', auditEntry.id, auditEntry, auditVersion);
+    targetStore.applyCommittedSyncUpsert('auditLogs', auditEntry.id, auditEntry, auditVersion, meta);
     targetStore.finalizeSyncRefresh(touchedCollections);
+
+    await enrichConflictsWithAttribution(conflicts, targetStore, actorUser, resolveEditorName);
 
     return {
       ok: conflicts.length === 0,
@@ -911,6 +1284,7 @@ export async function executeProjectSyncResolve(params: {
   }
 
   // JSON fallback mode
+  const meta = { updatedBy: actorUser.username, updatedAt: resolvedAt };
   for (const item of normalized) {
     const serverVersion = targetStore.getRecordVersion(item.collection, item.recordId);
     const currentData = readCurrentInMemoryRecord(targetStore, item.collection, item.recordId);
@@ -919,6 +1293,8 @@ export async function executeProjectSyncResolve(params: {
       item.expectedServerVersion !== undefined &&
       serverVersion !== item.expectedServerVersion
     ) {
+      const storeMeta = targetStore.getRecordMeta(item.collection, item.recordId);
+      const mergeCheck = computeThreeWayMerge(null, currentData, item.data);
       conflicts.push({
         collection: item.collection,
         recordId: item.recordId,
@@ -927,6 +1303,13 @@ export async function executeProjectSyncResolve(params: {
         serverData: currentData,
         clientData: item.data,
         serverDeleted: serverVersion > 0 && currentData === null,
+        conflictingFields: mergeCheck.conflictingFields,
+        autoMergedFields: [],
+        serverUpdatedBy: storeMeta?.updatedBy || null,
+        serverUpdatedAt: storeMeta?.updatedAt || readTimestampFromRecordData(currentData),
+        clientUpdatedBy: actorUser.username,
+        clientUpdatedByName: actorUser.fullName || actorUser.username,
+        clientUpdatedAt: resolvedAt,
       });
       continue;
     }
@@ -937,6 +1320,7 @@ export async function executeProjectSyncResolve(params: {
         recordId: item.recordId,
         choice: 'use_server',
         version: serverVersion,
+        newVersion: serverVersion,
         data: currentData,
       });
       continue;
@@ -944,12 +1328,13 @@ export async function executeProjectSyncResolve(params: {
 
     const nextVersion = serverVersion + 1;
     if (item.choice === 'delete') {
-      targetStore.applyCommittedSyncDelete(item.collection, item.recordId, nextVersion);
+      targetStore.applyCommittedSyncDelete(item.collection, item.recordId, nextVersion, meta);
       resolved.push({
         collection: item.collection,
         recordId: item.recordId,
         choice: 'delete',
         version: nextVersion,
+        newVersion: nextVersion,
         data: null,
       });
     } else {
@@ -960,12 +1345,19 @@ export async function executeProjectSyncResolve(params: {
         item.data,
         uploadsRootDir,
       );
-      targetStore.applyCommittedSyncUpsert(item.collection, item.recordId, prepared, nextVersion);
+      targetStore.applyCommittedSyncUpsert(
+        item.collection,
+        item.recordId,
+        prepared,
+        nextVersion,
+        meta,
+      );
       resolved.push({
         collection: item.collection,
         recordId: item.recordId,
         choice: item.choice,
         version: nextVersion,
+        newVersion: nextVersion,
         data: prepared,
       });
     }
@@ -979,11 +1371,13 @@ export async function executeProjectSyncResolve(params: {
   const detailsText = Object.entries(countsByChoice)
     .map(([k, v]) => `${k}:${v}`)
     .join('، ');
-  auditEntry.summary = `رفع تعارض همگام‌سازی آفلاین برای ${resolved.length} رکورد (${detailsText || 'بدون تغییر'})`;
+  auditEntry.summary = `رفع تعارض همگام‌سازی همزمان برای ${resolved.length} رکورد (${detailsText || 'بدون تغییر'})`;
 
-  targetStore.applyCommittedSyncUpsert('auditLogs', auditEntry.id, auditEntry, 1);
+  targetStore.applyCommittedSyncUpsert('auditLogs', auditEntry.id, auditEntry, 1, meta);
   touchedCollections.add('auditLogs');
   targetStore.finalizeSyncRefresh(touchedCollections);
+
+  await enrichConflictsWithAttribution(conflicts, targetStore, actorUser, resolveEditorName);
 
   return {
     ok: conflicts.length === 0,

@@ -999,7 +999,30 @@ async function startServer() {
     }
   });
 
-  // ---------------- CONFLICT-AWARE OFFLINE SYNC ----------------
+  // ---------------- CONFLICT-AWARE AUTO SYNC & ATTRIBUTION ----------------
+  const createSyncEditorNameResolver = () => {
+    let loadedMap: Map<string, string> | null = null;
+    return async (rawUsername: string | null | undefined): Promise<string | null> => {
+      const clean = String(rawUsername || '').trim().toLowerCase();
+      if (!clean || clean === 'system' || clean === 'json_migration') return null;
+      if (!loadedMap) {
+        loadedMap = new Map<string, string>();
+        try {
+          const allUsers = await authRepository.listAllUsersWithAccess();
+          for (const u of allUsers) {
+            const fullName = `${u.firstName || ''} ${u.lastName || ''}`.trim();
+            if (!fullName) continue;
+            if (u.email) loadedMap.set(u.email.toLowerCase(), fullName);
+            if (u.id) loadedMap.set(u.id.toLowerCase(), fullName);
+          }
+        } catch {
+          // Non-fatal: fallback to project store users
+        }
+      }
+      return loadedMap.get(clean) ?? null;
+    };
+  };
+
   app.post('/api/sync/:projectId', async (req: AuthedRequest, res: Response) => {
     const access = await verifyUserProjectAccess(req, req.params.projectId);
     if (!access.ok) {
@@ -1037,6 +1060,7 @@ async function startServer() {
         targetStore: access.targetStore,
         mutations,
         actorUser: sanitizeUser(access.user),
+        resolveEditorName: createSyncEditorNameResolver(),
       });
       res.json(result);
     } catch (err) {
@@ -1088,6 +1112,7 @@ async function startServer() {
         targetStore: access.targetStore,
         resolutions,
         actorUser: sanitizeUser(access.user),
+        resolveEditorName: createSyncEditorNameResolver(),
       });
       res.json(result);
     } catch (err) {

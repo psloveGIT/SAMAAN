@@ -2,15 +2,23 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   AUTO_BACKUP_INTERVAL_MS,
+  AUTO_SYNC_DEBOUNCE_MS,
+  AUTO_SYNC_PERIODIC_MS,
   LAYER3_MAX_BYTES,
+  LEGACY_EDITOR_FALLBACK_EN,
+  LEGACY_EDITOR_FALLBACK_FA,
   buildMergedRecord,
   capSummaryUnderLimit,
   coalesceSyncMutation,
   computeRecordFieldDiffs,
+  computeThreeWayMerge,
   decryptPayloadAesGcm,
   encryptPayloadAesGcm,
   extractCollectionRecordDiffs,
+  formatEditorAttribution,
+  getSyncRetryDelayMs,
   isAutoBackupDue,
+  sanitizeBaseDataForDiff,
   stripBinaryForTextSummary,
   type QueuedSyncMutation,
 } from './offlineSync.ts';
@@ -247,3 +255,163 @@ test('Web Crypto AES-GCM + PBKDF2 encryption roundtrips and rejects wrong projec
   // Wrong session secret must fail
   await assert.rejects(() => decryptPayloadAesGcm(encrypted, 'wrong-secret', 'proj-mapna-1'));
 });
+
+test('sanitizeBaseDataForDiff strips large base64 attachments while preserving lightweight text/numeric fields', () => {
+  const rawRecord = {
+    id: 'g-heavy',
+    packingListNo: 'PL-777',
+    storageLocation: 'Yard B',
+    grossWeight: 450,
+    itemImage: `data:image/png;base64,${'X'.repeat(50_000)}`,
+    signedScan: {
+      fileName: 'scan.pdf',
+      mimeType: 'application/pdf',
+      dataBase64: 'Y'.repeat(80_000),
+    },
+  };
+
+  const light = sanitizeBaseDataForDiff(rawRecord) as Record<string, unknown>;
+  assert.equal(light.packingListNo, 'PL-777');
+  assert.equal(light.storageLocation, 'Yard B');
+  assert.equal(light.grossWeight, 450);
+  assert.equal(light.itemImage, '[binary-omitted]');
+  assert.equal((light.signedScan as { dataBase64: string }).dataBase64, '[binary-omitted]');
+  assert.ok(JSON.stringify(light).length < 1_000);
+});
+
+test('coalesceSyncMutation preserves original baseData snapshot and updates user attribution across rapid edits', () => {
+  let queue: QueuedSyncMutation[] = [];
+  const originalBase = {
+    id: 'g-10',
+    storageLocation: 'Yard A',
+    notes: 'Initial note',
+    itemImage: `data:image/jpeg;base64,${'Z'.repeat(20_000)}`,
+  };
+
+  queue = coalesceSyncMutation(queue, {
+    projectId: 'p1',
+    collection: 'general',
+    recordId: 'g-10',
+    action: 'upsert',
+    baseVersion: 2,
+    baseData: originalBase,
+    data: { ...originalBase, storageLocation: 'Yard B' },
+    updatedBy: 'op1',
+    updatedByName: 'علی رضایی',
+  });
+
+  // Second rapid edit before sync fires
+  queue = coalesceSyncMutation(queue, {
+    projectId: 'p1',
+    collection: 'general',
+    recordId: 'g-10',
+    action: 'upsert',
+    baseVersion: 3,
+    baseData: { ...originalBase, storageLocation: 'Yard B' },
+    data: { ...originalBase, storageLocation: 'Yard C', notes: 'Updated note' },
+    updatedBy: 'op1',
+    updatedByName: 'علی رضایی',
+  });
+
+  assert.equal(queue.length, 1);
+  assert.equal(queue[0].baseVersion, 2);
+  // Original pre-edit baseData is preserved (with binary stripped!)
+  const storedBase = queue[0].baseData as Record<string, unknown>;
+  assert.equal(storedBase.storageLocation, 'Yard A');
+  assert.equal(storedBase.notes, 'Initial note');
+  assert.equal(storedBase.itemImage, '[binary-omitted]');
+  assert.equal(queue[0].updatedBy, 'op1');
+  assert.equal(queue[0].updatedByName, 'علی رضایی');
+});
+
+test('computeThreeWayMerge auto-merges non-overlapping fields, converges identical edits, and isolates overlapping conflicts', () => {
+  const base = {
+    id: 'g-1',
+    packingListNo: 'PL-100',
+    storageLocation: 'Yard A',
+    notes: 'Original',
+    grossWeight: 500,
+  };
+
+  // Case 1: Non-overlapping edits (server changed storageLocation, client changed notes) -> clean auto-merge
+  const nonOverlapping = computeThreeWayMerge(
+    base,
+    { ...base, storageLocation: 'Warehouse 2' },
+    { ...base, notes: 'Checked by Ali' },
+  );
+  assert.equal(nonOverlapping.hasConflicts, false);
+  assert.equal(nonOverlapping.conflictingFields.length, 0);
+  assert.deepEqual(nonOverlapping.autoMergedFields.sort(), ['notes', 'storageLocation']);
+  assert.equal(nonOverlapping.mergedData.storageLocation, 'Warehouse 2');
+  assert.equal(nonOverlapping.mergedData.notes, 'Checked by Ali');
+  assert.equal(nonOverlapping.mergedData.grossWeight, 500);
+
+  // Case 2: Both users made the exact same edit -> converges with zero conflict
+  const converged = computeThreeWayMerge(
+    base,
+    { ...base, storageLocation: 'Warehouse 2' },
+    { ...base, storageLocation: 'Warehouse 2' },
+  );
+  assert.equal(converged.hasConflicts, false);
+  assert.equal(converged.conflictingFields.length, 0);
+  assert.equal(converged.mergedData.storageLocation, 'Warehouse 2');
+
+  // Case 3: Overlapping edit on storageLocation + non-overlapping edit on notes
+  const partialConflict = computeThreeWayMerge(
+    base,
+    { ...base, storageLocation: 'Hall 1', grossWeight: 520 },
+    { ...base, storageLocation: 'Hall 2', notes: 'Urgent inspection' },
+  );
+  assert.equal(partialConflict.hasConflicts, true);
+  assert.deepEqual(partialConflict.conflictingFields, ['storageLocation']);
+  assert.deepEqual(partialConflict.autoMergedFields.sort(), ['grossWeight', 'notes']);
+
+  // Verify computeRecordFieldDiffs puts conflicting fields first and tags auto-merged fields
+  const orderedDiffs = computeRecordFieldDiffs(
+    { ...base, storageLocation: 'Hall 1', grossWeight: 520 },
+    { ...base, storageLocation: 'Hall 2', notes: 'Urgent inspection' },
+    true,
+    {
+      baseData: base,
+      conflictingFields: partialConflict.conflictingFields,
+      autoMergedFields: partialConflict.autoMergedFields,
+    },
+  );
+  assert.equal(orderedDiffs[0].field, 'storageLocation');
+  assert.equal(orderedDiffs[0].isConflicting, true);
+  const notesDiff = orderedDiffs.find((d) => d.field === 'notes');
+  assert.equal(notesDiff?.isAutoMerged, true);
+  assert.equal(notesDiff?.autoMergedSide, 'client');
+  const weightDiff = orderedDiffs.find((d) => d.field === 'grossWeight');
+  assert.equal(weightDiff?.isAutoMerged, true);
+  assert.equal(weightDiff?.autoMergedSide, 'server');
+
+  // Case 4: Missing baseData -> conservatively flags differing fields as conflicts
+  const noBase = computeThreeWayMerge(
+    undefined,
+    { id: 'g-1', storageLocation: 'Hall 1' },
+    { id: 'g-1', storageLocation: 'Hall 2' },
+  );
+  assert.equal(noBase.hasConflicts, true);
+  assert.deepEqual(noBase.conflictingFields, ['storageLocation']);
+});
+
+test('formatEditorAttribution formats user names cleanly and provides Persian/English fallback for legacy records', () => {
+  assert.equal(formatEditorAttribution('مهندس رضایی', 'rezaei', true), 'مهندس رضایی (rezaei)');
+  assert.equal(formatEditorAttribution('مهندس رضایی', 'مهندس رضایی', true), 'مهندس رضایی');
+  assert.equal(formatEditorAttribution(null, 'operator2', true), 'operator2');
+  assert.equal(formatEditorAttribution(null, null, true), LEGACY_EDITOR_FALLBACK_FA);
+  assert.equal(formatEditorAttribution('', 'system', true), LEGACY_EDITOR_FALLBACK_FA);
+  assert.equal(formatEditorAttribution(undefined, undefined, false), LEGACY_EDITOR_FALLBACK_EN);
+});
+
+test('getSyncRetryDelayMs enforces exponential backoff schedule capped at 60s and valid auto-sync timings', () => {
+  assert.equal(AUTO_SYNC_DEBOUNCE_MS, 1_800);
+  assert.equal(AUTO_SYNC_PERIODIC_MS, 60_000);
+  assert.equal(getSyncRetryDelayMs(0), 5_000);
+  assert.equal(getSyncRetryDelayMs(1), 15_000);
+  assert.equal(getSyncRetryDelayMs(2), 30_000);
+  assert.equal(getSyncRetryDelayMs(3), 60_000);
+  assert.equal(getSyncRetryDelayMs(10), 60_000);
+});
+
