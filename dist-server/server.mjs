@@ -8982,6 +8982,250 @@ var ProjectManager = class {
 var projectManager = new ProjectManager();
 var store = projectManager.getStore("default");
 
+// src/shared/materialEstimation.ts
+function normMatch(val) {
+  return String(val || "").trim().toLowerCase();
+}
+function createEmptyBucket() {
+  return {
+    count: 0,
+    packingQtySum: 0,
+    actualReceivedQty: 0,
+    mapnaStockSum: 0,
+    issuedSum: 0
+  };
+}
+function addDetailedToBucket(bucket, d) {
+  bucket.count += 1;
+  bucket.packingQtySum += d.packingQty ?? 0;
+  if (!d.opiPending) {
+    bucket.actualReceivedQty += d.effectiveActualQty;
+  }
+  bucket.mapnaStockSum += d.mapnaInventory;
+  bucket.issuedSum += (d.gcvDeliveredQty ?? 0) + (d.mivMapnaQty ?? 0) + (d.mivContractorQty ?? 0);
+}
+function addBucketInto(target, source) {
+  if (!source) return;
+  target.count += source.count;
+  target.packingQtySum += source.packingQtySum;
+  target.actualReceivedQty += source.actualReceivedQty;
+  target.mapnaStockSum += source.mapnaStockSum;
+  target.issuedSum += source.issuedSum;
+}
+function enrichMaterialEstimates(records, detailedItems) {
+  if (records.length === 0) return [];
+  const byItemCode = /* @__PURE__ */ new Map();
+  const byMtoRef = /* @__PURE__ */ new Map();
+  const byDesc = /* @__PURE__ */ new Map();
+  let needItemCode = false;
+  let needMtoRef = false;
+  let needDesc = false;
+  for (const rec of records) {
+    if (normMatch(rec.itemCode)) needItemCode = true;
+    else if (normMatch(rec.mtoCode)) needMtoRef = true;
+    else if (normMatch(rec.description)) needDesc = true;
+  }
+  for (let i = 0; i < detailedItems.length; i += 1) {
+    const d = detailedItems[i];
+    if (needItemCode) {
+      const codeKey = normMatch(d.itemCode);
+      if (codeKey) {
+        let b = byItemCode.get(codeKey);
+        if (!b) {
+          b = createEmptyBucket();
+          byItemCode.set(codeKey, b);
+        }
+        addDetailedToBucket(b, d);
+      }
+    }
+    if (needMtoRef) {
+      const mtoKey = normMatch(d.mtoRef);
+      if (mtoKey) {
+        let b = byMtoRef.get(mtoKey);
+        if (!b) {
+          b = createEmptyBucket();
+          byMtoRef.set(mtoKey, b);
+        }
+        addDetailedToBucket(b, d);
+      }
+    }
+    if (needDesc) {
+      const descKey = normMatch(d.description);
+      if (descKey) {
+        let entry = byDesc.get(descKey);
+        if (!entry) {
+          entry = { total: createEmptyBucket(), bySize: /* @__PURE__ */ new Map() };
+          byDesc.set(descKey, entry);
+        }
+        addDetailedToBucket(entry.total, d);
+        const sizeKey = normMatch(d.size);
+        let sizeBucket = entry.bySize.get(sizeKey);
+        if (!sizeBucket) {
+          sizeBucket = createEmptyBucket();
+          entry.bySize.set(sizeKey, sizeBucket);
+        }
+        addDetailedToBucket(sizeBucket, d);
+      }
+    }
+  }
+  return records.map((rec) => {
+    const recItemCode = normMatch(rec.itemCode);
+    const recMtoCode = normMatch(rec.mtoCode);
+    const recDesc = normMatch(rec.description);
+    const recSize = normMatch(rec.size);
+    let bucket;
+    if (recItemCode) {
+      bucket = byItemCode.get(recItemCode);
+    } else if (recMtoCode) {
+      bucket = byMtoRef.get(recMtoCode);
+    } else if (recDesc) {
+      const descEntry = byDesc.get(recDesc);
+      if (descEntry) {
+        if (!recSize) {
+          bucket = descEntry.total;
+        } else {
+          const combined = createEmptyBucket();
+          addBucketInto(combined, descEntry.bySize.get(recSize));
+          addBucketInto(combined, descEntry.bySize.get(""));
+          bucket = combined;
+        }
+      }
+    }
+    const packingQtySum = roundQty(bucket?.packingQtySum ?? 0);
+    const actualReceivedQty = roundQty(bucket?.actualReceivedQty ?? 0);
+    const mapnaStockSum = roundQty(bucket?.mapnaStockSum ?? 0);
+    const issuedSum = roundQty(bucket?.issuedSum ?? 0);
+    const matchedCount = bucket?.count ?? 0;
+    const remainingNeed = Math.max(0, roundQty(rec.estimatedQty - actualReceivedQty));
+    const surplusOverEstimate = Math.max(0, roundQty(actualReceivedQty - rec.estimatedQty));
+    const coveragePct = rec.estimatedQty > 0 ? Math.min(100, Math.round(actualReceivedQty / rec.estimatedQty * 100)) : 0;
+    let supplyStatus = "not_supplied";
+    if (actualReceivedQty >= rec.estimatedQty && rec.estimatedQty > 0) {
+      supplyStatus = "fulfilled";
+    } else if (actualReceivedQty > 0 || packingQtySum > 0) {
+      supplyStatus = "partial";
+    }
+    return {
+      ...rec,
+      matchedCount,
+      packingQtySum,
+      actualReceivedQty,
+      mapnaStockSum,
+      issuedSum,
+      remainingNeed,
+      surplusOverEstimate,
+      coveragePct,
+      supplyStatus
+    };
+  });
+}
+function queryMaterialEstimates(records, detailedItems, params = {}) {
+  const enriched = enrichMaterialEstimates(records, detailedItems);
+  let fulfilled = 0;
+  let partial = 0;
+  let notSupplied = 0;
+  for (const r of enriched) {
+    if (r.supplyStatus === "fulfilled") fulfilled += 1;
+    else if (r.supplyStatus === "partial") partial += 1;
+    else notSupplied += 1;
+  }
+  const kpis = {
+    total: enriched.length,
+    fulfilled,
+    partial,
+    notSupplied
+  };
+  const cleanQ = normMatch(params.q);
+  const statusFilter = (params.status || "all").trim();
+  const priorityFilter = (params.priority || "all").trim();
+  const islandFilter = (params.island || "").trim();
+  const filtered = enriched.filter((r) => {
+    if (statusFilter && statusFilter !== "all" && r.supplyStatus !== statusFilter) return false;
+    if (priorityFilter && priorityFilter !== "all" && r.priority !== priorityFilter) return false;
+    if (islandFilter && r.island !== islandFilter) return false;
+    if (!cleanQ) return true;
+    const haystack = [
+      r.mtoCode,
+      r.generalDescription,
+      r.description,
+      r.itemCode,
+      r.size,
+      r.island,
+      r.system,
+      r.subSystem,
+      r.unit,
+      r.notes
+    ].join(" ").toLowerCase();
+    return haystack.includes(cleanQ);
+  });
+  const total = filtered.length;
+  const fetchAll = Boolean(params.all);
+  const pageSize = Math.min(200, Math.max(10, Number(params.pageSize || 50)));
+  const totalPages = fetchAll ? 1 : Math.max(1, Math.ceil(total / pageSize));
+  const page = fetchAll ? 1 : Math.min(Math.max(1, Number(params.page || 1)), totalPages);
+  const start = (page - 1) * pageSize;
+  const items = fetchAll ? filtered : filtered.slice(start, start + pageSize);
+  return {
+    records: [...records],
+    items,
+    total,
+    page,
+    pageSize: fetchAll ? Math.max(1, total) : pageSize,
+    totalPages,
+    kpis
+  };
+}
+function queryEstimationTemplates(detailedItems, params = {}) {
+  const cleanQ = normMatch(params.q);
+  const seen = /* @__PURE__ */ new Set();
+  const matched = [];
+  for (let i = detailedItems.length - 1; i >= 0; i -= 1) {
+    const d = detailedItems[i];
+    const key = `${normMatch(d.itemCode)}::${normMatch(d.description)}::${normMatch(d.size)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    if (cleanQ) {
+      const hay = [
+        d.itemCode,
+        d.mtoRef,
+        d.description,
+        d.generalDescription,
+        d.size,
+        d.shipmentNo,
+        d.system,
+        d.island
+      ].filter(Boolean).join(" ").toLowerCase();
+      if (!hay.includes(cleanQ)) continue;
+    }
+    matched.push({
+      id: d.id,
+      description: d.description || "",
+      generalDescription: d.generalDescription || "",
+      itemCode: d.itemCode || "",
+      mtoRef: d.mtoRef || "",
+      size: d.size || "",
+      countingUnit: d.countingUnit || "",
+      island: d.island || "",
+      system: d.system || "",
+      subSystem: d.subSystem || "",
+      unit: d.unit || "",
+      packingQty: d.packingQty ?? null
+    });
+  }
+  const total = matched.length;
+  const pageSize = Math.min(100, Math.max(10, Number(params.pageSize || 25)));
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(1, Number(params.page || 1)), totalPages);
+  const start = (page - 1) * pageSize;
+  return {
+    items: matched.slice(start, start + pageSize),
+    total,
+    page,
+    pageSize,
+    totalPages
+  };
+}
+
 // src/server/syncEngine.ts
 import crypto7 from "node:crypto";
 
@@ -22898,9 +23142,30 @@ ${record.description}` : ""
       });
       return;
     }
+    const includeGeneralHeaders = String(req.query.includeGeneralHeaders || "") === "1" || String(req.query.includeGeneralHeaders || "") === "true";
     const start = (page - 1) * pageSize;
     const rawSlice = fetchAll ? computedAll : computedAll.slice(start, start + pageSize);
     const items = rawSlice.map(({ itemImage: _fullImg, ...rest }) => rest);
+    let generalEntries;
+    if (includeGeneralHeaders && items.length > 0) {
+      const pagePackings = /* @__PURE__ */ new Set();
+      for (const it of items) {
+        const pk = normKey(it.shipmentNo).toLowerCase();
+        if (pk) pagePackings.add(pk);
+      }
+      if (pagePackings.size > 0) {
+        generalEntries = [];
+        for (const g of store2.db.general) {
+          const pk = normKey(g.packingListNo).toLowerCase();
+          if (pk && pagePackings.has(pk)) {
+            const { itemImages: _imgs, ...genLite } = g;
+            generalEntries.push(genLite);
+          }
+        }
+      } else {
+        generalEntries = [];
+      }
+    }
     res.json({
       items,
       total,
@@ -22908,8 +23173,42 @@ ${record.description}` : ""
       pageSize: fetchAll ? Math.max(1, total) : pageSize,
       totalPages: fetchAll ? 1 : Math.max(1, Math.ceil(total / pageSize)),
       filteredSummary,
-      chemicalAlertSummary
+      chemicalAlertSummary,
+      ...generalEntries !== void 0 ? { generalEntries } : {}
     });
+  });
+  app.post("/api/operational/hydrate", requireRole(["admin", "operator", "viewer"]), (req, res) => {
+    const body = req.body || {};
+    const reqDetailedIds = new Set(
+      Array.isArray(body.detailedIds) ? body.detailedIds.map((id) => normKey(String(id || ""))).filter(Boolean) : []
+    );
+    const reqPackings = new Set(
+      Array.isArray(body.packingNos) ? body.packingNos.map((pk) => normKey(String(pk || "")).toLowerCase()).filter(Boolean) : []
+    );
+    const detailedItems = [];
+    if (reqDetailedIds.size > 0) {
+      const allComputed = store2.getDetailedComputedList();
+      for (let i = 0; i < allComputed.length; i += 1) {
+        const d = allComputed[i];
+        if (!reqDetailedIds.has(d.id)) continue;
+        const { itemImage: _img, itemImageThumb: _thumb, ...lite } = d;
+        detailedItems.push(lite);
+        const pk = normKey(d.shipmentNo).toLowerCase();
+        if (pk) reqPackings.add(pk);
+      }
+    }
+    const generalEntries = [];
+    if (reqPackings.size > 0) {
+      for (let i = 0; i < store2.db.general.length; i += 1) {
+        const g = store2.db.general[i];
+        const pk = normKey(g.packingListNo).toLowerCase();
+        if (pk && reqPackings.has(pk)) {
+          const { itemImages: _imgs, ...genLite } = g;
+          generalEntries.push(genLite);
+        }
+      }
+    }
+    res.json({ detailedItems, generalEntries });
   });
   app.get("/api/detailed/:id/image", requireRole(["admin", "operator", "viewer"]), (req, res) => {
     const item = store2.db.detailed.find((d) => d.id === req.params.id);
@@ -25455,11 +25754,29 @@ ${record.description}` : ""
     store2.saveImmediate();
     res.json({ ok: true });
   });
+  const collectExistingMivDocNos = () => {
+    const out = /* @__PURE__ */ new Set();
+    for (const m of store2.db.mivDocuments) {
+      const no = normKey(m.docNo);
+      if (no) out.add(no);
+    }
+    for (let i = 0; i < store2.db.detailed.length; i += 1) {
+      const d = store2.db.detailed[i];
+      for (const rawField of [d.mivContractorNo, d.mivMapnaNo]) {
+        if (!rawField) continue;
+        for (const tok of String(rawField).split(/[\n,،;؛|]+/)) {
+          const clean = normKey(tok);
+          if (clean) out.add(clean);
+        }
+      }
+    }
+    return Array.from(out);
+  };
   app.get("/api/gcv", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
     res.json({
       documents: store2.db.gcvDocuments,
-      detailedItems: [...store2.getDetailedComputedList()].reverse(),
-      generalEntries: [...store2.db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
       allUsedDocNos: getAllUsedDocNumbers(store2.db)
     });
   });
@@ -25717,11 +26034,24 @@ ${record.description}` : ""
     store2.saveImmediate();
     res.json({ ok: true });
   });
-  app.get("/api/miv", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
+  app.get("/api/miv", requireRole(["admin", "operator", "viewer"]), (req, res) => {
+    const docTypePrefix = String(req.query.docTypePrefix || "").trim();
+    const compact = String(req.query.compact || "") === "1" || String(req.query.compact || "") === "true";
+    const rawLimit = Number(req.query.limit || 0);
+    let documents = store2.db.mivDocuments;
+    if (docTypePrefix) {
+      documents = documents.filter((d) => d.docType.startsWith(docTypePrefix));
+    }
+    const totalDocuments = documents.length;
+    if (compact && Number.isFinite(rawLimit) && rawLimit > 0 && documents.length > rawLimit) {
+      documents = documents.slice(0, Math.min(2e3, Math.floor(rawLimit)));
+    }
     res.json({
-      documents: store2.db.mivDocuments,
-      detailedItems: [...store2.getDetailedComputedList()].reverse(),
-      generalEntries: [...store2.db.general].reverse()
+      documents,
+      totalDocuments,
+      existingMivDocNos: collectExistingMivDocNos(),
+      detailedItems: [],
+      generalEntries: []
     });
   });
   app.post("/api/miv", requireRole(["admin", "operator"]), (req, res) => {
@@ -26263,9 +26593,10 @@ ${record.description}` : ""
   app.get("/api/substitutions", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
     res.json({
       records: [...store2.db.substitutions],
-      detailedItems: [...store2.getDetailedComputedList()].reverse(),
-      generalEntries: [...store2.db.general].reverse(),
-      mivDocuments: [...store2.db.mivDocuments]
+      detailedItems: [],
+      generalEntries: [],
+      mivDocuments: [...store2.db.mivDocuments],
+      existingMivDocNos: collectExistingMivDocNos()
     });
   });
   app.post("/api/substitutions", requireRole(["admin", "operator"]), (req, res) => {
@@ -26645,11 +26976,44 @@ ${record.description}` : ""
     store2.saveImmediate();
     res.json({ ok: true });
   });
-  app.get("/api/estimations", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
-    res.json({
-      records: store2.db.materialEstimates,
-      detailedItems: [...store2.getDetailedComputedList()].reverse()
-    });
+  app.get("/api/estimations/templates", requireRole(["admin", "operator", "viewer"]), (req, res) => {
+    const q = String(req.query.q || "").trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const pageSize = Math.min(100, Math.max(10, Number(req.query.pageSize || 25)));
+    res.json(
+      queryEstimationTemplates(store2.getDetailedComputedList(), {
+        q,
+        page,
+        pageSize
+      })
+    );
+  });
+  app.get("/api/estimations", requireRole(["admin", "operator", "viewer"]), (req, res) => {
+    const compact = String(req.query.compact || "") === "1" || String(req.query.compact || "") === "true";
+    if (compact) {
+      res.json({
+        records: store2.db.materialEstimates
+      });
+      return;
+    }
+    const q = String(req.query.q || "").trim();
+    const status = String(req.query.status || "all").trim();
+    const priority = String(req.query.priority || "all").trim();
+    const island = String(req.query.island || "").trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const pageSize = Math.min(200, Math.max(10, Number(req.query.pageSize || 50)));
+    const fetchAll = String(req.query.all || "") === "true";
+    res.json(
+      queryMaterialEstimates(store2.db.materialEstimates, store2.getDetailedComputedList(), {
+        q,
+        status,
+        priority,
+        island,
+        page,
+        pageSize,
+        all: fetchAll
+      })
+    );
   });
   app.post("/api/estimations", requireRole(["admin", "operator"]), (req, res) => {
     const raw = req.body;
@@ -26841,7 +27205,8 @@ ${record.description}` : ""
   app.get("/api/balance", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
     res.json({
       records: store2.db.bmrDocuments,
-      usedDocNos: getAllUsedDocNumbers(store2.db, "balance")
+      usedDocNos: getAllUsedDocNumbers(store2.db, "balance"),
+      estimates: store2.db.materialEstimates
     });
   });
   app.post("/api/balance", requireRole(["admin", "operator"]), (req, res) => {

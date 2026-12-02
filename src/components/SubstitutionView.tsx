@@ -1,6 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertCircle,
   ArrowLeft,
   ArrowLeftRight,
   ArrowRight,
@@ -13,13 +14,14 @@ import {
   Plus,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import { extractPlantDocConfig } from '../shared/docNumbering.ts';
 import { getTodayIso } from '../shared/jalali.ts';
@@ -61,8 +63,9 @@ import { TablePaginationBar, useClientPagination } from './TablePaginationBar.ts
 
 interface SubstitutionsApiResponse {
   records: SubstitutionRecord[];
-  detailedItems: DetailedComputed[];
+  detailedItems?: DetailedComputed[];
   mivDocuments?: MivDocumentRecord[];
+  existingMivDocNos?: string[];
 }
 
 interface SubstitutionViewProps {
@@ -98,9 +101,13 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
 
   // Saved records & MIV docs for auto-numbering and simultaneous re-printing
   const [records, setRecords] = useState<SubstitutionRecord[]>([]);
-  const [detailedItems, setDetailedItems] = useState<DetailedComputed[]>([]);
+  const [detailedCache, setDetailedCache] = useState<Record<string, DetailedComputed>>({});
   const [mivDocuments, setMivDocuments] = useState<MivDocumentRecord[]>([]);
+  const [existingMivDocNos, setExistingMivDocNos] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
   const [scanTarget, setScanTarget] = useState<SubstitutionRecord | null>(null);
   const [historySearch, setHistorySearch] = useState('');
 
@@ -138,23 +145,62 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
   const [deleteTarget, setDeleteTarget] = useState<SubstitutionRecord | null>(null);
   const [deleting, setDeleting] = useState(false);
 
+  const detailedItems = useMemo(() => Object.values(detailedCache), [detailedCache]);
+
+  const mergeDetailedCache = useCallback((rows: DetailedComputed[]) => {
+    if (!rows || rows.length === 0) return;
+    setDetailedCache((prev) => {
+      const next = { ...prev };
+      for (const r of rows) next[r.id] = r;
+      return next;
+    });
+  }, []);
+
   const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await apiRequest<SubstitutionsApiResponse>('/api/substitutions');
-      // Always clone arrays so React state/useMemo immediately reflects mutations in offline mode
-      setRecords([...(res.records || [])]);
-      setDetailedItems([...(res.detailedItems || [])]);
-      setMivDocuments([...(res.mivDocuments || [])]);
+      const res = await apiRequest<SubstitutionsApiResponse>('/api/substitutions', {
+        signal: controller.signal,
+      });
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        // Always clone arrays so React state/useMemo immediately reflects mutations in offline mode
+        setRecords([...(res.records || [])]);
+        setMivDocuments([...(res.mivDocuments || [])]);
+        setExistingMivDocNos([...(res.existingMivDocNos || [])]);
+        if (Array.isArray(res.detailedItems) && res.detailedItems.length > 0) {
+          mergeDetailedCache(res.detailedItems);
+        }
+        setLoadError(null);
+      }
     } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
+      if (isAbortError(err) || controller.signal.aborted) return;
+      if (seq === loadSeqRef.current) {
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری سوابق جایگزینی. لطفاً دوباره تلاش کنید.'
+              : 'Failed to load substitution records. Please retry.';
+        setLoadError(msg);
+        if (err instanceof ApiError) notify('error', err.message);
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [notify]);
+  }, [notify, isFa, mergeDetailedCache]);
 
   useEffect(() => {
     void loadData();
+    return () => {
+      abortRef.current?.abort();
+    };
   }, [loadData, refreshSignal]);
 
   // Derived selection maps for SubstitutionItemPicker
@@ -370,7 +416,9 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
 
   // Auto-calculated MIV DocNo preview(s) using exact MD1EX-FQP02/05-03 contractor-coded numbering
   const plannedMivDocNos = useMemo(() => {
-    const existingMivNos = mivDocuments.map((m) => m.docNo);
+    const existingMivNos = Array.from(
+      new Set([...existingMivDocNos, ...mivDocuments.map((m) => m.docNo).filter(Boolean)]),
+    );
     const mapnaGroup = step2List.filter((r) => r.stockSource === 'mapna');
     const contractorGroup = step2List.filter((r) => r.stockSource === 'contractor');
     const fallbackContractor =
@@ -415,7 +463,7 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
       );
     }
     return result;
-  }, [mivDocuments, step2List, step1List, activeProject, primarySupplier, plantDocConfig]);
+  }, [existingMivDocNos, mivDocuments, step2List, step1List, activeProject, primarySupplier, plantDocConfig]);
 
   const previewMivLabel = useMemo(() => {
     if (editingRecord?.mivNo) return editingRecord.mivNo;
@@ -562,9 +610,7 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
     updatedAt: '',
   } as unknown as DetailedComputed);
 
-  const handleStartEdit = (rec: SubstitutionRecord) => {
-    const detailedById = new Map(detailedItems.map((d) => [d.id, d]));
-
+  const handleStartEdit = async (rec: SubstitutionRecord) => {
     const origSource: SubstitutionLineItem[] =
       rec.originalItems && rec.originalItems.length > 0
         ? rec.originalItems
@@ -593,6 +639,26 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
       rec.substituteItems && rec.substituteItems.length > 0
         ? rec.substituteItems
         : [];
+
+    const detailedById = new Map<string, DetailedComputed>(Object.entries(detailedCache));
+    const missingIds = Array.from(
+      new Set(
+        [...origSource, ...subSource]
+          .map((l) => l.detailedId)
+          .filter((id) => Boolean(id) && !detailedById.has(id)),
+      ),
+    );
+    if (missingIds.length > 0) {
+      try {
+        const hydrated = await hydrateOperationalRefs({ detailedIds: missingIds });
+        for (const d of hydrated.detailedItems || []) {
+          detailedById.set(d.id, d);
+        }
+        mergeDetailedCache(hydrated.detailedItems || []);
+      } catch {
+        // Fall back gracefully to stored line snapshots
+      }
+    }
 
     const nextStep1: Record<string, Step1RowDraft> = {};
     for (const line of origSource) {
@@ -1084,6 +1150,18 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
     const linked = resolveLinkedMivDocs(rec);
     setPrintMode(linked.length > 0 ? 'both' : 'substitution');
     setPrintBundle({ record: rec, mivDocs: linked });
+    const neededIds = Array.from(
+      new Set(
+        linked
+          .flatMap((m) => (m.items || []).map((it) => it.detailedId))
+          .filter((id) => Boolean(id) && !detailedCache[id]),
+      ),
+    );
+    if (neededIds.length > 0) {
+      void hydrateOperationalRefs({ detailedIds: neededIds })
+        .then((res) => mergeDetailedCache(res.detailedItems || []))
+        .catch(() => undefined);
+    }
   };
 
   const handleConfirmDelete = async () => {
@@ -1358,6 +1436,7 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
                 </div>
 
                 <SubstitutionItemPicker
+                  key="sub-step1-picker"
                   stockOnly={false}
                   mivIssuedOnly={true}
                   refreshSignal={refreshSignal}
@@ -1724,7 +1803,25 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
                   </div>
                 </div>
 
+                {step1List.length === 0 && (
+                  <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 px-3.5 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      {isFa
+                        ? 'هنوز هیچ قلمی در مرحله ۱ (بخش الف) انتخاب نشده است. می‌توانید اقلام موجودی بخش ب را بررسی و انتخاب کنید و سپس برای تکمیل بخش الف به مرحله ۱ بازگردید.'
+                        : 'No items selected in Step 1 (Section A) yet. You can browse and pick in-stock replacement items here, then return to Step 1 before finalizing.'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setStep(1)}
+                      className="h-7 px-2.5 rounded-lg border border-amber-500/40 bg-[var(--bg-surface)] text-[11px] font-semibold hover:bg-amber-500/10"
+                    >
+                      {isFa ? 'رفتن به مرحله ۱' : 'Go to Step 1'}
+                    </button>
+                  </div>
+                )}
+
                 <SubstitutionItemPicker
+                  key="sub-step2-picker"
                   stockOnly={true}
                   refreshSignal={refreshSignal}
                   selectedMap={step2SelectedMap}
@@ -2033,6 +2130,26 @@ export const SubstitutionView: React.FC<SubstitutionViewProps> = ({
                     <tr>
                       <td colSpan={9} className="py-10 text-center text-[var(--text-muted)]">
                         {t.controls.loading}
+                      </td>
+                    </tr>
+                  ) : loadError ? (
+                    <tr>
+                      <td colSpan={9} className="py-10 text-center">
+                        <div className="inline-flex flex-col items-center gap-2.5 max-w-md mx-auto px-4">
+                          <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--status-danger)]">
+                            <AlertCircle className="w-4 h-4 shrink-0" />
+                            <span>{loadError}</span>
+                          </div>
+                          <button
+                            type="button"
+                            data-testid="sub-history-retry-btn"
+                            onClick={() => void loadData()}
+                            className="h-8 px-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" />
+                            <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   ) : historyPagination.pageItems.length === 0 ? (

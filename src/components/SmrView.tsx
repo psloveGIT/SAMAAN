@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -10,13 +10,14 @@ import {
   Pencil,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import { getEmployerFormCode, resolveBuiltInFormDesign } from '../shared/employers.ts';
 import { getTodayIso } from '../shared/jalali.ts';
@@ -529,6 +530,46 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
   const [step, setStep] = useState<1 | 2>(1);
   const [data, setData] = useState<MivApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
+  // Lightweight caches for visible/referenced Detailed & General rows (replaces 21k-row mount dump)
+  const [detailedCache, setDetailedCache] = useState<Record<string, DetailedComputed>>({});
+  const [generalCache, setGeneralCache] = useState<Record<string, GeneralEntry>>({});
+
+  const mergeDetailedCache = useCallback((rows: DetailedComputed[]) => {
+    if (!rows || rows.length === 0) return;
+    setDetailedCache((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const r of rows) {
+        if (r?.id && next[r.id] !== r) {
+          next[r.id] = r;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const mergeGeneralCache = useCallback((entries: GeneralEntry[]) => {
+    if (!entries || entries.length === 0) return;
+    setGeneralCache((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const g of entries) {
+        if (g?.id && next[g.id] !== g) {
+          next[g.id] = g;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const cachedDetailedList = useMemo(() => Object.values(detailedCache), [detailedCache]);
+  const cachedGeneralList = useMemo(() => Object.values(generalCache), [generalCache]);
 
   // Step 1: Target warehouse FIRST + Detailed row selection
   const [docType, setDocType] = useState<SmrWarehouseTarget>('smr_mapna');
@@ -569,20 +610,121 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
   const [printReportOpen, setPrintReportOpen] = useState(false);
 
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await apiRequest<MivApiResponse>('/api/miv');
+      const res = await apiRequest<MivApiResponse>(
+        '/api/miv?compact=1&docTypePrefix=smr_&limit=300',
+        { signal: controller.signal },
+      );
+      if (seq !== loadSeqRef.current) return;
       setData(res);
+      if (Array.isArray(res.detailedItems) && res.detailedItems.length > 0) {
+        mergeDetailedCache(res.detailedItems);
+      }
+      if (Array.isArray(res.generalEntries) && res.generalEntries.length > 0) {
+        mergeGeneralCache(res.generalEntries);
+      }
     } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
+      if (isAbortError(err) || seq !== loadSeqRef.current) return;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : isFa
+            ? 'خطا در بارگذاری اسناد ارجاع مازاد (SMR)'
+            : 'Failed to load SMR documents';
+      setLoadError(msg);
+      notify('error', msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [notify]);
+  }, [isFa, notify, mergeDetailedCache, mergeGeneralCache]);
 
   useEffect(() => {
     void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData, refreshSignal]);
+
+  const hydrateForDoc = useCallback(
+    async (doc: MivDocumentRecord): Promise<Map<string, DetailedComputed>> => {
+      const detMap = new Map<string, DetailedComputed>();
+      const missingIds: string[] = [];
+      const packingSet = new Set<string>();
+
+      for (const it of doc.items || []) {
+        if (it.shipmentNo?.trim()) packingSet.add(it.shipmentNo.trim());
+        const cached = detailedCache[it.detailedId];
+        if (cached) {
+          detMap.set(cached.id, cached);
+          if (cached.shipmentNo?.trim()) packingSet.add(cached.shipmentNo.trim());
+        } else if (it.detailedId) {
+          missingIds.push(it.detailedId);
+        }
+      }
+
+      const cachedPackings = new Set(
+        Object.values(generalCache)
+          .map((g) => (g.packingListNo || '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const missingPackings = Array.from(packingSet).filter(
+        (pl) => !cachedPackings.has(pl.toLowerCase()),
+      );
+
+      if (missingIds.length > 0 || missingPackings.length > 0) {
+        try {
+          const hydrated = await hydrateOperationalRefs({
+            detailedIds: missingIds,
+            packingNos: missingPackings,
+          });
+          if (hydrated.detailedItems.length > 0) {
+            mergeDetailedCache(hydrated.detailedItems);
+            for (const d of hydrated.detailedItems) {
+              detMap.set(d.id, d);
+              if (d.shipmentNo?.trim()) packingSet.add(d.shipmentNo.trim());
+            }
+          }
+          if (hydrated.generalEntries.length > 0) {
+            mergeGeneralCache(hydrated.generalEntries);
+          }
+          const newlyMissingPackings = Array.from(packingSet).filter(
+            (pl) =>
+              !cachedPackings.has(pl.toLowerCase()) &&
+              !hydrated.generalEntries.some(
+                (g) => (g.packingListNo || '').trim().toLowerCase() === pl.toLowerCase(),
+              ),
+          );
+          if (newlyMissingPackings.length > 0) {
+            const extra = await hydrateOperationalRefs({ packingNos: newlyMissingPackings });
+            if (extra.generalEntries.length > 0) {
+              mergeGeneralCache(extra.generalEntries);
+            }
+          }
+        } catch {
+          // Non-fatal: falls back to document snapshot fields
+        }
+      }
+      return detMap;
+    },
+    [detailedCache, generalCache, mergeDetailedCache, mergeGeneralCache],
+  );
+
+  const openPrintDoc = useCallback(
+    (doc: MivDocumentRecord) => {
+      setPrintDoc(doc);
+      void hydrateForDoc(doc);
+    },
+    [hydrateForDoc],
+  );
 
   const smrDocuments = useMemo(
     () => (data?.documents || []).filter((d) => d.docType.startsWith('smr_')),
@@ -616,8 +758,8 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
   const selectedList = useMemo(() => Object.values(selectedMap), [selectedMap]);
 
   const autoHeader = useMemo(
-    () => buildSmrHeaderAutoFill(selectedList, data?.generalEntries || [], activeProject, date),
-    [selectedList, data?.generalEntries, activeProject, date],
+    () => buildSmrHeaderAutoFill(selectedList, cachedGeneralList, activeProject, date),
+    [selectedList, cachedGeneralList, activeProject, date],
   );
 
   const effectiveSupplier = supplierOverride.trim() || autoHeader.supplier;
@@ -668,48 +810,83 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
     [isFa, activeEmployer.isConfigured, activeEmployer.shortName],
   );
 
-  const handleToggleRow = useCallback((item: DetailedComputed) => {
-    setSelectedMap((prev) => {
-      const next = { ...prev };
-      if (next[item.id]) {
-        delete next[item.id];
-      } else {
-        next[item.id] = item;
-        setQtyMap((qPrev) => {
-          if (qPrev[item.id] !== undefined) return qPrev;
-          const maxQty = getSmrMaxReturnQty(item);
-          return { ...qPrev, [item.id]: maxQty > 0 ? String(maxQty) : '1' };
-        });
-      }
-      return next;
-    });
-  }, []);
-
-  const handleTogglePage = useCallback((rows: DetailedComputed[], allSelected: boolean) => {
-    setSelectedMap((prev) => {
-      const next = { ...prev };
-      if (allSelected) {
-        for (const r of rows) delete next[r.id];
-      } else {
-        for (const r of rows) {
-          next[r.id] = r;
+  const handleToggleRow = useCallback(
+    (item: DetailedComputed) => {
+      mergeDetailedCache([item]);
+      setSelectedMap((prev) => {
+        const next = { ...prev };
+        if (next[item.id]) {
+          delete next[item.id];
+        } else {
+          next[item.id] = item;
+          setQtyMap((qPrev) => {
+            if (qPrev[item.id] !== undefined) return qPrev;
+            const maxQty = getSmrMaxReturnQty(item);
+            return { ...qPrev, [item.id]: maxQty > 0 ? String(maxQty) : '1' };
+          });
         }
-      }
-      return next;
-    });
-    if (!allSelected) {
-      setQtyMap((qPrev) => {
-        const next = { ...qPrev };
-        for (const r of rows) {
-          if (next[r.id] === undefined) {
-            const maxQty = getSmrMaxReturnQty(r);
-            next[r.id] = maxQty > 0 ? String(maxQty) : '1';
+        return next;
+      });
+    },
+    [mergeDetailedCache],
+  );
+
+  const handleTogglePage = useCallback(
+    (rows: DetailedComputed[], allSelected: boolean) => {
+      mergeDetailedCache(rows);
+      setSelectedMap((prev) => {
+        const next = { ...prev };
+        if (allSelected) {
+          for (const r of rows) delete next[r.id];
+        } else {
+          for (const r of rows) {
+            next[r.id] = r;
           }
         }
         return next;
       });
+      if (!allSelected) {
+        setQtyMap((qPrev) => {
+          const next = { ...qPrev };
+          for (const r of rows) {
+            if (next[r.id] === undefined) {
+              const maxQty = getSmrMaxReturnQty(r);
+              next[r.id] = maxQty > 0 ? String(maxQty) : '1';
+            }
+          }
+          return next;
+        });
+      }
+    },
+    [mergeDetailedCache],
+  );
+
+  const handleProceedToStep2 = useCallback(async () => {
+    if (selectedList.length === 0) return;
+    const cachedPackings = new Set(
+      Object.values(generalCache)
+        .map((g) => (g.packingListNo || '').trim().toLowerCase())
+        .filter(Boolean),
+    );
+    const missingPackings = Array.from(
+      new Set(
+        selectedList
+          .map((r) => (r.shipmentNo || '').trim())
+          .filter((pl) => pl && !cachedPackings.has(pl.toLowerCase())),
+      ),
+    );
+    if (missingPackings.length > 0) {
+      try {
+        const hydrated = await hydrateOperationalRefs({ packingNos: missingPackings });
+        if (hydrated.generalEntries.length > 0) {
+          mergeGeneralCache(hydrated.generalEntries);
+        }
+      } catch {
+        // Non-fatal
+      }
     }
-  }, []);
+    setStep(2);
+  }, [selectedList, generalCache, mergeGeneralCache]);
 
   const resetWizard = () => {
     setEditingDoc(null);
@@ -738,7 +915,9 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
     setNotes('');
   };
 
-  const startEdit = (doc: MivDocumentRecord) => {
+  const startEdit = async (doc: MivDocumentRecord) => {
+    const detById = await hydrateForDoc(doc);
+
     setViewMode('create');
     setEditingDoc(doc);
     setDocType(doc.docType === 'smr_contractor' ? 'smr_contractor' : 'smr_mapna');
@@ -759,7 +938,6 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
     setInstallerRep(doc.installerRep || '');
     setNotes(doc.notes || '');
 
-    const detById = new Map((data?.detailedItems || []).map((d) => [d.id, d]));
     const nextSel: Record<string, DetailedComputed> = {};
     const nextQty: Record<string, string> = {};
     const nextReasons: Record<string, string> = {};
@@ -768,7 +946,20 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
 
     for (const it of doc.items) {
       const det = detById.get(it.detailedId);
-      if (det) nextSel[det.id] = det;
+      if (det) {
+        nextSel[det.id] = det;
+      } else if (it.detailedId) {
+        nextSel[it.detailedId] = {
+          id: it.detailedId,
+          shipmentNo: it.shipmentNo || '',
+          packageNo: it.packageNo || '',
+          itemNo: it.itemNo || '',
+          description: it.description || '',
+          itemCode: it.tagNo || it.codeNo || '',
+          countingUnit: it.uom || '',
+          mivQty: it.qty || 0,
+        } as unknown as DetailedComputed;
+      }
       nextQty[it.detailedId] = String(it.qty);
       const r = (it.returnReason || '').trim();
       if (r) {
@@ -881,7 +1072,7 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
             : `SMR ${res.document.docNo} issued and synced to Detailed Equipment.`,
       );
       resetWizard();
-      setPrintDoc(res.document);
+      openPrintDoc(res.document);
       triggerAutoSnapshot(`${editingDoc ? 'Edit ' : ''}SMR ${res.document.docNo}`);
       onDataChanged();
       await Promise.all([loadData(), refreshHistoryStatus()]);
@@ -966,8 +1157,8 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
               </style>
               <OfficialSmrSheet
                 doc={printDoc}
-                detailedItems={data?.detailedItems || []}
-                generalEntries={data?.generalEntries || []}
+                detailedItems={cachedDetailedList}
+                generalEntries={cachedGeneralList}
                 formatDate={formatDate}
               />
             </div>,
@@ -1152,7 +1343,7 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
                   <button
                     type="button"
                     disabled={selectedList.length === 0}
-                    onClick={() => setStep(2)}
+                    onClick={() => void handleProceedToStep2()}
                     data-testid="smr-next-step-btn"
                     className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold flex items-center gap-1.5 disabled:opacity-40"
                   >
@@ -1170,6 +1361,8 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
                   selectedMap={selectedMap}
                   onToggleRow={handleToggleRow}
                   onTogglePage={handleTogglePage}
+                  includeGeneralHeaders
+                  onGeneralHeadersLoaded={mergeGeneralCache}
                   testIdPrefix="smr-picker"
                 />
               </div>
@@ -1673,6 +1866,25 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
                       {t.controls.loading}
                     </td>
                   </tr>
+                ) : loadError ? (
+                  <tr>
+                    <td colSpan={8} className="py-10 text-center">
+                      <div className="inline-flex flex-col items-center gap-2">
+                        <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                          {loadError}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="smr-history-retry-btn"
+                          onClick={() => void loadData()}
+                          className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
                 ) : smrPagination.pageItems.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-10 text-center text-[var(--text-muted)]">
@@ -1713,7 +1925,7 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => setPrintDoc(doc)}
+                            onClick={() => openPrintDoc(doc)}
                             title={isFa ? 'مشاهده و چاپ فرم' : 'View & Print'}
                             aria-label={isFa ? 'چاپ' : 'Print'}
                             data-testid={`smr-print-${doc.id}`}
@@ -1729,7 +1941,7 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
                             <>
                               <button
                                 type="button"
-                                onClick={() => startEdit(doc)}
+                                onClick={() => void startEdit(doc)}
                                 title={t.controls.edit}
                                 aria-label={t.controls.edit}
                                 data-testid={`smr-edit-${doc.id}`}
@@ -1852,8 +2064,8 @@ export const SmrView: React.FC<SmrViewProps> = ({ refreshSignal, onDataChanged }
               <div className="max-w-[1120px] mx-auto bg-white p-5 rounded-xl shadow-md">
                 <OfficialSmrSheet
                   doc={printDoc}
-                  detailedItems={data?.detailedItems || []}
-                  generalEntries={data?.generalEntries || []}
+                  detailedItems={cachedDetailedList}
+                  generalEntries={cachedGeneralList}
                   formatDate={formatDate}
                 />
               </div>

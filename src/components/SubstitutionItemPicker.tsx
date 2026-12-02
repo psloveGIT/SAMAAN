@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { CheckSquare, FilterX, Square } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertCircle, CheckSquare, FilterX, RefreshCw, Square } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, isAbortError } from '../lib/api.ts';
 import { DETAILED_FILTER_FIELDS, type CustomFieldFilter } from '../shared/customFilters.ts';
-import type { DetailedComputed } from '../shared/types.ts';
+import type { DetailedComputed, GeneralEntry } from '../shared/types.ts';
 import { ExcelColumnFilter } from './ExcelColumnFilter.tsx';
 import { MultiPackingAndFieldFilter } from './MultiPackingAndFieldFilter.tsx';
 import { SearchInputWithClear } from './SearchInputWithClear.tsx';
@@ -17,6 +17,7 @@ interface DetailedPickerResponse {
   pageSize: number;
   totalPages: number;
   facets?: Record<string, string[]>;
+  generalEntries?: GeneralEntry[];
 }
 
 interface SubstitutionItemPickerProps {
@@ -40,6 +41,10 @@ interface SubstitutionItemPickerProps {
   testIdPrefix: string;
   /** When true (and not stockOnly), hides the MER / OSDR No. column. */
   hideMerColumn?: boolean;
+  /** When true, requests lightweight stripped General headers for the visible page's packing numbers only. */
+  includeGeneralHeaders?: boolean;
+  /** Callback invoked with stripped General headers matching the loaded page rows. */
+  onGeneralHeadersLoaded?: (entries: GeneralEntry[]) => void;
 }
 
 export const SubstitutionItemPicker: React.FC<SubstitutionItemPickerProps> = ({
@@ -53,6 +58,8 @@ export const SubstitutionItemPicker: React.FC<SubstitutionItemPickerProps> = ({
   onTogglePage,
   testIdPrefix,
   hideMerColumn = false,
+  includeGeneralHeaders = false,
+  onGeneralHeadersLoaded,
 }) => {
   const { prefs, t, notify } = useApp();
   const isFa = prefs.language === 'fa';
@@ -70,7 +77,18 @@ export const SubstitutionItemPicker: React.FC<SubstitutionItemPickerProps> = ({
 
   const [data, setData] = useState<DetailedPickerResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
+  const onGeneralHeadersLoadedRef = useRef(onGeneralHeadersLoaded);
+  useEffect(() => {
+    onGeneralHeadersLoadedRef.current = onGeneralHeadersLoaded;
+  }, [onGeneralHeadersLoaded]);
+
+  // Reset pagination if mode props ever change on an existing instance
+  useEffect(() => {
+    setPage(1);
+  }, [stockOnly, mivIssuedOnly, noGcvOnly, allowGcvReceiptNo]);
 
   const buildFilterParams = useCallback(() => {
     const params = new URLSearchParams();
@@ -78,6 +96,7 @@ export const SubstitutionItemPicker: React.FC<SubstitutionItemPickerProps> = ({
     if (mivIssuedOnly) params.set('mivIssuedOnly', 'true');
     if (noGcvOnly) params.set('noGcvOnly', 'true');
     if (allowGcvReceiptNo.trim()) params.set('allowGcvReceiptNo', allowGcvReceiptNo.trim());
+    if (includeGeneralHeaders) params.set('includeGeneralHeaders', '1');
     if (q.trim()) params.set('q', q.trim());
     if (selectedPackings.length > 0) {
       params.set('packingNos', JSON.stringify(selectedPackings));
@@ -94,33 +113,71 @@ export const SubstitutionItemPicker: React.FC<SubstitutionItemPickerProps> = ({
       params.set('sortDir', sortDir);
     }
     return params;
-  }, [stockOnly, mivIssuedOnly, noGcvOnly, allowGcvReceiptNo, q, selectedPackings, customFilters, colFilters, prefs.calendar, sortBy, sortDir]);
+  }, [
+    stockOnly,
+    mivIssuedOnly,
+    noGcvOnly,
+    allowGcvReceiptNo,
+    includeGeneralHeaders,
+    q,
+    selectedPackings,
+    customFilters,
+    colFilters,
+    prefs.calendar,
+    sortBy,
+    sortDir,
+  ]);
 
   const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
     const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
       const params = buildFilterParams();
       params.set('page', String(page));
       params.set('pageSize', String(pageSize));
-      const res = await apiRequest<DetailedPickerResponse>(`/api/detailed?${params.toString()}`);
-      if (seq === loadSeqRef.current) {
+      const res = await apiRequest<DetailedPickerResponse>(`/api/detailed?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
         setData(res);
+        setLoadError(null);
+        if (Array.isArray(res.generalEntries) && res.generalEntries.length > 0) {
+          onGeneralHeadersLoadedRef.current?.(res.generalEntries);
+        }
       }
     } catch (err) {
-      if (seq === loadSeqRef.current && err instanceof ApiError) {
-        notify('error', err.message);
+      if (isAbortError(err) || controller.signal.aborted) return;
+      if (seq === loadSeqRef.current) {
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری فهرست تجهیزات. لطفاً دوباره تلاش کنید.'
+              : 'Failed to load equipment list. Please retry.';
+        setLoadError(msg);
+        if (err instanceof ApiError) {
+          notify('error', err.message);
+        }
       }
     } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [buildFilterParams, page, pageSize, notify]);
+  }, [buildFilterParams, page, pageSize, notify, isFa]);
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
       void loadData();
     }, q ? 180 : 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
+    };
   }, [loadData, refreshSignal, q]);
 
   const rows = data?.items || [];
@@ -304,6 +361,26 @@ export const SubstitutionItemPicker: React.FC<SubstitutionItemPickerProps> = ({
                 <tr>
                   <td colSpan={totalColSpan} className="py-8 text-center text-[var(--text-muted)]">
                     {t.controls.loading}
+                  </td>
+                </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={totalColSpan} className="py-8 text-center">
+                    <div className="inline-flex flex-col items-center gap-2.5 max-w-md mx-auto px-4">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--status-danger)]">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{loadError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid={`${testIdPrefix}-retry-btn`}
+                        onClick={() => void loadData()}
+                        className="h-8 px-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                      </button>
+                    </div>
                   </td>
                 </tr>
               ) : rows.length === 0 ? (

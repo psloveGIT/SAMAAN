@@ -331,25 +331,50 @@ export async function apiRequest<T>(
   };
 
   let res: Response;
-  const controller = typeof AbortController !== 'undefined' && !options.signal ? new AbortController() : null;
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const externalSignal = options.signal;
+  let externallyAborted = Boolean(externalSignal?.aborted);
+  const onExternalAbort = () => {
+    externallyAborted = true;
+    controller?.abort();
+  };
+  if (externalSignal && controller) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
   const timeoutMs = getTimeoutMs(url);
   let timedOut = false;
-  const timer = controller
-    ? setTimeout(() => {
-        timedOut = true;
-        controller.abort();
-      }, timeoutMs)
-    : null;
+  const timer =
+    controller && !externallyAborted
+      ? setTimeout(() => {
+          timedOut = true;
+          controller.abort();
+        }, timeoutMs)
+      : null;
 
   try {
     res = await fetch(url, {
       ...options,
       headers,
       credentials: 'same-origin',
-      signal: options.signal || controller?.signal,
+      signal: controller ? controller.signal : externalSignal,
     });
   } catch (err) {
     if (timer) clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
+    if (externallyAborted || externalSignal?.aborted) {
+      if (err instanceof Error && err.name === 'AbortError') {
+        throw err;
+      }
+      const abortErr = new Error('The operation was aborted.');
+      abortErr.name = 'AbortError';
+      throw abortErr;
+    }
     if (isSyncRoute) {
       setConnectivity(false, false);
       const lang = getActiveLang();
@@ -361,7 +386,7 @@ export async function apiRequest<T>(
         'SYNC_NETWORK_ERROR',
       );
     }
-    if (timedOut && isBrowserOnline() && (isHeavyRoute || isAiRoute)) {
+    if (timedOut && isBrowserOnline()) {
       recordDiagnosticEvent({
         kind: 'api_error',
         severity: 'error',
@@ -371,14 +396,15 @@ export async function apiRequest<T>(
       const lang = getActiveLang();
       throw new ApiError(
         lang === 'en'
-          ? 'The server took too long to process this request. Please retry or split large files into smaller batches.'
-          : 'زمان پاسخ‌گویی سرور به پایان رسید. لطفاً مجدداً تلاش کنید یا در فایل‌های بسیار حجیم شیت‌ها را مرحله‌به‌مرحله وارد نمایید.',
+          ? isHeavyRoute
+            ? 'The server took too long to process this request. Please retry or split large files into smaller batches.'
+            : 'The server took too long to respond. Please click Retry.'
+          : isHeavyRoute
+            ? 'زمان پاسخ‌گویی سرور به پایان رسید. لطفاً مجدداً تلاش کنید یا در فایل‌های بسیار حجیم شیت‌ها را مرحله‌به‌مرحله وارد نمایید.'
+            : 'زمان پاسخ‌گویی سرور به پایان رسید. لطفاً روی «تلاش مجدد» کلیک کنید.',
         504,
         'REQUEST_TIMEOUT',
       );
-    }
-    if (options.signal?.aborted && err instanceof Error && err.name === 'AbortError') {
-      throw err;
     }
     // Never silently drop heavy online imports or bulk category mutations into the local offline queue!
     if (isBrowserOnline() && isHeavyRoute) {
@@ -395,6 +421,9 @@ export async function apiRequest<T>(
     return runFallback<T>(url, options, 'network_error');
   } finally {
     if (timer) clearTimeout(timer);
+    if (externalSignal) {
+      externalSignal.removeEventListener('abort', onExternalAbort);
+    }
   }
 
   const contentType = res.headers.get('content-type') || '';
@@ -486,4 +515,38 @@ export async function apiRequest<T>(
 
   notifyIfMutated(url, options);
   return data as T;
+}
+
+export function isAbortError(err: unknown): boolean {
+  return Boolean(
+    err &&
+      typeof err === 'object' &&
+      'name' in err &&
+      (err as { name?: string }).name === 'AbortError',
+  );
+}
+
+export interface OperationalHydrateResponse {
+  detailedItems: import('../shared/types.ts').DetailedComputed[];
+  generalEntries: import('../shared/types.ts').GeneralEntry[];
+}
+
+export async function hydrateOperationalRefs(
+  params: { detailedIds?: string[]; packingNos?: string[] },
+  signal?: AbortSignal,
+): Promise<OperationalHydrateResponse> {
+  const detailedIds = Array.from(
+    new Set((params.detailedIds || []).map((x) => String(x || '').trim()).filter(Boolean)),
+  );
+  const packingNos = Array.from(
+    new Set((params.packingNos || []).map((x) => String(x || '').trim()).filter(Boolean)),
+  );
+  if (detailedIds.length === 0 && packingNos.length === 0) {
+    return { detailedItems: [], generalEntries: [] };
+  }
+  return apiRequest<OperationalHydrateResponse>('/api/operational/hydrate', {
+    method: 'POST',
+    body: JSON.stringify({ detailedIds, packingNos }),
+    signal,
+  });
 }

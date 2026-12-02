@@ -40,6 +40,10 @@ import { buildGcvHeaderAutoFill, checkGcvRowsCompatibility, combineGcvRemark, GC
 import { validateSmrReturnQty } from '../shared/smr.ts';
 import { computeBmrBalance, parseOptionalQtyInput } from '../shared/bmr.ts';
 import { buildDetailedMerDescription } from '../shared/opiMinutes.ts';
+import {
+  queryEstimationTemplates,
+  queryMaterialEstimates,
+} from '../shared/materialEstimation.ts';
 import { buildYearMonths, getMonthKeyFromIso, normalizeDigits } from '../shared/jalali.ts';
 import {
   collectUniquePackings,
@@ -2719,9 +2723,33 @@ async function handleStaticApiRequestInner<T>(
       } as T;
     }
 
+    const includeGeneralHeaders =
+      query.get('includeGeneralHeaders') === '1' ||
+      query.get('includeGeneralHeaders') === 'true';
+
     const start = (page - 1) * pageSize;
     const rawSlice = fetchAll ? computedAll : computedAll.slice(start, start + pageSize);
     const items = rawSlice.map(({ itemImage: _fullImg, ...rest }) => rest);
+
+    let generalEntries: Array<Omit<GeneralEntry, 'itemImages'>> | undefined;
+    if (includeGeneralHeaders && items.length > 0) {
+      const pagePackings = new Set<string>();
+      for (const it of items) {
+        const pk = normKey(it.shipmentNo).toLowerCase();
+        if (pk) pagePackings.add(pk);
+      }
+      generalEntries = [];
+      if (pagePackings.size > 0) {
+        for (const g of db.general) {
+          const pk = normKey(g.packingListNo).toLowerCase();
+          if (pk && pagePackings.has(pk)) {
+            const { itemImages: _imgs, ...genLite } = g;
+            generalEntries.push(genLite);
+          }
+        }
+      }
+    }
+
     return {
       items,
       total,
@@ -2730,7 +2758,43 @@ async function handleStaticApiRequestInner<T>(
       totalPages: fetchAll ? 1 : Math.max(1, Math.ceil(total / pageSize)),
       filteredSummary,
       chemicalAlertSummary,
+      ...(generalEntries !== undefined ? { generalEntries } : {}),
     } as T;
+  }
+
+  if (pathname === '/api/operational/hydrate' && method === 'POST') {
+    requireAuth(['admin', 'operator', 'viewer']);
+    const reqDetailedIds = new Set<string>(
+      Array.isArray(body.detailedIds)
+        ? (body.detailedIds as unknown[]).map((id) => normKey(String(id || ''))).filter(Boolean)
+        : [],
+    );
+    const reqPackings = new Set<string>(
+      Array.isArray(body.packingNos)
+        ? (body.packingNos as unknown[]).map((pk) => normKey(String(pk || '')).toLowerCase()).filter(Boolean)
+        : [],
+    );
+    const detailedItems: Array<Omit<DetailedComputed, 'itemImage' | 'itemImageThumb'>> = [];
+    if (reqDetailedIds.size > 0) {
+      for (const d of db.detailed) {
+        if (!reqDetailedIds.has(d.id)) continue;
+        const { itemImage: _img, itemImageThumb: _thumb, ...lite } = computeDetailedEntry(d);
+        detailedItems.push(lite);
+        const pk = normKey(d.shipmentNo).toLowerCase();
+        if (pk) reqPackings.add(pk);
+      }
+    }
+    const generalEntries: Array<Omit<GeneralEntry, 'itemImages'>> = [];
+    if (reqPackings.size > 0) {
+      for (const g of db.general) {
+        const pk = normKey(g.packingListNo).toLowerCase();
+        if (pk && reqPackings.has(pk)) {
+          const { itemImages: _imgs, ...genLite } = g;
+          generalEntries.push(genLite);
+        }
+      }
+    }
+    return { detailedItems, generalEntries } as T;
   }
 
   if (pathname.startsWith('/api/detailed/') && pathname.endsWith('/image') && method === 'GET') {
@@ -5192,12 +5256,30 @@ async function handleStaticApiRequestInner<T>(
   }
 
   // ---------------- GCV ----------------
+  const collectExistingMivDocNos = (): string[] => {
+    const out = new Set<string>();
+    for (const m of db.mivDocuments) {
+      const no = normKey(m.docNo);
+      if (no) out.add(no);
+    }
+    for (const d of db.detailed) {
+      for (const rawField of [d.mivContractorNo, d.mivMapnaNo]) {
+        if (!rawField) continue;
+        for (const tok of String(rawField).split(/[\n,،;؛|]+/)) {
+          const clean = normKey(tok);
+          if (clean) out.add(clean);
+        }
+      }
+    }
+    return Array.from(out);
+  };
+
   if (pathname === '/api/gcv' && method === 'GET') {
     requireAuth();
     return {
       documents: db.gcvDocuments,
-      detailedItems: [...db.detailed.map(computeDetailedEntry)].reverse(),
-      generalEntries: [...db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
       allUsedDocNos: getAllUsedDocNumbers(db),
     } as T;
   }
@@ -5481,10 +5563,23 @@ async function handleStaticApiRequestInner<T>(
   // ---------------- MIV & SMR ----------------
   if (pathname === '/api/miv' && method === 'GET') {
     requireAuth();
+    const docTypePrefix = (query.get('docTypePrefix') || '').trim();
+    const compact = query.get('compact') === '1' || query.get('compact') === 'true';
+    const rawLimit = Number(query.get('limit') || 0);
+    let documents = db.mivDocuments;
+    if (docTypePrefix) {
+      documents = documents.filter((d) => d.docType.startsWith(docTypePrefix));
+    }
+    const totalDocuments = documents.length;
+    if (compact && Number.isFinite(rawLimit) && rawLimit > 0 && documents.length > rawLimit) {
+      documents = documents.slice(0, Math.min(2000, Math.floor(rawLimit)));
+    }
     return {
-      documents: db.mivDocuments,
-      detailedItems: [...db.detailed.map(computeDetailedEntry)].reverse(),
-      generalEntries: [...db.general].reverse(),
+      documents,
+      totalDocuments,
+      existingMivDocNos: collectExistingMivDocNos(),
+      detailedItems: [],
+      generalEntries: [],
     } as T;
   }
 
@@ -6211,9 +6306,10 @@ async function handleStaticApiRequestInner<T>(
     // Always return fresh cloned arrays so React state / useMemo detects newly added records immediately!
     return {
       records: [...db.substitutions],
-      detailedItems: [...db.detailed.map(computeDetailedEntry)].reverse(),
-      generalEntries: [...db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
       mivDocuments: [...db.mivDocuments],
+      existingMivDocNos: collectExistingMivDocNos(),
     } as T;
   }
 
@@ -6585,12 +6681,42 @@ async function handleStaticApiRequestInner<T>(
   }
 
   // ---------------- MATERIAL ESTIMATION (MTO) ----------------
+  if (pathname === '/api/estimations/templates' && method === 'GET') {
+    requireAuth();
+    const q = (query.get('q') || '').trim();
+    const page = Math.max(1, Number(query.get('page') || 1));
+    const pageSize = Math.min(100, Math.max(10, Number(query.get('pageSize') || 25)));
+    return queryEstimationTemplates(db.detailed.map(computeDetailedEntry), {
+      q,
+      page,
+      pageSize,
+    }) as T;
+  }
+
   if (pathname === '/api/estimations' && method === 'GET') {
     requireAuth();
-    return {
-      records: db.materialEstimates,
-      detailedItems: [...db.detailed.map(computeDetailedEntry)].reverse(),
-    } as T;
+    const compact = query.get('compact') === '1' || query.get('compact') === 'true';
+    if (compact) {
+      return {
+        records: db.materialEstimates,
+      } as T;
+    }
+    const q = (query.get('q') || '').trim();
+    const status = (query.get('status') || 'all').trim();
+    const priority = (query.get('priority') || 'all').trim();
+    const island = (query.get('island') || '').trim();
+    const page = Math.max(1, Number(query.get('page') || 1));
+    const pageSize = Math.min(200, Math.max(10, Number(query.get('pageSize') || 50)));
+    const fetchAll = query.get('all') === 'true';
+    return queryMaterialEstimates(db.materialEstimates, db.detailed.map(computeDetailedEntry), {
+      q,
+      status,
+      priority,
+      island,
+      page,
+      pageSize,
+      all: fetchAll,
+    }) as T;
   }
 
   if (pathname === '/api/estimations' && method === 'POST') {
@@ -6798,6 +6924,7 @@ async function handleStaticApiRequestInner<T>(
     return {
       records: db.bmrDocuments,
       usedDocNos: getAllUsedDocNumbers(db, 'balance'),
+      estimates: db.materialEstimates,
     } as T;
   }
 

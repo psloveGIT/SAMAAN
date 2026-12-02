@@ -19,7 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { resolveEmployerLogoSrc } from '../lib/employerLogoCache.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import { formatDigitsByLang } from '../shared/docNumbering.ts';
@@ -66,6 +66,8 @@ const MD1_MIV_COPY_TEXT =
 interface MivApiResponse {
   documents: MivDocumentRecord[];
   detailedItems: DetailedComputed[];
+  existingMivDocNos?: string[];
+  totalDocuments?: number;
 }
 
 interface MivViewProps {
@@ -753,8 +755,12 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
 
   const [documents, setDocuments] = useState<MivDocumentRecord[]>([]);
   const [detailedCache, setDetailedCache] = useState<Record<string, DetailedComputed>>({});
+  const [serverExistingDocNos, setServerExistingDocNos] = useState<string[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [pickerRefresh, setPickerRefresh] = useState(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
 
   // Two-step wizard: Step 1 = Filter & select in-stock rows, Step 2 = Quantities, Remarks & Header
   const [step, setStep] = useState<1 | 2>(1);
@@ -808,11 +814,22 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
   }, [printDoc]);
 
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await apiRequest<MivApiResponse>('/api/miv?compact=1&limit=150');
+      const res = await apiRequest<MivApiResponse>(
+        '/api/miv?compact=1&docTypePrefix=miv_&limit=300',
+        { signal: controller.signal },
+      );
+      if (seq !== loadSeqRef.current) return;
       const mivOnly = (res.documents || []).filter((d) => d.docType.startsWith('miv_'));
       setDocuments(mivOnly);
+      setServerExistingDocNos(res.existingMivDocNos || []);
       if (Array.isArray(res.detailedItems) && res.detailedItems.length > 0) {
         setDetailedCache((prev) => {
           const next = { ...prev };
@@ -834,15 +851,71 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
         }
       }
     } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
+      if (isAbortError(err) || seq !== loadSeqRef.current) return;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : isFa
+            ? 'خطا در بارگذاری حواله‌های انبار'
+            : 'Failed to load MIV documents';
+      setLoadError(msg);
+      notify('error', msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [notify]);
+  }, [isFa, notify]);
 
   useEffect(() => {
     void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData, refreshSignal]);
+
+  const hydrateForDoc = useCallback(
+    async (doc: MivDocumentRecord): Promise<Map<string, DetailedComputed>> => {
+      const detMap = new Map<string, DetailedComputed>();
+      const missingIds: string[] = [];
+      for (const it of doc.items || []) {
+        const cached = detailedCache[it.detailedId];
+        if (cached) {
+          detMap.set(it.detailedId, cached);
+        } else if (it.detailedId) {
+          missingIds.push(it.detailedId);
+        }
+      }
+      if (missingIds.length > 0) {
+        try {
+          const hydrated = await hydrateOperationalRefs({ detailedIds: missingIds });
+          if (hydrated.detailedItems.length > 0) {
+            setDetailedCache((prev) => {
+              const next = { ...prev };
+              for (const d of hydrated.detailedItems) next[d.id] = d;
+              return next;
+            });
+            for (const d of hydrated.detailedItems) {
+              detMap.set(d.id, d);
+            }
+          }
+        } catch {
+          // Non-fatal: callers fall back to document snapshot fields
+        }
+      }
+      return detMap;
+    },
+    [detailedCache],
+  );
+
+  const openPrintDoc = useCallback(
+    (doc: MivDocumentRecord) => {
+      setPrintDocWasUndone(false);
+      setPrintDoc(doc);
+      void hydrateForDoc(doc);
+    },
+    [hydrateForDoc],
+  );
 
   // Listen to global Undo/Redo events so MIV view & Print Preview refresh immediately even after printing
   useEffect(() => {
@@ -968,11 +1041,17 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
   // Auto-computed suggested MIV document number per Rule 1-22: <PLANT>-<CONTRACTOR>-MIV-####
   const existingDocNos = useMemo(() => {
     const out: string[] = [];
+    const editNoNorm = (editingDoc?.docNo || '').trim().toUpperCase();
     for (const d of documents) {
       if (editingDoc && d.id === editingDoc.id) continue;
       if (d.docNo) out.push(d.docNo);
     }
-    const editNoNorm = (editingDoc?.docNo || '').trim().toUpperCase();
+    for (const rawNo of serverExistingDocNos) {
+      const clean = (rawNo || '').trim();
+      if (!clean) continue;
+      if (editNoNorm && clean.toUpperCase() === editNoNorm) continue;
+      out.push(clean);
+    }
     for (const d of Object.values(detailedCache)) {
       for (const rawField of [d.mivContractorNo, d.mivMapnaNo]) {
         if (!rawField) continue;
@@ -985,7 +1064,7 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
       }
     }
     return out;
-  }, [documents, detailedCache, editingDoc]);
+  }, [documents, serverExistingDocNos, detailedCache, editingDoc]);
 
   const autoHeader = useMemo(
     () => buildMivHeaderAutoFill(selectedItems, activeProject),
@@ -1123,67 +1202,30 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
   };
 
   const startEdit = async (doc: MivDocumentRecord) => {
-    // Load exact detailed items for this document so editing works even if stock is now 0
+    // Hydrate exact detailed items by ID so editing works across all 25k+ rows even if stock is now 0
+    const hydratedMap = await hydrateForDoc(doc);
     const nextSelected: Record<string, DetailedComputed> = {};
-    const missingIds: string[] = [];
 
     for (const it of doc.items) {
-      const cached = detailedCache[it.detailedId];
-      if (cached) {
-        nextSelected[it.detailedId] = cached;
+      const found = hydratedMap.get(it.detailedId);
+      if (found) {
+        nextSelected[it.detailedId] = found;
       } else {
-        missingIds.push(it.detailedId);
-      }
-    }
-
-    if (missingIds.length > 0) {
-      try {
-        const res = await apiRequest<{ items: DetailedComputed[] }>(
-          `/api/detailed?page=1&pageSize=200`,
-        );
-        const byId = new Map((res.items || []).map((d) => [d.id, d]));
-        for (const it of doc.items) {
-          const found = byId.get(it.detailedId);
-          if (found) {
-            nextSelected[it.detailedId] = found;
-          } else if (!nextSelected[it.detailedId]) {
-            nextSelected[it.detailedId] = {
-              id: it.detailedId,
-              shipmentNo: it.shipmentNo,
-              packageNo: it.packageNo,
-              itemNo: it.itemNo,
-              description: it.description,
-              size: it.technicalInfo || '',
-              itemCode: it.codeNo || '',
-              storageLocation: it.location || '',
-              countingUnit: it.uom || '',
-              opiNo: it.opiNo || '',
-              notes: it.equipmentNotes || '',
-              mapnaInventory: 0,
-              contractorInventory: 0,
-            } as DetailedComputed;
-          }
-        }
-      } catch {
-        for (const it of doc.items) {
-          if (!nextSelected[it.detailedId]) {
-            nextSelected[it.detailedId] = {
-              id: it.detailedId,
-              shipmentNo: it.shipmentNo,
-              packageNo: it.packageNo,
-              itemNo: it.itemNo,
-              description: it.description,
-              size: it.technicalInfo || '',
-              itemCode: it.codeNo || '',
-              storageLocation: it.location || '',
-              countingUnit: it.uom || '',
-              opiNo: it.opiNo || '',
-              notes: it.equipmentNotes || '',
-              mapnaInventory: 0,
-              contractorInventory: 0,
-            } as DetailedComputed;
-          }
-        }
+        nextSelected[it.detailedId] = {
+          id: it.detailedId,
+          shipmentNo: it.shipmentNo,
+          packageNo: it.packageNo,
+          itemNo: it.itemNo,
+          description: it.description,
+          size: it.technicalInfo || '',
+          itemCode: it.codeNo || '',
+          storageLocation: it.location || '',
+          countingUnit: it.uom || '',
+          opiNo: it.opiNo || '',
+          notes: it.equipmentNotes || '',
+          mapnaInventory: 0,
+          contractorInventory: 0,
+        } as DetailedComputed;
       }
     }
 
@@ -1340,8 +1382,7 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
             : `MIV ${res.document.docNo} issued and stock deducted.`,
       );
       resetForm();
-      setPrintDocWasUndone(false);
-      setPrintDoc(res.document);
+      openPrintDoc(res.document);
       triggerAutoSnapshot(`${editingDoc ? 'Edit ' : ''}MIV ${res.document.docNo}`);
       onDataChanged();
       setPickerRefresh((n) => n + 1);
@@ -2200,6 +2241,25 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
                     {t.controls.loading}
                   </td>
                 </tr>
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={9} className="py-8 text-center">
+                    <div className="inline-flex flex-col items-center gap-2">
+                      <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                        {loadError}
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="miv-history-retry-btn"
+                        onClick={() => void loadData()}
+                        className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
               ) : mivPagination.pageItems.length === 0 ? (
                 <tr>
                   <td colSpan={9} className="py-8 text-center text-[var(--text-muted)]">
@@ -2251,10 +2311,7 @@ export const MivView: React.FC<MivViewProps> = ({ refreshSignal, onDataChanged }
                         <button
                           type="button"
                           data-testid={`miv-print-btn-${doc.id}`}
-                          onClick={() => {
-                            setPrintDocWasUndone(false);
-                            setPrintDoc(doc);
-                          }}
+                          onClick={() => openPrintDoc(doc)}
                           title={isFa ? 'مشاهده و چاپ حواله' : 'Preview & Print'}
                           aria-label={isFa ? `چاپ ${doc.docNo}` : `Print ${doc.docNo}`}
                           className="p-1.5 rounded-lg text-[var(--accent-primary)] hover:bg-[var(--accent-soft)] transition-colors"

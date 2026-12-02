@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -10,6 +10,7 @@ import {
   Pencil,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Scale,
   Trash2,
@@ -17,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import {
   BMR_STATUS_DEBTOR_FA,
@@ -69,6 +70,7 @@ interface BalanceViewProps {
 interface BmrApiResponse {
   records: BmrDocumentRecord[];
   usedDocNos: string[];
+  estimates?: MaterialEstimateRecord[];
 }
 
 interface BmrRowDraft {
@@ -630,9 +632,29 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
   const [records, setRecords] = useState<BmrDocumentRecord[]>([]);
   const [usedDocNos, setUsedDocNos] = useState<string[]>([]);
   const [estimates, setEstimates] = useState<MaterialEstimateRecord[]>([]);
-  const [generalEntries, setGeneralEntries] = useState<GeneralEntry[]>([]);
+  const [generalCache, setGeneralCache] = useState<Record<string, GeneralEntry>>({});
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [pickerRefresh, setPickerRefresh] = useState(0);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const generalEntries = useMemo(() => Object.values(generalCache), [generalCache]);
+
+  const mergeGeneralCache = useCallback((entries: GeneralEntry[]) => {
+    if (!entries || entries.length === 0) return;
+    setGeneralCache((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const g of entries) {
+        if (g?.id && next[g.id] !== g) {
+          next[g.id] = g;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
 
   // Step 1 Selection
   const [selectedMap, setSelectedMap] = useState<Record<string, DetailedComputed>>({});
@@ -665,29 +687,43 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
   const [reportPrintOpen, setReportPrintOpen] = useState(false);
 
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
+    setLoadError(null);
     try {
-      const [bmrRes, estRes, genRes] = await Promise.all([
-        apiRequest<BmrApiResponse>('/api/balance'),
-        apiRequest<{ records: MaterialEstimateRecord[] }>('/api/estimations'),
-        apiRequest<{ items: GeneralEntry[] }>('/api/general?page=1&pageSize=10000'),
-      ]);
+      const bmrRes = await apiRequest<BmrApiResponse>('/api/balance', {
+        signal: controller.signal,
+      });
+      if (seq !== loadSeqRef.current) return;
       setRecords(bmrRes.records || []);
       setUsedDocNos(bmrRes.usedDocNos || []);
-      setEstimates(estRes.records || []);
-      setGeneralEntries(genRes.items || []);
+      setEstimates(bmrRes.estimates || []);
     } catch (err) {
-      notify(
-        'error',
-        err instanceof ApiError ? err.message : isFa ? 'خطا در بارگذاری گزارش‌های موازنه' : 'Failed to load BMR data',
-      );
+      if (isAbortError(err) || seq !== loadSeqRef.current) return;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : isFa
+            ? 'خطا در بارگذاری گزارش‌های موازنه'
+            : 'Failed to load BMR data';
+      setLoadError(msg);
+      notify('error', msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
   }, [isFa, notify]);
 
   useEffect(() => {
     void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData, refreshSignal]);
 
   // Keep previewRecord in sync if edited or refreshed
@@ -760,7 +796,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
     setShowSignatories(false);
   }, [activeProject?.name]);
 
-  const handleProceedToStep2 = useCallback(() => {
+  const handleProceedToStep2 = useCallback(async () => {
     if (selectedItemsList.length === 0) {
       notify(
         'error',
@@ -769,7 +805,33 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
       return;
     }
 
-    const header = buildBmrHeaderAutoFill(selectedItemsList, generalEntries, activeProject);
+    // Hydrate any missing General header records on-demand for selected packings
+    let effectiveGenerals = generalEntries;
+    const cachedPackings = new Set(
+      effectiveGenerals.map((g) => (g.packingListNo || '').trim().toLowerCase()).filter(Boolean),
+    );
+    const missingPackings = Array.from(
+      new Set(
+        selectedItemsList
+          .map((item) => (item.shipmentNo || '').trim())
+          .filter((pl) => pl && !cachedPackings.has(pl.toLowerCase())),
+      ),
+    );
+    if (missingPackings.length > 0) {
+      try {
+        const hydrated = await hydrateOperationalRefs({ packingNos: missingPackings });
+        if (hydrated.generalEntries.length > 0) {
+          mergeGeneralCache(hydrated.generalEntries);
+          const mergedMap = new Map<string, GeneralEntry>(effectiveGenerals.map((g) => [g.id, g]));
+          for (const g of hydrated.generalEntries) mergedMap.set(g.id, g);
+          effectiveGenerals = Array.from(mergedMap.values());
+        }
+      } catch {
+        // Non-fatal: continue with already cached headers
+      }
+    }
+
+    const header = buildBmrHeaderAutoFill(selectedItemsList, effectiveGenerals, activeProject);
     if (!editingRecordId) {
       setProjectName(header.projectName || activeProject?.name || '');
       setSystem(header.system);
@@ -826,6 +888,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
   }, [
     selectedItemsList,
     generalEntries,
+    mergeGeneralCache,
     activeProject,
     editingRecordId,
     usedDocNos,
@@ -1263,7 +1326,7 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
                   type="button"
                   data-testid="bmr-next-step-btn"
                   disabled={selectedItemsList.length === 0}
-                  onClick={handleProceedToStep2}
+                  onClick={() => void handleProceedToStep2()}
                   className="h-9 px-4 rounded-xl bg-teal-600 hover:bg-teal-700 disabled:opacity-45 text-white text-xs font-bold flex items-center gap-2 shadow-xs transition-colors"
                 >
                   <span>{isFa ? 'ادامه و تنظیم مقادیر موازنه' : 'Continue to Balance Quantities'}</span>
@@ -1276,6 +1339,8 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
                 selectedMap={selectedMap}
                 onToggleRow={handleToggleRow}
                 onTogglePage={handleTogglePage}
+                includeGeneralHeaders
+                onGeneralHeadersLoaded={mergeGeneralCache}
                 testIdPrefix="bmr-picker"
               />
             </div>
@@ -1765,6 +1830,19 @@ export const BalanceView: React.FC<BalanceViewProps> = ({ refreshSignal, onDataC
             {loading ? (
               <div className="p-10 text-center text-xs text-[var(--text-secondary)]">
                 {isFa ? 'در حال بارگذاری...' : 'Loading...'}
+              </div>
+            ) : loadError ? (
+              <div className="p-10 text-center space-y-2.5">
+                <p className="text-xs font-semibold text-rose-600 dark:text-rose-400">{loadError}</p>
+                <button
+                  type="button"
+                  data-testid="bmr-history-retry-btn"
+                  onClick={() => void loadData()}
+                  className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                </button>
               </div>
             ) : filteredHistory.length === 0 ? (
               <div className="p-12 text-center space-y-2">

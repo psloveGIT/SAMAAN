@@ -1,27 +1,35 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Calculator,
   Edit3,
   Plus,
   Printer,
+  RefreshCw,
   Trash2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
-import { roundQty } from '../shared/formulas.ts';
+import { apiRequest, ApiError, isAbortError } from '../lib/api.ts';
 import { formatGeneralDescriptionCase, inferGeneralDescription } from '../shared/generalDescription.ts';
 import { formatDisplayNumber } from '../shared/jalali.ts';
+import type {
+  EnrichedEstimate,
+  EstimationKpis,
+  EstimationListResponse,
+  EstimationTemplateItem,
+  EstimationTemplatesResponse,
+  SupplyStatus,
+} from '../shared/materialEstimation.ts';
 import { formatCountingUnit, normalizeCountingUnitToFa } from '../shared/normalizers.ts';
 import type {
   CategoryStore,
-  DetailedComputed,
   MaterialEstimateRecord,
 } from '../shared/types.ts';
 import { PrintReportModal, type PrintColumnDef } from './PrintReportModal.tsx';
 import { SearchInputWithClear } from './SearchInputWithClear.tsx';
 import { StickyTableWrapper } from './StickyTableWrapper.tsx';
-import { TablePaginationBar, useClientPagination } from './TablePaginationBar.tsx';
+import { TablePaginationBar } from './TablePaginationBar.tsx';
 
 interface MaterialEstimationViewProps {
   categories: CategoryStore;
@@ -29,23 +37,12 @@ interface MaterialEstimationViewProps {
   onDataChanged: () => void;
 }
 
-type SupplyStatus = 'fulfilled' | 'partial' | 'not_supplied';
-
-interface EnrichedEstimate extends MaterialEstimateRecord {
-  matchedCount: number;
-  packingQtySum: number;
-  actualReceivedQty: number;
-  mapnaStockSum: number;
-  issuedSum: number;
-  remainingNeed: number;
-  surplusOverEstimate: number;
-  coveragePct: number;
-  supplyStatus: SupplyStatus;
-}
-
-function normMatch(val: string | undefined | null): string {
-  return (val || '').trim().toLowerCase();
-}
+const EMPTY_KPIS: EstimationKpis = {
+  total: 0,
+  fulfilled: 0,
+  partial: 0,
+  notSupplied: 0,
+};
 
 export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
   categories,
@@ -56,9 +53,16 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
   const isFa = prefs.language === 'fa';
   const canEdit = user?.role === 'admin' || user?.role === 'operator';
 
-  const [records, setRecords] = useState<MaterialEstimateRecord[]>([]);
-  const [detailedItems, setDetailedItems] = useState<DetailedComputed[]>([]);
+  const [items, setItems] = useState<EnrichedEstimate[]>([]);
+  const [kpis, setKpis] = useState<EstimationKpis>(EMPTY_KPIS);
+  const [total, setTotal] = useState(0);
+  const [totalPages, setTotalPages] = useState(1);
+  const [page, setPage] = useState(1);
+  const [pageSize, setPageSize] = useState(50);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   // Filters
   const [q, setQ] = useState('');
@@ -66,12 +70,20 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
   const [priorityFilter, setPriorityFilter] = useState<'all' | 'critical' | 'normal'>('all');
   const [islandFilter, setIslandFilter] = useState('');
   const [printOpen, setPrintOpen] = useState(false);
+  const [printItems, setPrintItems] = useState<EnrichedEstimate[] | null>(null);
 
   // Form modal
   const [formOpen, setFormOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<MaterialEstimateRecord | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<EnrichedEstimate | null>(null);
+
+  // Server-searched lightweight template lookup for Create Modal
+  const [templateQuery, setTemplateQuery] = useState('');
+  const [templateItems, setTemplateItems] = useState<EstimationTemplateItem[]>([]);
+  const [templateTotal, setTemplateTotal] = useState(0);
+  const [templateLoading, setTemplateLoading] = useState(false);
+  const templateAbortRef = useRef<AbortController | null>(null);
 
   // Form fields
   const [prefillId, setPrefillId] = useState('');
@@ -90,151 +102,119 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
   const [priority, setPriority] = useState<'normal' | 'critical'>('normal');
   const [notes, setNotes] = useState('');
 
+  const buildQueryParams = useCallback(() => {
+    const params = new URLSearchParams();
+    if (q.trim()) params.set('q', q.trim());
+    if (statusFilter !== 'all') params.set('status', statusFilter);
+    if (priorityFilter !== 'all') params.set('priority', priorityFilter);
+    if (islandFilter) params.set('island', islandFilter);
+    return params;
+  }, [q, statusFilter, priorityFilter, islandFilter]);
+
   const loadData = useCallback(async () => {
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await apiRequest<{
-        records: MaterialEstimateRecord[];
-        detailedItems: DetailedComputed[];
-      }>('/api/estimations');
-      setRecords(res.records || []);
-      setDetailedItems(res.detailedItems || []);
+      const params = buildQueryParams();
+      params.set('page', String(page));
+      params.set('pageSize', String(pageSize));
+      const res = await apiRequest<EstimationListResponse>(`/api/estimations?${params.toString()}`, {
+        signal: controller.signal,
+      });
+      if (seq === loadSeqRef.current && !controller.signal.aborted) {
+        setItems(res.items || []);
+        setTotal(res.total ?? (res.items || []).length);
+        setTotalPages(res.totalPages || 1);
+        setKpis(res.kpis || EMPTY_KPIS);
+        setLoadError(null);
+      }
     } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
+      if (isAbortError(err) || controller.signal.aborted) return;
+      if (seq === loadSeqRef.current) {
+        const msg =
+          err instanceof ApiError
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری جدول برآورد تجهیزات (MTO). لطفاً دوباره تلاش کنید.'
+              : 'Failed to load MTO estimations. Please retry.';
+        setLoadError(msg);
+        if (err instanceof ApiError) notify('error', err.message);
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [notify]);
+  }, [buildQueryParams, page, pageSize, notify, isFa]);
 
   useEffect(() => {
-    loadData();
-  }, [loadData, refreshSignal]);
-
-  const enriched = useMemo<EnrichedEstimate[]>(() => {
-    return records.map((rec) => {
-      const recItemCode = normMatch(rec.itemCode);
-      const recMtoCode = normMatch(rec.mtoCode);
-      const recDesc = normMatch(rec.description);
-      const recSize = normMatch(rec.size);
-
-      const matched = detailedItems.filter((d) => {
-        if (recItemCode) {
-          return normMatch(d.itemCode) === recItemCode;
-        }
-        if (recMtoCode) {
-          return normMatch(d.mtoRef) === recMtoCode;
-        }
-        if (!recDesc || normMatch(d.description) !== recDesc) {
-          return false;
-        }
-        if (recSize && normMatch(d.size) && normMatch(d.size) !== recSize) {
-          return false;
-        }
-        return true;
-      });
-
-      let packingQtySum = 0;
-      let actualReceivedQty = 0;
-      let mapnaStockSum = 0;
-      let issuedSum = 0;
-
-      for (const d of matched) {
-        packingQtySum += d.packingQty ?? 0;
-        if (!d.opiPending) {
-          actualReceivedQty += d.effectiveActualQty;
-        }
-        mapnaStockSum += d.mapnaInventory;
-        issuedSum += (d.gcvDeliveredQty ?? 0) + (d.mivMapnaQty ?? 0) + (d.mivContractorQty ?? 0);
-      }
-
-      packingQtySum = roundQty(packingQtySum);
-      actualReceivedQty = roundQty(actualReceivedQty);
-      mapnaStockSum = roundQty(mapnaStockSum);
-      issuedSum = roundQty(issuedSum);
-
-      const remainingNeed = Math.max(0, roundQty(rec.estimatedQty - actualReceivedQty));
-      const surplusOverEstimate = Math.max(0, roundQty(actualReceivedQty - rec.estimatedQty));
-      const coveragePct =
-        rec.estimatedQty > 0
-          ? Math.min(100, Math.round((actualReceivedQty / rec.estimatedQty) * 100))
-          : 0;
-
-      let supplyStatus: SupplyStatus = 'not_supplied';
-      if (actualReceivedQty >= rec.estimatedQty && rec.estimatedQty > 0) {
-        supplyStatus = 'fulfilled';
-      } else if (actualReceivedQty > 0 || packingQtySum > 0) {
-        supplyStatus = 'partial';
-      }
-
-      return {
-        ...rec,
-        matchedCount: matched.length,
-        packingQtySum,
-        actualReceivedQty,
-        mapnaStockSum,
-        issuedSum,
-        remainingNeed,
-        surplusOverEstimate,
-        coveragePct,
-        supplyStatus,
-      };
-    });
-  }, [records, detailedItems]);
-
-  const kpis = useMemo(() => {
-    let fulfilled = 0;
-    let partial = 0;
-    let notSupplied = 0;
-    for (const r of enriched) {
-      if (r.supplyStatus === 'fulfilled') fulfilled += 1;
-      else if (r.supplyStatus === 'partial') partial += 1;
-      else notSupplied += 1;
-    }
-    return {
-      total: enriched.length,
-      fulfilled,
-      partial,
-      notSupplied,
+    const timer = window.setTimeout(() => {
+      void loadData();
+    }, q ? 180 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      abortRef.current?.abort();
     };
-  }, [enriched]);
+  }, [loadData, refreshSignal, q]);
 
-  const filtered = useMemo(() => {
-    const cleanQ = q.trim().toLowerCase();
-    return enriched.filter((r) => {
-      if (statusFilter !== 'all' && r.supplyStatus !== statusFilter) return false;
-      if (priorityFilter !== 'all' && r.priority !== priorityFilter) return false;
-      if (islandFilter && r.island !== islandFilter) return false;
-      if (!cleanQ) return true;
-      const haystack = [
-        r.mtoCode,
-        r.generalDescription,
-        r.description,
-        r.itemCode,
-        r.size,
-        r.island,
-        r.system,
-        r.subSystem,
-        r.unit,
-        r.notes,
-      ]
-        .join(' ')
-        .toLowerCase();
-      return haystack.includes(cleanQ);
-    });
-  }, [enriched, q, statusFilter, priorityFilter, islandFilter]);
-  const estPagination = useClientPagination(filtered, 50);
-
-  const uniqueDetailedTemplates = useMemo(() => {
-    const seen = new Set<string>();
-    const list: DetailedComputed[] = [];
-    for (const d of detailedItems) {
-      const key = `${normMatch(d.itemCode)}::${normMatch(d.description)}::${normMatch(d.size)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      list.push(d);
+  // Load lightweight paginated templates ONLY when Create Modal is open
+  useEffect(() => {
+    if (!formOpen || editingRecord) {
+      templateAbortRef.current?.abort();
+      return;
     }
-    return list;
-  }, [detailedItems]);
+    const timer = window.setTimeout(async () => {
+      templateAbortRef.current?.abort();
+      const controller = new AbortController();
+      templateAbortRef.current = controller;
+      setTemplateLoading(true);
+      try {
+        const params = new URLSearchParams({ page: '1', pageSize: '25' });
+        if (templateQuery.trim()) params.set('q', templateQuery.trim());
+        const res = await apiRequest<EstimationTemplatesResponse>(
+          `/api/estimations/templates?${params.toString()}`,
+          { signal: controller.signal },
+        );
+        if (!controller.signal.aborted) {
+          setTemplateItems(res.items || []);
+          setTemplateTotal(res.total || 0);
+        }
+      } catch (err) {
+        if (!isAbortError(err) && !controller.signal.aborted) {
+          setTemplateItems([]);
+        }
+      } finally {
+        if (!controller.signal.aborted) {
+          setTemplateLoading(false);
+        }
+      }
+    }, templateQuery ? 180 : 0);
+    return () => {
+      window.clearTimeout(timer);
+      templateAbortRef.current?.abort();
+    };
+  }, [formOpen, editingRecord, templateQuery]);
+
+  const handleOpenPrint = async () => {
+    setPrintOpen(true);
+    if (total <= items.length) {
+      setPrintItems(items);
+      return;
+    }
+    setPrintItems(items);
+    try {
+      const params = buildQueryParams();
+      params.set('all', 'true');
+      const res = await apiRequest<EstimationListResponse>(`/api/estimations?${params.toString()}`);
+      setPrintItems(res.items || items);
+    } catch {
+      // Keep currently visible page items if full print fetch fails
+    }
+  };
 
   const fmtNum = (val: number) => formatDisplayNumber(val, prefs.language);
 
@@ -252,6 +232,7 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
   const openCreateModal = () => {
     setEditingRecord(null);
     setPrefillId('');
+    setTemplateQuery('');
     setMtoCode('');
     setDescription('');
     setGeneralDescription('');
@@ -272,6 +253,7 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
   const openEditModal = (rec: MaterialEstimateRecord) => {
     setEditingRecord(rec);
     setPrefillId('');
+    setTemplateQuery('');
     setMtoCode(rec.mtoCode || '');
     setDescription(rec.description || '');
     setGeneralDescription(rec.generalDescription || '');
@@ -291,7 +273,7 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
 
   const handlePrefillChange = (detailedId: string) => {
     setPrefillId(detailedId);
-    const d = detailedItems.find((x) => x.id === detailedId);
+    const d = templateItems.find((x) => x.id === detailedId);
     if (!d) return;
     setDescription(d.description || '');
     const inferred = d.generalDescription
@@ -469,7 +451,10 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
         <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[260px]">
           <SearchInputWithClear
             value={q}
-            onChange={setQ}
+            onChange={(val) => {
+              setQ(val);
+              setPage(1);
+            }}
             placeholder={
               isFa
                 ? 'جستجو در کد MTO، کد کالا، شرح تجهیزات، سیستم...'
@@ -481,7 +466,10 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
 
           <select
             value={statusFilter}
-            onChange={(e) => setStatusFilter(e.target.value as 'all' | SupplyStatus)}
+            onChange={(e) => {
+              setStatusFilter(e.target.value as 'all' | SupplyStatus);
+              setPage(1);
+            }}
             className="h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs"
           >
             <option value="all">{isFa ? 'همه وضعیت‌ها' : 'All Statuses'}</option>
@@ -492,7 +480,10 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
 
           <select
             value={priorityFilter}
-            onChange={(e) => setPriorityFilter(e.target.value as 'all' | 'critical' | 'normal')}
+            onChange={(e) => {
+              setPriorityFilter(e.target.value as 'all' | 'critical' | 'normal');
+              setPage(1);
+            }}
             className="h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs"
           >
             <option value="all">{isFa ? 'همه اولویت‌ها' : 'All Priorities'}</option>
@@ -503,7 +494,10 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
           {categories.island.length > 0 && (
             <select
               value={islandFilter}
-              onChange={(e) => setIslandFilter(e.target.value)}
+              onChange={(e) => {
+                setIslandFilter(e.target.value);
+                setPage(1);
+              }}
               className="h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs"
             >
               <option value="">{isFa ? 'همه جزیره‌ها' : 'All Islands'}</option>
@@ -520,7 +514,7 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
 
           <button
             type="button"
-            onClick={() => setPrintOpen(true)}
+            onClick={() => void handleOpenPrint()}
             className="h-9 px-3 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)] text-xs font-medium flex items-center gap-1.5"
           >
             <Printer className="w-3.5 h-3.5" />
@@ -570,7 +564,27 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
                     {t.controls.loading}
                   </td>
                 </tr>
-              ) : filtered.length === 0 ? (
+              ) : loadError ? (
+                <tr>
+                  <td colSpan={canEdit ? 13 : 12} className="py-10 text-center">
+                    <div className="inline-flex flex-col items-center gap-2.5 max-w-md mx-auto px-4">
+                      <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--status-danger)]">
+                        <AlertCircle className="w-4 h-4 shrink-0" />
+                        <span>{loadError}</span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="mto-retry-btn"
+                        onClick={() => void loadData()}
+                        className="h-8 px-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ) : items.length === 0 ? (
                 <tr>
                   <td colSpan={canEdit ? 13 : 12} className="py-12 text-center">
                     <div className="flex flex-col items-center gap-2 text-[var(--text-muted)]">
@@ -594,7 +608,7 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
                   </td>
                 </tr>
               ) : (
-                estPagination.pageItems.map((r) => {
+                items.map((r) => {
                   const statusColor =
                     r.supplyStatus === 'fulfilled'
                       ? 'text-[var(--status-success)]'
@@ -697,12 +711,15 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
           </table>
         </StickyTableWrapper>
         <TablePaginationBar
-          page={estPagination.page}
-          totalPages={estPagination.totalPages}
-          total={estPagination.total}
-          pageSize={estPagination.pageSize}
-          onPageChange={estPagination.setPage}
-          onPageSizeChange={estPagination.setPageSize}
+          page={page}
+          totalPages={totalPages}
+          total={total}
+          pageSize={pageSize}
+          onPageChange={setPage}
+          onPageSizeChange={(nextSize) => {
+            setPageSize(nextSize);
+            setPage(1);
+          }}
           lang={prefs.language}
         />
       </div>
@@ -729,27 +746,51 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
             </div>
 
             <form onSubmit={handleSubmitForm} className="p-6 overflow-y-auto space-y-4">
-              {!editingRecord && uniqueDetailedTemplates.length > 0 && (
-                <div>
-                  <label className="block text-xs font-medium text-[var(--text-secondary)] mb-1">
-                    {isFa
-                      ? 'انتخاب سریع از اقلام ثبت‌شده انبار (اختیاری)'
-                      : 'Quick Prefill from Detailed Equipment (Optional)'}
-                  </label>
-                  <select
-                    value={prefillId}
-                    onChange={(e) => handlePrefillChange(e.target.value)}
-                    className="w-full h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs"
-                  >
-                    <option value="">
-                      {isFa ? '— ورود دستی مشخصات جدید —' : '— Manual Entry —'}
-                    </option>
-                    {uniqueDetailedTemplates.map((d) => (
-                      <option key={d.id} value={d.id}>
-                        {[d.itemCode, d.description, d.size].filter(Boolean).join(' · ')}
+              {!editingRecord && (
+                <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/70 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <label className="block text-xs font-medium text-[var(--text-secondary)]">
+                      {isFa
+                        ? 'جستجو و انتخاب سریع از اقلام ثبت‌شده انبار (اختیاری)'
+                        : 'Search & Quick Prefill from Detailed Equipment (Optional)'}
+                    </label>
+                    {templateTotal > 0 && (
+                      <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                        {isFa
+                          ? `نمایش ${fmtNum(templateItems.length)} از ${fmtNum(templateTotal)} الگو`
+                          : `Showing ${fmtNum(templateItems.length)} of ${fmtNum(templateTotal)}`}
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <SearchInputWithClear
+                      value={templateQuery}
+                      onChange={setTemplateQuery}
+                      placeholder={
+                        isFa
+                          ? 'جستجو در کد کالا، شرح یا سایز انبار...'
+                          : 'Filter templates by code, description, size...'
+                      }
+                      inputClassName="text-xs"
+                    />
+                    <select
+                      value={prefillId}
+                      onChange={(e) => handlePrefillChange(e.target.value)}
+                      disabled={templateLoading}
+                      className="w-full h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs"
+                    >
+                      <option value="">
+                        {templateLoading
+                          ? isFa ? 'در حال جستجو...' : 'Searching...'
+                          : isFa ? '— ورود دستی مشخصات جدید —' : '— Manual Entry —'}
                       </option>
-                    ))}
-                  </select>
+                      {templateItems.map((d) => (
+                        <option key={d.id} value={d.id}>
+                          {[d.itemCode, d.description, d.size].filter(Boolean).join(' · ')}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
 
@@ -1023,7 +1064,7 @@ export const MaterialEstimationView: React.FC<MaterialEstimationViewProps> = ({
         onClose={() => setPrintOpen(false)}
         title={t.nav.materialEstimation}
         columns={reportColumns}
-        rows={filtered}
+        rows={printItems || items}
       />
     </div>
   );

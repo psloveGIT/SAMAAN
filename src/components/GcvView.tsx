@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   ArrowLeft,
@@ -10,13 +10,14 @@ import {
   Pencil,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import { getEmployerFormCode, resolveBuiltInFormDesign } from '../shared/employers.ts';
 import {
@@ -778,7 +779,47 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
   const [step, setStep] = useState<1 | 2>(1);
   const [data, setData] = useState<GcvApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const loadAbortRef = useRef<AbortController | null>(null);
+  const loadSeqRef = useRef(0);
+
+  // Lightweight caches for visible/referenced Detailed & General rows (replaces 21k-row mount dump)
+  const [detailedCache, setDetailedCache] = useState<Record<string, DetailedComputed>>({});
+  const [generalCache, setGeneralCache] = useState<Record<string, GeneralEntry>>({});
+
+  const mergeDetailedCache = useCallback((rows: DetailedComputed[]) => {
+    if (!rows || rows.length === 0) return;
+    setDetailedCache((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const r of rows) {
+        if (r?.id && next[r.id] !== r) {
+          next[r.id] = r;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const mergeGeneralCache = useCallback((entries: GeneralEntry[]) => {
+    if (!entries || entries.length === 0) return;
+    setGeneralCache((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const g of entries) {
+        if (g?.id && next[g.id] !== g) {
+          next[g.id] = g;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  const cachedDetailedList = useMemo(() => Object.values(detailedCache), [detailedCache]);
+  const cachedGeneralList = useMemo(() => Object.values(generalCache), [generalCache]);
 
   // Step 1 Selection state + Selection Undo/Redo stack
   const [selectedMap, setSelectedMap] = useState<Record<string, DetailedComputed>>({});
@@ -812,20 +853,122 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
   const [scanTarget, setScanTarget] = useState<GcvDocumentRecord | null>(null);
 
   const loadData = useCallback(async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const seq = ++loadSeqRef.current;
+
     setLoading(true);
+    setLoadError(null);
     try {
-      const res = await apiRequest<GcvApiResponse>('/api/gcv');
+      const res = await apiRequest<GcvApiResponse>('/api/gcv', {
+        signal: controller.signal,
+      });
+      if (seq !== loadSeqRef.current) return;
       setData(res);
+      if (Array.isArray(res.detailedItems) && res.detailedItems.length > 0) {
+        mergeDetailedCache(res.detailedItems);
+      }
+      if (Array.isArray(res.generalEntries) && res.generalEntries.length > 0) {
+        mergeGeneralCache(res.generalEntries);
+      }
     } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
+      if (isAbortError(err) || seq !== loadSeqRef.current) return;
+      const msg =
+        err instanceof ApiError
+          ? err.message
+          : isFa
+            ? 'خطا در بارگذاری اسناد رسید مصرف مستقیم'
+            : 'Failed to load GCV documents';
+      setLoadError(msg);
+      notify('error', msg);
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, [notify]);
+  }, [isFa, notify, mergeDetailedCache, mergeGeneralCache]);
 
   useEffect(() => {
     void loadData();
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, [loadData, refreshSignal]);
+
+  const hydrateForDoc = useCallback(
+    async (doc: GcvDocumentRecord): Promise<Map<string, DetailedComputed>> => {
+      const detMap = new Map<string, DetailedComputed>();
+      const missingIds: string[] = [];
+      const packingSet = new Set<string>();
+
+      for (const line of doc.items || []) {
+        if (line.shipmentNo?.trim()) packingSet.add(line.shipmentNo.trim());
+        const cached = detailedCache[line.detailedId];
+        if (cached) {
+          detMap.set(cached.id, cached);
+          if (cached.shipmentNo?.trim()) packingSet.add(cached.shipmentNo.trim());
+        } else if (line.detailedId) {
+          missingIds.push(line.detailedId);
+        }
+      }
+
+      const cachedPackings = new Set(
+        Object.values(generalCache)
+          .map((g) => (g.packingListNo || '').trim().toLowerCase())
+          .filter(Boolean),
+      );
+      const missingPackings = Array.from(packingSet).filter(
+        (pl) => !cachedPackings.has(pl.toLowerCase()),
+      );
+
+      if (missingIds.length > 0 || missingPackings.length > 0) {
+        try {
+          const hydrated = await hydrateOperationalRefs({
+            detailedIds: missingIds,
+            packingNos: missingPackings,
+          });
+          if (hydrated.detailedItems.length > 0) {
+            mergeDetailedCache(hydrated.detailedItems);
+            for (const d of hydrated.detailedItems) {
+              detMap.set(d.id, d);
+              if (d.shipmentNo?.trim()) packingSet.add(d.shipmentNo.trim());
+            }
+          }
+          if (hydrated.generalEntries.length > 0) {
+            mergeGeneralCache(hydrated.generalEntries);
+          }
+          // If newly hydrated detailed items introduced packings not yet fetched, fetch them too
+          const newlyMissingPackings = Array.from(packingSet).filter(
+            (pl) =>
+              !cachedPackings.has(pl.toLowerCase()) &&
+              !hydrated.generalEntries.some(
+                (g) => (g.packingListNo || '').trim().toLowerCase() === pl.toLowerCase(),
+              ),
+          );
+          if (newlyMissingPackings.length > 0) {
+            const extra = await hydrateOperationalRefs({ packingNos: newlyMissingPackings });
+            if (extra.generalEntries.length > 0) {
+              mergeGeneralCache(extra.generalEntries);
+            }
+          }
+        } catch {
+          // Non-fatal: OfficialGcvSheet and edit form gracefully use stored document line fields
+        }
+      }
+      return detMap;
+    },
+    [detailedCache, generalCache, mergeDetailedCache, mergeGeneralCache],
+  );
+
+  const openPrintDoc = useCallback(
+    (doc: GcvDocumentRecord) => {
+      setPrintDocWasUndone(false);
+      setPrintDoc(doc);
+      void hydrateForDoc(doc);
+    },
+    [hydrateForDoc],
+  );
 
   // Keep Print Preview modal synced with Undo/Redo
   useEffect(() => {
@@ -869,14 +1012,14 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
   const activeGroupProfile = useMemo(
     () =>
       selectedList.length > 0
-        ? getGcvRowGroupProfile(selectedList[0], data?.generalEntries || [])
+        ? getGcvRowGroupProfile(selectedList[0], cachedGeneralList)
         : null,
-    [selectedList, data?.generalEntries],
+    [selectedList, cachedGeneralList],
   );
 
   const autoFilledHeader = useMemo(
-    () => buildGcvHeaderAutoFill(selectedList, data?.generalEntries || [], activeProject),
-    [selectedList, data?.generalEntries, activeProject],
+    () => buildGcvHeaderAutoFill(selectedList, cachedGeneralList, activeProject),
+    [selectedList, cachedGeneralList, activeProject],
   );
 
   const effectiveSupplier = supplierOverride.trim() || autoFilledHeader.supplier;
@@ -896,6 +1039,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
 
   const handleToggleRow = useCallback(
     (item: DetailedComputed) => {
+      mergeDetailedCache([item]);
       const next = { ...selectedMap };
       if (next[item.id]) {
         delete next[item.id];
@@ -903,7 +1047,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
         return;
       }
       const candidateList = [...Object.values(next), item];
-      const check = checkGcvRowsCompatibility(candidateList, data?.generalEntries || []);
+      const check = checkGcvRowsCompatibility(candidateList, cachedGeneralList);
       if (!check.compatible) {
         notify(
           'warning',
@@ -916,11 +1060,12 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
       next[item.id] = item;
       commitSelection(next);
     },
-    [selectedMap, commitSelection, data?.generalEntries, notify, isFa],
+    [selectedMap, commitSelection, cachedGeneralList, mergeDetailedCache, notify, isFa],
   );
 
   const handleTogglePage = useCallback(
     (rows: DetailedComputed[], allSelected: boolean) => {
+      mergeDetailedCache(rows);
       const next = { ...selectedMap };
       if (allSelected) {
         for (const r of rows) delete next[r.id];
@@ -932,7 +1077,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
       for (const r of rows) {
         if (next[r.id]) continue;
         const candidateList = [...Object.values(next), r];
-        const check = checkGcvRowsCompatibility(candidateList, data?.generalEntries || []);
+        const check = checkGcvRowsCompatibility(candidateList, cachedGeneralList);
         if (check.compatible) {
           next[r.id] = r;
         } else {
@@ -950,7 +1095,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
       }
       commitSelection(next);
     },
-    [selectedMap, commitSelection, data?.generalEntries, notify, isFa],
+    [selectedMap, commitSelection, cachedGeneralList, mergeDetailedCache, notify, isFa],
   );
 
   const handleSelectionUndo = () => {
@@ -995,7 +1140,9 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
     setWaybillOverride('');
   }, []);
 
-  const startEdit = (doc: GcvDocumentRecord) => {
+  const startEdit = async (doc: GcvDocumentRecord) => {
+    const detById = await hydrateForDoc(doc);
+
     setViewMode('create');
     setEditingDoc(doc);
     setReceiptNo(doc.receiptNo || '');
@@ -1010,20 +1157,32 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
     setIslandSystemOverride(doc.islandSystem || '');
     setWaybillOverride(doc.waybillNo || '');
 
-    const detById = new Map<string, DetailedComputed>();
-    for (const d of data?.detailedItems || []) detById.set(d.id, d);
-
     const nextSelected: Record<string, DetailedComputed> = {};
     const nextRemarks: Record<string, string> = {};
     for (const line of doc.items || []) {
       const det = detById.get(line.detailedId);
       if (det) {
         nextSelected[det.id] = det;
+      } else if (line.detailedId) {
+        nextSelected[line.detailedId] = {
+          id: line.detailedId,
+          shipmentNo: line.shipmentNo || '',
+          packageNo: line.packageNo || '',
+          itemNo: line.itemNo || '',
+          description: line.description || '',
+          size: line.technicalInfo || '',
+          itemCode: line.tagNo || line.codeNo || '',
+          countingUnit: line.uom || '',
+          notes: line.equipmentNotes || '',
+          packingListQty: line.qty || 0,
+          receivedQty: line.qty || 0,
+          siteEntryQty: line.qty || 0,
+        } as unknown as DetailedComputed;
       }
       if (line.userRemark !== undefined) {
         nextRemarks[line.detailedId] = line.userRemark;
       } else if (line.remark) {
-        const eqNotes = (det?.notes || '').trim();
+        const eqNotes = (det?.notes || line.equipmentNotes || '').trim();
         if (eqNotes && line.remark.startsWith(`${eqNotes}\n`)) {
           nextRemarks[line.detailedId] = line.remark.slice(eqNotes.length + 1);
         } else if (line.remark !== eqNotes) {
@@ -1112,8 +1271,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
             : `GCV ${res.document.receiptNo} updated and Detailed Equipment synced.`,
         );
         resetForm();
-        setPrintDocWasUndone(false);
-        setPrintDoc(res.document);
+        openPrintDoc(res.document);
         triggerAutoSnapshot(`Edit GCV ${res.document.receiptNo}`);
         onDataChanged();
         await loadData();
@@ -1129,8 +1287,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
             : `GCV ${res.document.receiptNo} issued and synced to Detailed Equipment.`,
         );
         resetForm();
-        setPrintDocWasUndone(false);
-        setPrintDoc(res.document);
+        openPrintDoc(res.document);
         triggerAutoSnapshot(`GCV ${res.document.receiptNo}`);
         onDataChanged();
         await loadData();
@@ -1249,8 +1406,8 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
               </style>
               <OfficialGcvSheet
                 doc={printDoc}
-                detailedItems={data?.detailedItems || []}
-                generalEntries={data?.generalEntries || []}
+                detailedItems={cachedDetailedList}
+                generalEntries={cachedGeneralList}
                 formatDate={formatDate}
               />
             </div>,
@@ -1445,6 +1602,8 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
                 selectedMap={selectedMap}
                 onToggleRow={handleToggleRow}
                 onTogglePage={handleTogglePage}
+                includeGeneralHeaders
+                onGeneralHeadersLoaded={mergeGeneralCache}
                 testIdPrefix="gcv-picker"
               />
             </div>
@@ -1892,6 +2051,25 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
                       {isFa ? 'در حال بارگذاری...' : 'Loading...'}
                     </td>
                   </tr>
+                ) : loadError && documentsList.length === 0 ? (
+                  <tr>
+                    <td colSpan={10} className="p-8 text-center">
+                      <div className="inline-flex flex-col items-center gap-2">
+                        <span className="text-xs font-semibold text-rose-600 dark:text-rose-400">
+                          {loadError}
+                        </span>
+                        <button
+                          type="button"
+                          data-testid="gcv-history-retry-btn"
+                          onClick={() => void loadData()}
+                          className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+                        >
+                          <RefreshCw className="w-3.5 h-3.5" />
+                          <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
                 ) : docsPagination.pageItems.length === 0 ? (
                   <tr>
                     <td colSpan={10} className="p-8 text-center text-[var(--text-muted)]">
@@ -1942,10 +2120,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
                           <button
                             type="button"
                             data-testid={`gcv-print-btn-${doc.receiptNo}`}
-                            onClick={() => {
-                              setPrintDocWasUndone(false);
-                              setPrintDoc(doc);
-                            }}
+                            onClick={() => openPrintDoc(doc)}
                             title={isFa ? 'پیش‌نمایش و چاپ فرم رسمی' : 'Print Official Form'}
                             className="p-1.5 rounded-lg text-[var(--accent-primary)] hover:bg-[var(--accent-soft)]"
                           >
@@ -1956,7 +2131,7 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
                               <button
                                 type="button"
                                 data-testid={`gcv-edit-btn-${doc.receiptNo}`}
-                                onClick={() => startEdit(doc)}
+                                onClick={() => void startEdit(doc)}
                                 title={isFa ? 'ویرایش' : 'Edit'}
                                 className="p-1.5 rounded-lg text-amber-600 hover:bg-amber-500/10"
                               >
@@ -2090,8 +2265,8 @@ export const GcvView: React.FC<GcvViewProps> = ({ refreshSignal, onDataChanged }
               <div className="max-w-[1120px] mx-auto bg-white p-5 rounded-xl shadow-md">
                 <OfficialGcvSheet
                   doc={printDoc}
-                  detailedItems={data?.detailedItems || []}
-                  generalEntries={data?.generalEntries || []}
+                  detailedItems={cachedDetailedList}
+                  generalEntries={cachedGeneralList}
                   formatDate={formatDate}
                 />
               </div>

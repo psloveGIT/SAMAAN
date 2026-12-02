@@ -63,6 +63,10 @@ import {
   listGlobalLogsFromDb,
   upsertGlobalLogInDb,
 } from './src/server/db.ts';
+import {
+  queryEstimationTemplates,
+  queryMaterialEstimates,
+} from './src/shared/materialEstimation.ts';
 import { isValidImageValue, resolveSafeUploadFilePath, saveBase64Attachment } from './src/server/fileStorage.ts';
 import {
   executeProjectSync,
@@ -4290,9 +4294,34 @@ async function startServer() {
       return;
     }
 
+    const includeGeneralHeaders =
+      String(req.query.includeGeneralHeaders || '') === '1' ||
+      String(req.query.includeGeneralHeaders || '') === 'true';
+
     const start = (page - 1) * pageSize;
     const rawSlice = fetchAll ? computedAll : computedAll.slice(start, start + pageSize);
     const items = rawSlice.map(({ itemImage: _fullImg, ...rest }) => rest);
+
+    let generalEntries: Array<Omit<GeneralEntry, 'itemImages'>> | undefined;
+    if (includeGeneralHeaders && items.length > 0) {
+      const pagePackings = new Set<string>();
+      for (const it of items) {
+        const pk = normKey(it.shipmentNo).toLowerCase();
+        if (pk) pagePackings.add(pk);
+      }
+      if (pagePackings.size > 0) {
+        generalEntries = [];
+        for (const g of store.db.general) {
+          const pk = normKey(g.packingListNo).toLowerCase();
+          if (pk && pagePackings.has(pk)) {
+            const { itemImages: _imgs, ...genLite } = g;
+            generalEntries.push(genLite);
+          }
+        }
+      } else {
+        generalEntries = [];
+      }
+    }
 
     res.json({
       items,
@@ -4302,7 +4331,50 @@ async function startServer() {
       totalPages: fetchAll ? 1 : Math.max(1, Math.ceil(total / pageSize)),
       filteredSummary,
       chemicalAlertSummary,
+      ...(generalEntries !== undefined ? { generalEntries } : {}),
     });
+  });
+
+  // ---------------- ON-DEMAND OPERATIONAL HYDRATION (ZERO 21K-ROW DUMPS) ----------------
+  app.post('/api/operational/hydrate', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
+    const body = (req.body || {}) as { detailedIds?: unknown; packingNos?: unknown };
+    const reqDetailedIds = new Set<string>(
+      Array.isArray(body.detailedIds)
+        ? body.detailedIds.map((id) => normKey(String(id || ''))).filter(Boolean)
+        : [],
+    );
+    const reqPackings = new Set<string>(
+      Array.isArray(body.packingNos)
+        ? body.packingNos.map((pk) => normKey(String(pk || '')).toLowerCase()).filter(Boolean)
+        : [],
+    );
+
+    const detailedItems: Array<Omit<DetailedComputed, 'itemImage' | 'itemImageThumb'>> = [];
+    if (reqDetailedIds.size > 0) {
+      const allComputed = store.getDetailedComputedList();
+      for (let i = 0; i < allComputed.length; i += 1) {
+        const d = allComputed[i];
+        if (!reqDetailedIds.has(d.id)) continue;
+        const { itemImage: _img, itemImageThumb: _thumb, ...lite } = d;
+        detailedItems.push(lite);
+        const pk = normKey(d.shipmentNo).toLowerCase();
+        if (pk) reqPackings.add(pk);
+      }
+    }
+
+    const generalEntries: Array<Omit<GeneralEntry, 'itemImages'>> = [];
+    if (reqPackings.size > 0) {
+      for (let i = 0; i < store.db.general.length; i += 1) {
+        const g = store.db.general[i];
+        const pk = normKey(g.packingListNo).toLowerCase();
+        if (pk && reqPackings.has(pk)) {
+          const { itemImages: _imgs, ...genLite } = g;
+          generalEntries.push(genLite);
+        }
+      }
+    }
+
+    res.json({ detailedItems, generalEntries });
   });
 
   app.get('/api/detailed/:id/image', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
@@ -7162,11 +7234,30 @@ async function startServer() {
   });
 
   // ---------------- GCV RECEIPTS ----------------
+  const collectExistingMivDocNos = (): string[] => {
+    const out = new Set<string>();
+    for (const m of store.db.mivDocuments) {
+      const no = normKey(m.docNo);
+      if (no) out.add(no);
+    }
+    for (let i = 0; i < store.db.detailed.length; i += 1) {
+      const d = store.db.detailed[i];
+      for (const rawField of [d.mivContractorNo, d.mivMapnaNo]) {
+        if (!rawField) continue;
+        for (const tok of String(rawField).split(/[\n,،;؛|]+/)) {
+          const clean = normKey(tok);
+          if (clean) out.add(clean);
+        }
+      }
+    }
+    return Array.from(out);
+  };
+
   app.get('/api/gcv', requireRole(['admin', 'operator', 'viewer']), (_req: AuthedRequest, res: Response) => {
     res.json({
       documents: store.db.gcvDocuments,
-      detailedItems: [...store.getDetailedComputedList()].reverse(),
-      generalEntries: [...store.db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
       allUsedDocNos: getAllUsedDocNumbers(store.db),
     });
   });
@@ -7484,11 +7575,24 @@ async function startServer() {
   });
 
   // ---------------- MIV & SMR ----------------
-  app.get('/api/miv', requireRole(['admin', 'operator', 'viewer']), (_req: AuthedRequest, res: Response) => {
+  app.get('/api/miv', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
+    const docTypePrefix = String(req.query.docTypePrefix || '').trim();
+    const compact = String(req.query.compact || '') === '1' || String(req.query.compact || '') === 'true';
+    const rawLimit = Number(req.query.limit || 0);
+    let documents = store.db.mivDocuments;
+    if (docTypePrefix) {
+      documents = documents.filter((d) => d.docType.startsWith(docTypePrefix));
+    }
+    const totalDocuments = documents.length;
+    if (compact && Number.isFinite(rawLimit) && rawLimit > 0 && documents.length > rawLimit) {
+      documents = documents.slice(0, Math.min(2000, Math.floor(rawLimit)));
+    }
     res.json({
-      documents: store.db.mivDocuments,
-      detailedItems: [...store.getDetailedComputedList()].reverse(),
-      generalEntries: [...store.db.general].reverse(),
+      documents,
+      totalDocuments,
+      existingMivDocNos: collectExistingMivDocNos(),
+      detailedItems: [],
+      generalEntries: [],
     });
   });
 
@@ -8148,9 +8252,10 @@ async function startServer() {
   app.get('/api/substitutions', requireRole(['admin', 'operator', 'viewer']), (_req: AuthedRequest, res: Response) => {
     res.json({
       records: [...store.db.substitutions],
-      detailedItems: [...store.getDetailedComputedList()].reverse(),
-      generalEntries: [...store.db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
       mivDocuments: [...store.db.mivDocuments],
+      existingMivDocNos: collectExistingMivDocNos(),
     });
   });
 
@@ -8576,11 +8681,46 @@ async function startServer() {
   });
 
   // ---------------- MATERIAL ESTIMATION (MTO) ----------------
-  app.get('/api/estimations', requireRole(['admin', 'operator', 'viewer']), (_req: AuthedRequest, res: Response) => {
-    res.json({
-      records: store.db.materialEstimates,
-      detailedItems: [...store.getDetailedComputedList()].reverse(),
-    });
+  app.get('/api/estimations/templates', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
+    const q = String(req.query.q || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const pageSize = Math.min(100, Math.max(10, Number(req.query.pageSize || 25)));
+    res.json(
+      queryEstimationTemplates(store.getDetailedComputedList(), {
+        q,
+        page,
+        pageSize,
+      }),
+    );
+  });
+
+  app.get('/api/estimations', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
+    const compact = String(req.query.compact || '') === '1' || String(req.query.compact || '') === 'true';
+    if (compact) {
+      res.json({
+        records: store.db.materialEstimates,
+      });
+      return;
+    }
+    const q = String(req.query.q || '').trim();
+    const status = String(req.query.status || 'all').trim();
+    const priority = String(req.query.priority || 'all').trim();
+    const island = String(req.query.island || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const pageSize = Math.min(200, Math.max(10, Number(req.query.pageSize || 50)));
+    const fetchAll = String(req.query.all || '') === 'true';
+
+    res.json(
+      queryMaterialEstimates(store.db.materialEstimates, store.getDetailedComputedList(), {
+        q,
+        status,
+        priority,
+        island,
+        page,
+        pageSize,
+        all: fetchAll,
+      }),
+    );
   });
 
   app.post('/api/estimations', requireRole(['admin', 'operator']), (req: AuthedRequest, res: Response) => {
@@ -8789,6 +8929,7 @@ async function startServer() {
     res.json({
       records: store.db.bmrDocuments,
       usedDocNos: getAllUsedDocNumbers(store.db, 'balance'),
+      estimates: store.db.materialEstimates,
     });
   });
 
