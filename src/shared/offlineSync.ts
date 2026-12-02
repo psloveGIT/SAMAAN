@@ -9,7 +9,8 @@
  */
 
 export const AUTO_BACKUP_INTERVAL_MS = 15 * 60 * 1000; // 15 minutes (900,000 ms)
-export const MAX_AUTO_BACKUPS_PER_PROJECT = 24; // 6 hours of rolling 15-min snapshots
+export const MAX_LOCAL_BACKUPS_PER_PROJECT = 5; // Strict rolling cap of max 5 local backups per project
+export const MAX_AUTO_BACKUPS_PER_PROJECT = MAX_LOCAL_BACKUPS_PER_PROJECT;
 export const LAYER3_MAX_BYTES = 1_500_000; // Strictly capped under 1.5 MB for localStorage
 export const AUTO_SYNC_DEBOUNCE_MS = 1_800; // Batch rapid local edits (1.5–2s)
 export const AUTO_SYNC_PERIODIC_MS = 60_000; // Silent background check every 60s
@@ -1061,6 +1062,133 @@ export function isAutoBackupDue(params: {
   }
 
   return now - backupMs >= interval;
+}
+
+/**
+ * Extracts accurate General, Detailed, and Transit record counts from any snapshot shape
+ * (direct top-level arrays or nested `collections` / `data` envelopes), preventing `transit: 0` bugs.
+ */
+export function extractSnapshotRecordCounts(snapshot: unknown): {
+  general: number;
+  detailed: number;
+  transit: number;
+} {
+  if (!snapshot || typeof snapshot !== 'object') {
+    return { general: 0, detailed: 0, transit: 0 };
+  }
+  const obj = snapshot as Record<string, unknown>;
+  const nested =
+    (obj.collections && typeof obj.collections === 'object'
+      ? (obj.collections as Record<string, unknown>)
+      : null) ||
+    (obj.data && typeof obj.data === 'object' ? (obj.data as Record<string, unknown>) : null);
+
+  const countField = (key: string): number => {
+    const direct = obj[key];
+    if (Array.isArray(direct)) return direct.length;
+    if (nested && Array.isArray(nested[key])) return (nested[key] as unknown[]).length;
+    return 0;
+  };
+
+  return {
+    general: countField('general'),
+    detailed: countField('detailed'),
+    transit: countField('transit'),
+  };
+}
+
+/**
+ * Computes a fast, non-blocking O(N) content fingerprint for a project snapshot without
+ * calling `JSON.stringify` over 25,000+ rows on the main thread.
+ */
+export function computeSnapshotFingerprint(snapshot: unknown): string {
+  if (!snapshot || typeof snapshot !== 'object') return 'empty';
+  const obj = snapshot as Record<string, unknown>;
+  const parts: string[] = [];
+
+  for (const col of ALL_SYNC_COLLECTIONS) {
+    const val = obj[col];
+    if (Array.isArray(val)) {
+      let maxUpdated = '';
+      let firstId = '';
+      let lastId = '';
+      let checksumAcc = val.length;
+      if (val.length > 0) {
+        const first = val[0] as Record<string, unknown> | undefined;
+        const last = val[val.length - 1] as Record<string, unknown> | undefined;
+        firstId = String(first?.id || '');
+        lastId = String(last?.id || '');
+        const step = val.length > 2000 ? Math.floor(val.length / 500) : 1;
+        for (let i = 0; i < val.length; i += step) {
+          const rec = val[i] as Record<string, unknown> | undefined;
+          if (!rec) continue;
+          const ts = String(rec.updatedAt || rec.timestamp || rec.createdAt || '');
+          if (ts > maxUpdated) maxUpdated = ts;
+          const idStr = String(rec.id || '');
+          for (let j = 0; j < Math.min(idStr.length, 8); j += 1) {
+            checksumAcc = (checksumAcc * 31 + idStr.charCodeAt(j)) >>> 0;
+          }
+        }
+        const lastRec = val[val.length - 1] as Record<string, unknown> | undefined;
+        const lastTs = String(lastRec?.updatedAt || lastRec?.timestamp || lastRec?.createdAt || '');
+        if (lastTs > maxUpdated) maxUpdated = lastTs;
+      }
+      parts.push(`${col}:${val.length}:${firstId}:${lastId}:${maxUpdated}:${checksumAcc.toString(16)}`);
+    } else if (val && typeof val === 'object') {
+      const keys = Object.keys(val as Record<string, unknown>);
+      let innerCount = 0;
+      for (const k of keys) {
+        const v = (val as Record<string, unknown>)[k];
+        if (Array.isArray(v)) innerCount += v.length;
+        else innerCount += 1;
+      }
+      parts.push(`${col}:obj:${keys.length}:${innerCount}`);
+    }
+  }
+
+  return computeFastChecksum(parts.join('|'));
+}
+
+/**
+ * Determines whether an automatic or pre-sync local backup should be skipped due to either:
+ * 1) Identical data hash (no real data changes since last backup), OR
+ * 2) Active 15-minute cooldown window since the previous local backup.
+ * Manual user-triggered backups are never skipped.
+ */
+export function shouldSkipAutomaticBackup(params: {
+  trigger: 'auto' | 'pre_sync' | 'manual';
+  lastBackupAt: string | number | null | undefined;
+  lastBackupHash?: string | null;
+  currentHash?: string | null;
+  nowMs?: number;
+  cooldownMs?: number;
+}): { skip: boolean; reason?: 'unchanged_hash' | 'cooldown' } {
+  if (params.trigger === 'manual') {
+    return { skip: false };
+  }
+
+  if (
+    params.lastBackupHash &&
+    params.currentHash &&
+    params.lastBackupHash === params.currentHash
+  ) {
+    return { skip: true, reason: 'unchanged_hash' };
+  }
+
+  const cooldown = params.cooldownMs ?? AUTO_BACKUP_INTERVAL_MS;
+  const now = params.nowMs ?? Date.now();
+  const prevMs =
+    typeof params.lastBackupAt === 'number'
+      ? params.lastBackupAt
+      : params.lastBackupAt
+        ? Date.parse(params.lastBackupAt)
+        : NaN;
+
+  if (Number.isFinite(prevMs) && now - prevMs < cooldown) {
+    return { skip: true, reason: 'cooldown' };
+  }
+
+  return { skip: false };
 }
 
 // ---------------- Web Crypto AES-GCM + PBKDF2 Encryption ----------------

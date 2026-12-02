@@ -166,8 +166,11 @@ test('APP_CHANGELOG spans from v1.0.0 through current APP_VERSION and matches pu
   assert.ok(versionsSince270.includes('2.8.0'));
   assert.ok(!versionsSince270.includes('2.7.0'));
 
-  // public/app-version.json must match APP_VERSION & APP_BUILD_ID identically
+  // public/app-version.json and package.json must match APP_VERSION & APP_BUILD_ID identically
   const pubJson = JSON.parse(fs.readFileSync('public/app-version.json', 'utf8'));
+  const pkgJson = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+  assert.equal(APP_VERSION, '2.27.0');
+  assert.equal(pkgJson.version, APP_VERSION);
   assert.equal(pubJson.version, APP_VERSION);
   assert.equal(pubJson.buildId, APP_BUILD_ID);
   assert.equal(pubJson.changelog.length, APP_CHANGELOG.length);

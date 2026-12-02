@@ -27,7 +27,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError, isStaticFallbackMode } from '../lib/api.ts';
+import { apiRequest, ApiError, getNetworkModeState, isStaticFallbackMode } from '../lib/api.ts';
 import { StickyTableWrapper } from './StickyTableWrapper.tsx';
 import {
   deleteIndexedDbSnapshot,
@@ -38,6 +38,7 @@ import {
 } from '../lib/indexedDbBackup.ts';
 import type { LocalBackupSnapshotMeta } from '../lib/indexedDbBackup.ts';
 import {
+  clearSyncQueue,
   forceRecoverFromOpfsMirror,
   getMultiStorageHealth,
   requestPersistentStorage,
@@ -372,6 +373,12 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
   const [storageHealth, setStorageHealth] = useState<MultiStorageHealthReport | null>(null);
   const [healthLoading, setHealthLoading] = useState(false);
   const [recoveringOpfs, setRecoveringOpfs] = useState(false);
+  const [verifyingQueueCleanup, setVerifyingQueueCleanup] = useState(false);
+  const [cleaningSyncQueue, setCleaningSyncQueue] = useState(false);
+  const [syncQueueCleanupModal, setSyncQueueCleanupModal] = useState<{
+    queuedCount: number;
+    serverCounts: { general: number; detailed: number; transit: number };
+  } | null>(null);
 
   // Unified 3-Step Guided Spreadsheet / CSV / JSON Import Wizard State
   const [importStep, setImportStep] = useState<0 | 1 | 2 | 3>(0);
@@ -997,6 +1004,18 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
   // automatically chunking large spreadsheets (> 1,000 rows or > 1.4 MB) with auto-retry and live progress bar
   const handleCommitWizardTasks = async () => {
     if (confirmedTasks.length === 0) return;
+    // Prevent huge Excel/CSV imports from silently filling the browser offline sync queue
+    const netState = getNetworkModeState();
+    const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (browserOffline || isStaticFallbackMode() || !netState.serverReachable) {
+      notify(
+        'warning',
+        isFa
+          ? 'ورود فایل اکسل حجیم فقط در حالت اتصال پایدار به سرور انجام می‌شود تا صف آفلاین مرورگر پر نشود. لطفاً پس از اتصال مجدد تلاش کنید.'
+          : 'Bulk spreadsheet import requires an active server connection so the local offline queue is not flooded. Please reconnect and try again.',
+      );
+      return;
+    }
     const currentFile = fileName || (isFa ? 'فایل ورودی' : 'Uploaded File');
     setImporting(true);
     setCommitProgress(null);
@@ -1337,7 +1356,9 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
             ? `بازیابی ${committedSections.length} بخش تکمیل شد: ${totals.imported} جدید، ${totals.replaced} بروزرسانی/جایگزین${unchangedCount > 0 ? `، ${unchangedCount} بدون تغییر` : ''}${totals.skipped - unchangedCount > 0 ? `، ${totals.skipped - unchangedCount} رد شده` : ''}.`
             : `Import completed (${committedSections.length} sections): ${totals.imported} imported, ${totals.replaced} updated${unchangedCount > 0 ? `, ${unchangedCount} unchanged` : ''}${totals.skipped - unchangedCount > 0 ? `, ${totals.skipped - unchangedCount} skipped` : ''}.`,
       );
-      triggerAutoSnapshot(`Import (${committedSections.length} sections)`);
+      // Never download a full 20MB+ snapshot immediately after bulk Excel import;
+      // server already committed all chunks durably in PostgreSQL.
+      void loadStorageHealth();
       onRestored();
     } catch (err) {
       if (err instanceof ApiError) {
@@ -1563,6 +1584,81 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
       }
     } finally {
       setRecoveringOpfs(false);
+    }
+  };
+
+  const handleRequestDuplicateQueueCleanup = async () => {
+    const netState = getNetworkModeState();
+    const browserOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (browserOffline || isStaticFallbackMode() || !netState.serverReachable) {
+      notify(
+        'warning',
+        isFa
+          ? 'برای تطبیق ایمن با سرور، ابتدا از اتصال به سرور اطمینان حاصل کنید.'
+          : 'Please ensure you are connected to the live server before clearing duplicate sync items.',
+      );
+      return;
+    }
+    setVerifyingQueueCleanup(true);
+    try {
+      const [summary, health] = await Promise.all([
+        apiRequest<{
+          ok: boolean;
+          counts: { general: number; detailed: number; transit: number };
+        }>('/api/backup/summary'),
+        getMultiStorageHealth(activeProjectId),
+      ]);
+      setStorageHealth(health);
+      if (health.queuedMutationsCount === 0) {
+        notify(
+          'info',
+          isFa
+            ? 'صف همگام‌سازی محلی این پروژه هم‌اکنون خالی است (۰ مورد).'
+            : 'The local sync queue for this project is already empty (0 items).',
+        );
+        return;
+      }
+      setSyncQueueCleanupModal({
+        queuedCount: health.queuedMutationsCount,
+        serverCounts: summary.counts || { general: 0, detailed: 0, transit: 0 },
+      });
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : isFa
+            ? 'خطا در بررسی وضعیت سرور برای تطبیق صف همگام‌سازی.'
+            : 'Failed to verify live server summary before queue cleanup.',
+      );
+    } finally {
+      setVerifyingQueueCleanup(false);
+    }
+  };
+
+  const handleConfirmDuplicateQueueCleanup = async () => {
+    setCleaningSyncQueue(true);
+    try {
+      await clearSyncQueue(activeProjectId);
+      setSyncQueueCleanupModal(null);
+      await loadStorageHealth();
+      notify(
+        'success',
+        isFa
+          ? 'صف همگام‌سازی تکراری مرورگر با موفقیت پاک‌سازی شد؛ هیچ داده‌ای از سرور حذف نشد.'
+          : 'Duplicate browser sync queue cleared safely; server data remains untouched.',
+      );
+    } catch (err) {
+      notify(
+        'error',
+        err instanceof Error
+          ? err.message
+          : isFa
+            ? 'خطا در پاک‌سازی صف همگام‌سازی محلی.'
+            : 'Failed to clear local sync queue.',
+      );
+    } finally {
+      setCleaningSyncQueue(false);
     }
   };
 
@@ -2883,6 +2979,24 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
               <RefreshCw className={`w-3.5 h-3.5 ${healthLoading ? 'animate-spin' : ''}`} />
               <span>{isFa ? 'بروزرسانی وضعیت' : 'Refresh Health'}</span>
             </button>
+            <button
+              type="button"
+              data-testid="backup-clear-duplicate-queue-btn"
+              disabled={verifyingQueueCleanup || cleaningSyncQueue}
+              onClick={() => void handleRequestDuplicateQueueCleanup()}
+              className="h-8 px-3 rounded-lg border border-amber-500/40 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 text-xs font-semibold flex items-center gap-1.5 disabled:opacity-60"
+            >
+              {verifyingQueueCleanup || cleaningSyncQueue ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isFa
+                  ? 'پاک‌سازی صف همگام‌سازی تکراری (پس از تطبیق با سرور)'
+                  : 'Clear Duplicate Sync Queue (After Server Check)'}
+              </span>
+            </button>
             {isSuperuser && (
               <button
                 type="button"
@@ -3115,11 +3229,11 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
             <p className="text-xs text-[var(--text-secondary)] mt-1 leading-relaxed">
               {isSuperuser
                 ? isFa
-                  ? 'در صورت تغییر داده‌های پروژه، هر ۱۵ دقیقه یک پشتیبان رمزنگاری‌شده همزمان در IndexedDB و OPFS ذخیره می‌شود (تا ۲۴ نسخه چرخشی معادل ۶ ساعت، به‌علاوه پشتیبان‌های امن پیش‌ازهمگام‌سازی و دستی).'
-                  : 'Whenever project data changes, an encrypted backup is saved every 15 minutes to both IndexedDB and OPFS (retaining up to 24 rolling 6-hour snapshots, plus pre-sync and manual snapshots).'
+                  ? 'در صورت تغییر واقعی داده‌های پروژه، حداکثر هر ۱۵ دقیقه یک پشتیبان رمزنگاری‌شده در IndexedDB (با آینه‌سازی پس‌زمینه OPFS) ذخیره می‌شود و به‌طور خودکار حداکثر ۵ نسخه اخیر نگهداری می‌گردد.'
+                  : 'Whenever project data actually changes, at most one encrypted backup is saved every 15 minutes to IndexedDB (with idle OPFS mirroring), automatically retaining up to 5 rolling snapshots.'
                 : isFa
-                  ? 'در صورت تغییر داده‌های پروژه، هر ۱۵ دقیقه به‌طور خودکار یک نسخه پشتیبان امن و رمزنگاری‌شده روی دستگاه ذخیره می‌شود (نگهداری تا ۲۴ نسخه اخیر معادل ۶ ساعت، به‌علاوه پشتیبان‌های دستی و پیش از همگام‌سازی).'
-                  : 'Whenever project data changes, an encrypted local backup is saved automatically every 15 minutes on your device (retaining up to 24 recent 6-hour snapshots, plus manual and pre-sync backups).'}
+                  ? 'در صورت تغییر داده‌های پروژه، حداکثر هر ۱۵ دقیقه به‌طور خودکار یک نسخه پشتیبان امن و رمزنگاری‌شده روی دستگاه ذخیره می‌شود (نگهداری خودکار حداکثر ۵ نسخه اخیر بدون کندی مرورگر).'
+                  : 'Whenever project data changes, at most one encrypted local backup is saved automatically every 15 minutes on your device (automatically retaining up to 5 recent snapshots without slowing down the browser).'}
             </p>
             {isStaticFallbackMode() && (
               <p className="text-[11px] font-medium text-[var(--accent-primary)] mt-1.5">
@@ -3288,6 +3402,61 @@ export const BackupView: React.FC<BackupViewProps> = ({ onRestored }) => {
           </div>
         )}
       </div>
+
+      {/* Safe Confirmation Modal for Duplicate Sync Queue Cleanup */}
+      {syncQueueCleanupModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-6 space-y-4 shadow-xl">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <h3 className="text-sm font-bold">
+                  {isFa
+                    ? 'تایید پاک‌سازی صف همگام‌سازی تکراری'
+                    : 'Confirm Duplicate Sync Queue Cleanup'}
+                </h3>
+                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                  {isFa
+                    ? `اتصال به سرور برقرار است و داده‌های فعلی سرور تایید شد. این عملیات فقط ${syncQueueCleanupModal.queuedCount.toLocaleString('fa-IR')} مورد صف محلی مرورگر را پاک می‌کند و هیچ تغییری در اطلاعات سرور ایجاد نخواهد کرد.`
+                    : `Live server connectivity is verified. This only clears ${syncQueueCleanupModal.queuedCount} queued local browser item(s) and does not modify or delete any data on the server.`}
+                </p>
+              </div>
+            </div>
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 text-xs space-y-1 tabular-nums">
+              <div className="font-semibold text-[var(--text-primary)]">
+                {isFa ? 'آمار تاییدشده روی سرور:' : 'Verified Live Server Counts:'}
+              </div>
+              <div className="text-[var(--text-secondary)]">
+                {isFa
+                  ? `تجهیزات کلی: ${syncQueueCleanupModal.serverCounts.general.toLocaleString('fa-IR')} · جزئیات: ${syncQueueCleanupModal.serverCounts.detailed.toLocaleString('fa-IR')} · در راه: ${syncQueueCleanupModal.serverCounts.transit.toLocaleString('fa-IR')}`
+                  : `General: ${syncQueueCleanupModal.serverCounts.general} · Detailed: ${syncQueueCleanupModal.serverCounts.detailed} · Transit: ${syncQueueCleanupModal.serverCounts.transit}`}
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                disabled={cleaningSyncQueue}
+                onClick={() => setSyncQueueCleanupModal(null)}
+                className="h-9 px-4 rounded-lg border border-[var(--border-subtle)] text-xs font-medium disabled:opacity-50"
+              >
+                {isFa ? 'انصراف' : 'Cancel'}
+              </button>
+              <button
+                type="button"
+                data-testid="confirm-clear-duplicate-queue-btn"
+                disabled={cleaningSyncQueue}
+                onClick={() => void handleConfirmDuplicateQueueCleanup()}
+                className="h-9 px-4 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-60"
+              >
+                {cleaningSyncQueue && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                <span>
+                  {isFa ? 'تایید پاک‌سازی صف محلی' : 'Confirm Local Queue Cleanup'}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

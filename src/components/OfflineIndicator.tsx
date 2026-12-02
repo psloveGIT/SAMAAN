@@ -17,7 +17,6 @@ import {
 } from '../lib/api.ts';
 import {
   exportLocalProjectSnapshot,
-  hydrateLocalProjectFromServerSnapshot,
   updateLocalVersionsFromSyncApplied,
 } from '../lib/browserEngine.ts';
 import { createPreSyncBackup } from '../lib/indexedDbBackup.ts';
@@ -41,7 +40,6 @@ import {
   chunkItemsByCountAndBytes,
   executeWithRetry,
 } from '../shared/batchTransfer.ts';
-import type { DatabaseSnapshot } from '../shared/types.ts';
 import { ConflictDiffModal } from './ConflictDiffModal.tsx';
 
 interface OfflineIndicatorProps {
@@ -305,16 +303,8 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncComple
             setVisualState(totalAppliedCount > 0 ? 'synced' : 'idle');
           }
         } else if (totalAppliedCount > 0) {
-          // Refresh local mirror silently in background without blocking or disrupting active inputs
-          void (async () => {
-            try {
-              const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
-              await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
-            } catch {
-              // Non-fatal mirror refresh
-            }
-          })();
-
+          // Local versions were already updated via updateLocalVersionsFromSyncApplied above;
+          // never download 20MB+ full snapshots right after sync (prevents main-thread UI freezes).
           if (mountedRef.current) {
             showSyncedBriefly(totalAutoMergedCount);
           }
@@ -533,15 +523,6 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({ onSyncComple
 
     if (nextConflicts.length === 0) {
       setConflictModalOpen(false);
-      // Silently refresh local mirror
-      void (async () => {
-        try {
-          const freshSnap = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
-          await hydrateLocalProjectFromServerSnapshot(activeProjectId, freshSnap);
-        } catch {
-          // Non-fatal mirror refresh
-        }
-      })();
       showSyncedBriefly(0);
       onSyncCompleted?.();
     } else {

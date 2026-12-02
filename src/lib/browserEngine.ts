@@ -7155,6 +7155,36 @@ async function handleStaticApiRequestInner<T>(
     return { categories: db.categories, counts } as T;
   }
 
+  if (pathname === '/api/categories/rename' && method === 'POST') {
+    const u = requireAuth(['admin', 'operator']);
+    const group = String(body.group || '') as CategoryGroupKey;
+    const from = normKey(String(body.oldValue || ''));
+    const rawTo = String(body.newValue || '');
+    const to = group === 'countingUnit' ? normalizeCountingUnitToFa(rawTo) : normKey(rawTo);
+    if (!db.categories[group] || !from || !to) throw new StaticEngineError(errMsg('مقادیر تغییر نام نامعتبر است', 'Invalid rename request'), 400);
+    if (group === 'transitStatus' && (DEFAULT_TRANSIT_STATUSES as readonly string[]).includes(from)) {
+      throw new StaticEngineError(errMsg('سه وضعیت اصلی در راه قابل تغییر نام نیستند.', 'The 3 core In-Transit statuses cannot be renamed.'), 400);
+    }
+    const updatedCount = applyCategoryRename(db, group, from, to);
+    addAudit(db, sanitizeUser(u), 'RENAME_MERGE_CATEGORY', 'category', `${group}:${from}->${to}`, `تغییر نام/ادغام «${from}» به «${to}» (${updatedCount} رکورد به‌روزرسانی شد)`);
+    await saveActiveDb();
+    return { ok: true, categories: db.categories, counts: computeCategoryCounts(db), updatedCount } as T;
+  }
+
+  if (pathname === '/api/categories/delete' && method === 'POST') {
+    const u = requireAuth(['admin']);
+    const group = String(body.group || '') as CategoryGroupKey;
+    const val = normKey(String(body.value || ''));
+    if (!db.categories[group] || !val) throw new StaticEngineError(errMsg('مقدار نامعتبر است', 'Invalid category value'), 400);
+    if (group === 'transitStatus' && (DEFAULT_TRANSIT_STATUSES as readonly string[]).includes(val)) {
+      throw new StaticEngineError(errMsg('سه وضعیت اصلی در راه قابل حذف نیستند.', 'The 3 core In-Transit statuses cannot be deleted.'), 400);
+    }
+    const updatedCount = applyCategoryDelete(db, group, val);
+    addAudit(db, sanitizeUser(u), 'DELETE_CATEGORY', 'category', `${group}:${val}`, `حذف «${val}» (${updatedCount} رکورد به‌روزرسانی شد)`);
+    await saveActiveDb();
+    return { ok: true, categories: db.categories, counts: computeCategoryCounts(db), updatedCount } as T;
+  }
+
   if (pathname.startsWith('/api/categories/') && method === 'POST') {
     const u = requireAuth(['admin', 'operator']);
     const group = pathname.split('/').pop() as CategoryGroupKey;
@@ -7167,7 +7197,7 @@ async function handleStaticApiRequestInner<T>(
     registerCategoryValue(db, group, val);
     addAudit(db, sanitizeUser(u), 'ADD_CATEGORY', 'category', `${group}:${val}`, `افزودن دسته‌بندی «${val}»`);
     await saveActiveDb();
-    return { categories: db.categories } as T;
+    return { categories: db.categories, counts: computeCategoryCounts(db) } as T;
   }
 
   if (pathname.startsWith('/api/categories/') && method === 'PATCH') {
@@ -7183,7 +7213,7 @@ async function handleStaticApiRequestInner<T>(
     const updatedCount = applyCategoryRename(db, group, from, to);
     addAudit(db, sanitizeUser(u), 'RENAME_MERGE_CATEGORY', 'category', `${group}:${from}->${to}`, `تغییر نام/ادغام «${from}» به «${to}» (${updatedCount} رکورد به‌روزرسانی شد)`);
     await saveActiveDb();
-    return { categories: db.categories, updatedCount } as T;
+    return { ok: true, categories: db.categories, counts: computeCategoryCounts(db), updatedCount } as T;
   }
 
   if (pathname.startsWith('/api/categories/') && method === 'DELETE') {
@@ -7196,7 +7226,7 @@ async function handleStaticApiRequestInner<T>(
     const updatedCount = applyCategoryDelete(db, group, val);
     addAudit(db, sanitizeUser(u), 'DELETE_CATEGORY', 'category', `${group}:${val}`, `حذف «${val}» (${updatedCount} رکورد به‌روزرسانی شد)`);
     await saveActiveDb();
-    return { categories: db.categories, updatedCount } as T;
+    return { ok: true, categories: db.categories, counts: computeCategoryCounts(db), updatedCount } as T;
   }
 
   // ---------------- ANALYTICS ----------------
@@ -8210,6 +8240,20 @@ async function handleStaticApiRequestInner<T>(
       page,
       pageSize,
       totalPages: Math.max(1, Math.ceil(filtered.length / pageSize)),
+    } as T;
+  }
+
+  if (pathname === '/api/backup/summary' && method === 'GET') {
+    requireAuth();
+    return {
+      ok: true,
+      projectId: activeProjectId,
+      serverTime: new Date().toISOString(),
+      counts: {
+        general: db.general.length,
+        detailed: db.detailed.length,
+        transit: db.transit.length,
+      },
     } as T;
   }
 

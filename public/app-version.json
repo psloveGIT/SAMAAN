@@ -1,27 +1,54 @@
 {
-  "version": "2.26.3",
-  "buildId": "2026.06.15-4",
-  "releasedAt": "2026-06-15",
+  "version": "2.27.0",
+  "buildId": "2026.06.16-1",
+  "releasedAt": "2026-06-16",
   "latestRelease": {
-    "version": "2.26.3",
-    "buildId": "2026.06.15-4",
-    "releasedAt": "2026-06-15",
-    "titleFa": "رفع کامل هنگ اکسل‌های حجیم (+۲۰٬۰۰۰ ردیف) با پردازش پس‌زمینه و رفع خطای همگام‌سازی بسته‌ای با سرور",
-    "titleEn": "Non-Blocking Web Worker Excel Parsing (20,000+ Rows), Chunked Imports & Auto-Retrying Batched Server Sync",
+    "version": "2.27.0",
+    "buildId": "2026.06.16-1",
+    "releasedAt": "2026-06-16",
+    "titleFa": "ارتقای بنیادی سرعت (+۲۵٬۰۰۰ رکورد)، رفع کامل هنگ‌ها و باگ دسته‌بندی‌ها، همگام‌سازی هوشمند با ادغام تعارض و احراز هویت یکپارچه ایمیلی",
+    "titleEn": "25,000+ Record Performance Overhaul, Zero UI Freezes, Atomic Category Manager, Smart Conflict-Resolving Sync & Unified Email OTP Auth",
     "changesFa": [
-      "انتقال کامل خواندن فایل‌های اکسل حجیم به پس‌زمینه مرورگر (Web Worker) همراه با اسکن سریع و خلوت فرمول‌ها و نمایش وضعیت استخراج هر شیت برای حذف کامل هنگ و ریست شدن صفحه",
-      "نمونه‌برداری هوشمند در مرحله پیش‌نمایش ستون‌ها (زیر ۱ ثانیه) و ارسال خودکار بسته‌بندی‌شده هنگام ثبت نهایی اکسل‌های بالای ۱٬۰۰۰ ردیف با نوار پیشرفت زنده و تلاش مجدد خودکار",
-      "بسته‌بندی هوشمند همگام‌سازی صف آفلاین (حداکثر ۴۰۰ تغییر و ۱.۴ مگابایت در هر بسته) با پاک‌سازی فوری هر بسته موفق از صف محلی، نوار پیشرفت زنده، تلاش مجدد خودکار و رفع خطای Invalid non-JSON response from sync endpoint",
-      "بهینه‌سازی چشمگیر تراکنش همگام‌سازی PostgreSQL به پرس‌وجوهای گروهی پارامتری و بهینه‌سازی صف IndexedDB (حذف کلیدها و شمارش آنی بدون بازنویسی کل صف) و جلوگیری از سقوط خاموش خطاهای پروکسی به حالت آفلاین"
+      "حذف کامل سامانه پیامکی و جایگزینی یکپارچه با احراز هویت ایمیلی SMTP (با اولویت دامنه samaanapp.ir و ارسال کد تایید ایمیلی OTP) همراه با پاک‌سازی کامل عبارت‌های پیامکی از صفحه ورود و راهنماهای سامانه",
+      "همگام‌سازی هوشمند دوطرفه و بی‌صدا با ادغام خودکار فیلدهای غیرهمپوشان، پنجره مقایسه و رفع تعارض فیلدبه‌فیلد (با امکان بستن موقت و بازگشت از نشانگر گوشه صفحه)، ثبت کاربر و زمان آخرین ویرایش با مهاجرت امن PostgreSQL (004_sync_attribution.sql) و تلاش مجدد خودکار با تاخیر نمایی",
+      "افزایش چشمگیر سرعت بارگذاری در نشست جدید (Incognito) و پایگاه‌داده‌های بالای ۲۵٬۰۰۰ رکورد: افزودن ایندکس‌های غیرمخرب PostgreSQL (005_performance_indexes.sql)، فشرده‌سازی Gzip در Express و Nginx، کش هوشمند محاسبات تفصیلی و شمارش دسته‌بندی‌ها و جلوگیری از دانلود کل اسنپ‌شات در شروع و پس از هر ویرایش",
+      "حذف کامل هنگ رابط کاربری (UI_FREEZE) و پشتیبان‌های حجیم تکراری: اعمال فاصله حداقل ۱۵ دقیقه‌ای و مقایسه هش داده‌ها برای پشتیبان‌های خودکار و پیش‌ازهمگام‌سازی، سقف دقیق ۵ نسخه پشتیبان محلی، انتقال آینه‌سازی رمزنگاری‌شده OPFS به زمان بیکاری مرورگر، اصلاح شمارش رکوردهای «در راه» در خلاصه پشتیبان‌ها و افزودن دکمه امن «پاک‌سازی صف همگام‌سازی تکراری (پس از تطبیق با سرور)»",
+      "رفع کامل باگ ریست و محو شدن کلمات هنگام تغییر نام یا حذف در «مدیریت دسته‌بندی‌ها» با مسیرهای اتمیک سرور (POST /api/categories/rename و delete)، بروزرسانی گروهی بسته‌بندی‌شده Chunked UNNEST در PostgreSQL و نمایش نشانگر ذخیره‌سازی بدون حذف پیش‌ازموعد در رابط کاربری",
+      "اصلاح فیلد «شماره صورتجلسه ورود انبار» در تجهیزات کلی: حذف از فرم ثبت پکینگ جدید، ثبت خودکار شماره رسمی هنگام صدور صورتجلسه ورود انبار، و نمایش کادر ویرایش در فرم ویرایش ردیف صرفاً برای ردیف‌های فاقد صورتجلسه (نمایش فقط‌خواندنی پس از صدور)"
     ],
     "changesEn": [
-      "Offloaded large Excel workbook parsing to a dedicated Web Worker with fast sparse formula extraction and live sheet-by-sheet status to eliminate UI freezes and tab resets on 20,000+ row files",
-      "Added fast sampled Step 3 preview (< 1s) and automatic size/row-bounded chunked commits with exponential-backoff retry and live progress bars for massive spreadsheets",
-      "Upgraded offline sync to push size-and-count bounded batches (<= 400 mutations & <= 1.4 MB) with immediate per-batch queue persistence, auto-retry, live progress bar, and localized proxy error reporting",
-      "Refactored PostgreSQL sync transactions into bulk parameterized UNNEST queries, optimized IndexedDB queue operations from O(N^2) to O(N)/O(batch), and stopped non-JSON HTTP proxy errors from silently triggering offline fallback"
+      "Replaced legacy SMS verification completely with unified SMTP Email OTP authentication (prioritizing samaanapp.ir) and removed all leftover SMS wording from the login landing screen",
+      "Added silent bidirectional auto-sync with automatic non-overlapping field merge, field-by-field Conflict Diff Modal (with defer/reopen badge), safe idempotent PostgreSQL attribution migration (004_sync_attribution.sql), and exponential-backoff online retry",
+      "Eliminated fresh-session slowness on 25,000+ record datasets via non-destructive PostgreSQL indexes (005_performance_indexes.sql), Express & Nginx gzip compression, cached detailed/category calculations, and removing eager full-snapshot downloads on boot and edits",
+      "Eliminated main-thread UI freezes and repeated 20MB+ backups by enforcing a 15-minute cooldown + hash deduplication, strict 5-backup rolling cap, idle-deferred OPFS AES-GCM mirroring, fixing transit count summaries, and adding a safe duplicate sync-queue recovery tool",
+      "Fixed Category Manager bulk-edit resets and disappearing labels via atomic server endpoints (POST /api/categories/rename & delete) backed by chunked PostgreSQL UNNEST transactions and inline saving spinners without optimistic removal",
+      "Updated General Equipment Site Entry Minutes field behavior: excluded from new packing creation, automatically written back upon issuing Site Entry Minutes, and shown as editable in row edit only when empty (read-only badge once assigned)"
     ]
   },
   "changelog": [
+    {
+      "version": "2.27.0",
+      "buildId": "2026.06.16-1",
+      "releasedAt": "2026-06-16",
+      "titleFa": "ارتقای بنیادی سرعت (+۲۵٬۰۰۰ رکورد)، رفع کامل هنگ‌ها و باگ دسته‌بندی‌ها، همگام‌سازی هوشمند با ادغام تعارض و احراز هویت یکپارچه ایمیلی",
+      "titleEn": "25,000+ Record Performance Overhaul, Zero UI Freezes, Atomic Category Manager, Smart Conflict-Resolving Sync & Unified Email OTP Auth",
+      "changesFa": [
+        "حذف کامل سامانه پیامکی و جایگزینی یکپارچه با احراز هویت ایمیلی SMTP (با اولویت دامنه samaanapp.ir و ارسال کد تایید ایمیلی OTP) همراه با پاک‌سازی کامل عبارت‌های پیامکی از صفحه ورود و راهنماهای سامانه",
+        "همگام‌سازی هوشمند دوطرفه و بی‌صدا با ادغام خودکار فیلدهای غیرهمپوشان، پنجره مقایسه و رفع تعارض فیلدبه‌فیلد (با امکان بستن موقت و بازگشت از نشانگر گوشه صفحه)، ثبت کاربر و زمان آخرین ویرایش با مهاجرت امن PostgreSQL (004_sync_attribution.sql) و تلاش مجدد خودکار با تاخیر نمایی",
+        "افزایش چشمگیر سرعت بارگذاری در نشست جدید (Incognito) و پایگاه‌داده‌های بالای ۲۵٬۰۰۰ رکورد: افزودن ایندکس‌های غیرمخرب PostgreSQL (005_performance_indexes.sql)، فشرده‌سازی Gzip در Express و Nginx، کش هوشمند محاسبات تفصیلی و شمارش دسته‌بندی‌ها و جلوگیری از دانلود کل اسنپ‌شات در شروع و پس از هر ویرایش",
+        "حذف کامل هنگ رابط کاربری (UI_FREEZE) و پشتیبان‌های حجیم تکراری: اعمال فاصله حداقل ۱۵ دقیقه‌ای و مقایسه هش داده‌ها برای پشتیبان‌های خودکار و پیش‌ازهمگام‌سازی، سقف دقیق ۵ نسخه پشتیبان محلی، انتقال آینه‌سازی رمزنگاری‌شده OPFS به زمان بیکاری مرورگر، اصلاح شمارش رکوردهای «در راه» در خلاصه پشتیبان‌ها و افزودن دکمه امن «پاک‌سازی صف همگام‌سازی تکراری (پس از تطبیق با سرور)»",
+        "رفع کامل باگ ریست و محو شدن کلمات هنگام تغییر نام یا حذف در «مدیریت دسته‌بندی‌ها» با مسیرهای اتمیک سرور (POST /api/categories/rename و delete)، بروزرسانی گروهی بسته‌بندی‌شده Chunked UNNEST در PostgreSQL و نمایش نشانگر ذخیره‌سازی بدون حذف پیش‌ازموعد در رابط کاربری",
+        "اصلاح فیلد «شماره صورتجلسه ورود انبار» در تجهیزات کلی: حذف از فرم ثبت پکینگ جدید، ثبت خودکار شماره رسمی هنگام صدور صورتجلسه ورود انبار، و نمایش کادر ویرایش در فرم ویرایش ردیف صرفاً برای ردیف‌های فاقد صورتجلسه (نمایش فقط‌خواندنی پس از صدور)"
+      ],
+      "changesEn": [
+        "Replaced legacy SMS verification completely with unified SMTP Email OTP authentication (prioritizing samaanapp.ir) and removed all leftover SMS wording from the login landing screen",
+        "Added silent bidirectional auto-sync with automatic non-overlapping field merge, field-by-field Conflict Diff Modal (with defer/reopen badge), safe idempotent PostgreSQL attribution migration (004_sync_attribution.sql), and exponential-backoff online retry",
+        "Eliminated fresh-session slowness on 25,000+ record datasets via non-destructive PostgreSQL indexes (005_performance_indexes.sql), Express & Nginx gzip compression, cached detailed/category calculations, and removing eager full-snapshot downloads on boot and edits",
+        "Eliminated main-thread UI freezes and repeated 20MB+ backups by enforcing a 15-minute cooldown + hash deduplication, strict 5-backup rolling cap, idle-deferred OPFS AES-GCM mirroring, fixing transit count summaries, and adding a safe duplicate sync-queue recovery tool",
+        "Fixed Category Manager bulk-edit resets and disappearing labels via atomic server endpoints (POST /api/categories/rename & delete) backed by chunked PostgreSQL UNNEST transactions and inline saving spinners without optimistic removal",
+        "Updated General Equipment Site Entry Minutes field behavior: excluded from new packing creation, automatically written back upon issuing Site Entry Minutes, and shown as editable in row edit only when empty (read-only badge once assigned)"
+      ]
+    },
     {
       "version": "2.26.3",
       "buildId": "2026.06.15-4",

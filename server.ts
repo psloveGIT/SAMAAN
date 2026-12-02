@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import compression from 'compression';
 import cors from 'cors';
 import dotenv from 'dotenv';
 import express from 'express';
@@ -701,6 +702,13 @@ async function startServer() {
       credentials: true,
       methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
       allowedHeaders: ['Content-Type', 'X-Samaan-Project', 'X-Samaan-Lang', 'Authorization'],
+    }),
+  );
+
+  app.use(
+    compression({
+      threshold: 1024,
+      level: 5,
     }),
   );
 
@@ -4143,18 +4151,11 @@ async function startServer() {
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(5000, Math.max(10, Number(req.query.pageSize || 50)));
 
-    const allExpiringChems = getExpiringChemicals(store.getDetailedComputedList(), 30);
-    const expiredChemIds = new Set<string>();
-    const expiringSoonChemIds = new Set<string>();
-    for (const c of allExpiringChems) {
-      if (c.daysRemaining < 0) expiredChemIds.add(c.id);
-      else expiringSoonChemIds.add(c.id);
-    }
-    const chemicalAlertSummary = {
-      expiredCount: expiredChemIds.size,
-      expiringSoonCount: expiringSoonChemIds.size,
-      totalAlertCount: allExpiringChems.length,
-    };
+    const {
+      expiredIds: expiredChemIds,
+      expiringSoonIds: expiringSoonChemIds,
+      summary: chemicalAlertSummary,
+    } = store.getCachedChemicalAlerts(30);
 
     const substitutedIds = new Set(
       (store.db.substitutions || []).map((s) => s.detailedId).filter(Boolean),
@@ -4163,8 +4164,11 @@ async function startServer() {
     const preparedPkgFilter = packageNo ? preparePackageInfo(packageNo) : null;
     const compiledColFilters = compileColFilters(colFilters);
 
+    const cachedComputedList = store.getDetailedComputedList();
     const computedRaw: DetailedComputed[] = [];
-    for (const d of store.db.detailed) {
+    for (let idx = 0; idx < cachedComputedList.length; idx += 1) {
+      const comp = cachedComputedList[idx];
+      const d = comp;
       if (island && d.island !== island) continue;
       if (system && d.system !== system) continue;
       if (subSystem && d.subSystem !== subSystem) continue;
@@ -4178,6 +4182,7 @@ async function startServer() {
       if (!matchesMultiPacking(d.shipmentNo, packingNos)) continue;
       if (!inDateRange(d.arrivalDate, fromDate, toDate)) continue;
       if (
+        q &&
         !matchSearch(
           [
             d.rowNo,
@@ -4216,8 +4221,7 @@ async function startServer() {
       ) {
         continue;
       }
-      const comp = computeDetailedEntry(d);
-      if (!matchesCustomFilters(comp as unknown as Record<string, unknown>, customFilters)) continue;
+      if (customFilters.length > 0 && !matchesCustomFilters(comp as unknown as Record<string, unknown>, customFilters)) continue;
       if (compiledColFilters.length > 0 && !matchesCompiledColFilters(comp as unknown as Record<string, unknown>, compiledColFilters, calendar)) continue;
       if (shortageOnly && !comp.hasShortage) continue;
       if (damagedOnly && !comp.hasDamaged) continue;
@@ -9216,8 +9220,103 @@ async function startServer() {
   // ---------------- CATEGORIES ----------------
   app.get('/api/categories', requireRole(['admin', 'operator', 'viewer']), (_req: AuthedRequest, res: Response) => {
     sanitizeCategoryStore(store.db.categories);
-    const counts = computeCategoryCounts(store.db);
+    const counts = store.getCachedCategoryCounts();
     res.json({ categories: store.db.categories, counts });
+  });
+
+  const handleCategoryRenameAtomic = (
+    req: AuthedRequest,
+    res: Response,
+    group: CategoryGroupKey,
+    oldValue?: string,
+    newValue?: string,
+  ) => {
+    req.setTimeout(180000);
+    res.setTimeout(180000);
+    const from = normKey(oldValue);
+    const to = group === 'countingUnit' ? normalizeCountingUnitToFa(newValue) : normKey(newValue);
+    if (!store.db.categories[group] || !from || !to) {
+      res.status(400).json({ error: errMsg(req, 'پارامترهای تغییر نام نامعتبر است', 'Invalid rename parameters') });
+      return;
+    }
+    if (group === 'transitStatus' && (DEFAULT_TRANSIT_STATUSES as readonly string[]).includes(from)) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          'سه وضعیت اصلی در راه («در دست ارسال»، «در دست بازرسی»، «رسیده») قابل تغییر نام نیستند.',
+          'The 3 core In-Transit statuses cannot be renamed.',
+        ),
+      });
+      return;
+    }
+
+    const updatedCount = applyCategoryRename(store.db, group, from, to);
+    store.rebuildIndexes(false);
+    store.addAudit({
+      user: sanitizeUser(req.currentUser!),
+      action: 'RENAME_MERGE_CATEGORY',
+      scope: 'category',
+      targetId: `${group}:${from}->${to}`,
+      summary: `تغییر نام/ادغام «${from}» به «${to}» در ${group} (${updatedCount} رکورد به‌روزرسانی شد)`,
+    });
+    store.saveImmediate(req.currentUser!.username);
+    const counts = store.getCachedCategoryCounts();
+    res.json({ ok: true, categories: store.db.categories, counts, updatedCount });
+  };
+
+  const handleCategoryDeleteAtomic = (
+    req: AuthedRequest,
+    res: Response,
+    group: CategoryGroupKey,
+    rawValue?: string,
+  ) => {
+    req.setTimeout(180000);
+    res.setTimeout(180000);
+    const value = normKey(rawValue);
+    if (!store.db.categories[group] || !value) {
+      res.status(400).json({ error: errMsg(req, 'درخواست حذف نامعتبر است', 'Invalid delete request') });
+      return;
+    }
+    if (group === 'transitStatus' && (DEFAULT_TRANSIT_STATUSES as readonly string[]).includes(value)) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          'سه وضعیت اصلی در راه («در دست ارسال»، «در دست بازرسی»، «رسیده») قابل حذف نیستند.',
+          'The 3 core In-Transit statuses cannot be deleted.',
+        ),
+      });
+      return;
+    }
+    const updatedCount = applyCategoryDelete(store.db, group, value);
+    store.rebuildIndexes(false);
+    store.addAudit({
+      user: sanitizeUser(req.currentUser!),
+      action: 'DELETE_CATEGORY',
+      scope: 'category',
+      targetId: `${group}:${value}`,
+      summary: `حذف مقدار «${value}» از فهرست ${group} (${updatedCount} رکورد به‌روزرسانی شد)`,
+    });
+    store.saveImmediate(req.currentUser!.username);
+    const counts = store.getCachedCategoryCounts();
+    res.json({ ok: true, categories: store.db.categories, counts, updatedCount });
+  };
+
+  // Atomic bulk server-side category rename & delete endpoints (registered BEFORE /:group)
+  app.post('/api/categories/rename', requireRole(['admin', 'operator']), (req: AuthedRequest, res: Response) => {
+    const { group, oldValue, newValue } = req.body as {
+      group?: CategoryGroupKey;
+      oldValue?: string;
+      newValue?: string;
+    };
+    handleCategoryRenameAtomic(req, res, group as CategoryGroupKey, oldValue, newValue);
+  });
+
+  app.post('/api/categories/delete', requireRole(['admin']), (req: AuthedRequest, res: Response) => {
+    const { group, value } = req.body as {
+      group?: CategoryGroupKey;
+      value?: string;
+    };
+    handleCategoryDeleteAtomic(req, res, group as CategoryGroupKey, value);
   });
 
   app.post('/api/categories/:group', requireRole(['admin', 'operator']), (req: AuthedRequest, res: Response) => {
@@ -9247,71 +9346,20 @@ async function startServer() {
       targetId: `${group}:${cleanVal}`,
       summary: `افزودن دسته‌بندی «${cleanVal}» در گروه ${group}`,
     });
-    store.saveImmediate();
-    res.json({ categories: store.db.categories });
+    store.saveImmediate(req.currentUser!.username);
+    res.json({ categories: store.db.categories, counts: store.getCachedCategoryCounts() });
   });
 
   app.patch('/api/categories/:group', requireRole(['admin', 'operator']), (req: AuthedRequest, res: Response) => {
     const group = req.params.group as CategoryGroupKey;
     const { oldValue, newValue } = req.body as { oldValue?: string; newValue?: string };
-    const from = normKey(oldValue);
-    const to = group === 'countingUnit' ? normalizeCountingUnitToFa(newValue) : normKey(newValue);
-    if (!store.db.categories[group] || !from || !to) {
-      res.status(400).json({ error: errMsg(req, 'پارامترهای تغییر نام نامعتبر است', 'Invalid rename parameters') });
-      return;
-    }
-    if (group === 'transitStatus' && (DEFAULT_TRANSIT_STATUSES as readonly string[]).includes(from)) {
-      res.status(400).json({
-        error: errMsg(
-          req,
-          'سه وضعیت اصلی در راه («در دست ارسال»، «در دست بازرسی»، «رسیده») قابل تغییر نام نیستند.',
-          'The 3 core In-Transit statuses cannot be renamed.',
-        ),
-      });
-      return;
-    }
-
-    const updatedCount = applyCategoryRename(store.db, group, from, to);
-    store.rebuildIndexes(false);
-    store.addAudit({
-      user: sanitizeUser(req.currentUser!),
-      action: 'RENAME_MERGE_CATEGORY',
-      scope: 'category',
-      targetId: `${group}:${from}->${to}`,
-      summary: `تغییر نام/ادغام «${from}» به «${to}» در ${group} (${updatedCount} رکورد به‌روزرسانی شد)`,
-    });
-    store.saveImmediate();
-    res.json({ categories: store.db.categories, updatedCount });
+    handleCategoryRenameAtomic(req, res, group, oldValue, newValue);
   });
 
   app.delete('/api/categories/:group', requireRole(['admin']), (req: AuthedRequest, res: Response) => {
     const group = req.params.group as CategoryGroupKey;
-    const value = normKey(String(req.query.value || ''));
-    if (!store.db.categories[group] || !value) {
-      res.status(400).json({ error: errMsg(req, 'درخواست حذف نامعتبر است', 'Invalid delete request') });
-      return;
-    }
-    if (group === 'transitStatus' && (DEFAULT_TRANSIT_STATUSES as readonly string[]).includes(value)) {
-      res.status(400).json({
-        error: errMsg(
-          req,
-          'سه وضعیت اصلی در راه («در دست ارسال»، «در دست بازرسی»، «رسیده») قابل حذف نیستند.',
-          'The 3 core In-Transit statuses cannot be deleted.',
-        ),
-      });
-      return;
-    }
-    const updatedCount = applyCategoryDelete(store.db, group, value);
-    store.rebuildIndexes(false);
-    store.addAudit({
-      user: sanitizeUser(req.currentUser!),
-      action: 'DELETE_CATEGORY',
-      scope: 'category',
-      targetId: `${group}:${value}`,
-      summary: `حذف مقدار «${value}» از فهرست ${group} (${updatedCount} رکورد به‌روزرسانی شد)`,
-    });
-    store.saveImmediate();
-    res.json({ categories: store.db.categories, updatedCount });
+    const value = String(req.query.value || '');
+    handleCategoryDeleteAtomic(req, res, group, value);
   });
 
   // ---------------- ANALYTICS DASHBOARD ----------------
@@ -11194,6 +11242,19 @@ CRITICAL OPERATING RULES:
       page,
       pageSize,
       totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    });
+  });
+
+  app.get('/api/backup/summary', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
+    res.json({
+      ok: true,
+      projectId: req.activeProjectId || store.projectId,
+      serverTime: new Date().toISOString(),
+      counts: {
+        general: store.db.general.length,
+        detailed: store.db.detailed.length,
+        transit: store.db.transit.length,
+      },
     });
   });
 

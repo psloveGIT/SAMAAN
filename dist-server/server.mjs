@@ -4,6 +4,7 @@ import crypto8 from "node:crypto";
 import fs6 from "node:fs";
 import http from "node:http";
 import path6 from "node:path";
+import compression from "compression";
 import cors from "cors";
 import dotenv from "dotenv";
 import express from "express";
@@ -7483,6 +7484,7 @@ var DATA_DIR = path5.resolve(process.cwd(), "data");
 var DB_FILE = path5.join(DATA_DIR, "samaan-db.json");
 var PROJECTS_DIR = path5.join(DATA_DIR, "projects");
 var PROJECTS_REGISTRY_FILE = path5.join(DATA_DIR, "samaan-projects.json");
+var POSTGRES_UNNEST_CHUNK_SIZE = 750;
 function createEmptyCategories() {
   return {
     island: [],
@@ -7655,6 +7657,11 @@ var SamaanStore = class {
     this.lastFlushError = null;
     this.saveTimer = null;
     this.currentActor = "system";
+    // Monotonic mutation counter + derived caches (avoids recomputing 21,775+ formulas per page click)
+    this.dataVersion = 0;
+    this.cachedDetailedComputed = null;
+    this.cachedChemicalAlerts = null;
+    this.cachedCategoryCounts = null;
     this.dbFile = dbFile;
     this.projectId = (options?.projectId || "default").trim().toLowerCase() || "default";
     this.storageMode = options?.storageMode || "json";
@@ -7678,6 +7685,12 @@ var SamaanStore = class {
         }
       }
     }
+  }
+  invalidateDerivedCaches() {
+    this.dataVersion += 1;
+    this.cachedDetailedComputed = null;
+    this.cachedChemicalAlerts = null;
+    this.cachedCategoryCounts = null;
   }
   setActor(actor) {
     const clean = String(actor || "").trim();
@@ -7788,6 +7801,7 @@ var SamaanStore = class {
     this.renumberScope("detailed");
     this.renumberScope("transit");
     this.rebuildIndexes(false);
+    this.invalidateDerivedCaches();
     const baseline = collectCurrentRecordMap(this.projectId, this.db, false);
     for (const [key, item] of baseline.entries()) {
       this.persistedSnapshots.set(key, item.json);
@@ -7874,6 +7888,7 @@ var SamaanStore = class {
     if (this.storageMode === "json") {
       this.writeAtomic(this.db);
     }
+    this.invalidateDerivedCaches();
   }
   loadFromDisk() {
     try {
@@ -7937,35 +7952,63 @@ var SamaanStore = class {
       try {
         const committedVersions = await withTransaction(async (client) => {
           const nextVersions = /* @__PURE__ */ new Map();
-          for (const u of upserts) {
+          for (let offset = 0; offset < upserts.length; offset += POSTGRES_UNNEST_CHUNK_SIZE) {
+            const chunk = upserts.slice(offset, offset + POSTGRES_UNNEST_CHUNK_SIZE);
+            const collections = new Array(chunk.length);
+            const recordIds = new Array(chunk.length);
+            const payloads = new Array(chunk.length);
+            for (let i = 0; i < chunk.length; i += 1) {
+              collections[i] = chunk[i].collectionName;
+              recordIds[i] = chunk[i].recordId;
+              payloads[i] = chunk[i].json;
+            }
             const res = await client.query(
               `INSERT INTO project_records (project_id, collection_name, record_id, data, version, updated_at, updated_by, deleted_at)
-               VALUES ($1, $2, $3, $4::jsonb, 1, NOW(), $5, NULL)
+               SELECT $1, u.collection_name, u.record_id, u.data::jsonb, 1, NOW(), $5, NULL
+               FROM UNNEST($2::text[], $3::text[], $4::text[]) AS u(collection_name, record_id, data)
                ON CONFLICT (project_id, collection_name, record_id) DO UPDATE
                  SET data = EXCLUDED.data,
                      version = project_records.version + 1,
                      updated_at = NOW(),
                      updated_by = EXCLUDED.updated_by,
                      deleted_at = NULL
-               RETURNING version`,
-              [this.projectId, u.collectionName, u.recordId, u.json, actor]
+               RETURNING collection_name, record_id, version`,
+              [this.projectId, collections, recordIds, payloads, actor]
             );
-            const ver = Number(res.rows[0]?.version || 1);
-            nextVersions.set(makeRecordKey(u.collectionName, u.recordId), ver);
+            for (const row of res.rows) {
+              nextVersions.set(
+                makeRecordKey(row.collection_name, row.record_id),
+                Number(row.version || 1)
+              );
+            }
           }
-          for (const d of deletes) {
+          for (let offset = 0; offset < deletes.length; offset += POSTGRES_UNNEST_CHUNK_SIZE) {
+            const chunk = deletes.slice(offset, offset + POSTGRES_UNNEST_CHUNK_SIZE);
+            const collections = new Array(chunk.length);
+            const recordIds = new Array(chunk.length);
+            for (let i = 0; i < chunk.length; i += 1) {
+              collections[i] = chunk[i].collectionName;
+              recordIds[i] = chunk[i].recordId;
+            }
             const res = await client.query(
-              `UPDATE project_records
+              `UPDATE project_records AS pr
                SET deleted_at = NOW(),
-                   version = version + 1,
+                   version = pr.version + 1,
                    updated_at = NOW(),
                    updated_by = $4
-               WHERE project_id = $1 AND collection_name = $2 AND record_id = $3 AND deleted_at IS NULL
-               RETURNING version`,
-              [this.projectId, d.collectionName, d.recordId, actor]
+               FROM UNNEST($2::text[], $3::text[]) AS d(collection_name, record_id)
+               WHERE pr.project_id = $1
+                 AND pr.collection_name = d.collection_name
+                 AND pr.record_id = d.record_id
+                 AND pr.deleted_at IS NULL
+               RETURNING pr.collection_name, pr.record_id, pr.version`,
+              [this.projectId, collections, recordIds, actor]
             );
-            if (res.rows[0]?.version !== void 0) {
-              nextVersions.set(d.key, Number(res.rows[0].version));
+            for (const row of res.rows) {
+              nextVersions.set(
+                makeRecordKey(row.collection_name, row.record_id),
+                Number(row.version)
+              );
             }
           }
           return nextVersions;
@@ -8020,6 +8063,7 @@ var SamaanStore = class {
     }
   }
   saveImmediate(actor) {
+    this.invalidateDerivedCaches();
     const effectiveActor = actor || this.currentActor || "system";
     if (this.storageMode === "postgres") {
       this.enqueuePostgresDeltaFlush(effectiveActor);
@@ -8033,6 +8077,7 @@ var SamaanStore = class {
     this.writeAtomic(this.db);
   }
   scheduleSave(actor) {
+    this.invalidateDerivedCaches();
     const effectiveActor = actor || this.currentActor || "system";
     if (this.storageMode === "postgres") {
       this.enqueuePostgresDeltaFlush(effectiveActor);
@@ -8298,7 +8343,51 @@ var SamaanStore = class {
     return updated;
   }
   getDetailedComputedList() {
-    return this.db.detailed.map(computeDetailedEntry);
+    if (this.cachedDetailedComputed && this.cachedDetailedComputed.version === this.dataVersion) {
+      return this.cachedDetailedComputed.list;
+    }
+    const list = this.db.detailed.map(computeDetailedEntry);
+    this.cachedDetailedComputed = { version: this.dataVersion, list };
+    return list;
+  }
+  getCachedChemicalAlerts(windowDays = 30) {
+    const dayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    if (this.cachedChemicalAlerts && this.cachedChemicalAlerts.version === this.dataVersion && this.cachedChemicalAlerts.dayKey === dayKey && this.cachedChemicalAlerts.windowDays === windowDays) {
+      return {
+        expiredIds: this.cachedChemicalAlerts.expiredIds,
+        expiringSoonIds: this.cachedChemicalAlerts.expiringSoonIds,
+        summary: this.cachedChemicalAlerts.summary
+      };
+    }
+    const allExpiringChems = getExpiringChemicals(this.getDetailedComputedList(), windowDays);
+    const expiredIds = /* @__PURE__ */ new Set();
+    const expiringSoonIds = /* @__PURE__ */ new Set();
+    for (const c of allExpiringChems) {
+      if (c.daysRemaining < 0) expiredIds.add(c.id);
+      else expiringSoonIds.add(c.id);
+    }
+    const summary = {
+      expiredCount: expiredIds.size,
+      expiringSoonCount: expiringSoonIds.size,
+      totalAlertCount: allExpiringChems.length
+    };
+    this.cachedChemicalAlerts = {
+      version: this.dataVersion,
+      dayKey,
+      windowDays,
+      expiredIds,
+      expiringSoonIds,
+      summary
+    };
+    return { expiredIds, expiringSoonIds, summary };
+  }
+  getCachedCategoryCounts() {
+    if (this.cachedCategoryCounts && this.cachedCategoryCounts.version === this.dataVersion) {
+      return this.cachedCategoryCounts.counts;
+    }
+    const counts = computeCategoryCounts(this.db);
+    this.cachedCategoryCounts = { version: this.dataVersion, counts };
+    return counts;
   }
   exportSnapshot() {
     return {
@@ -11136,10 +11225,33 @@ function extractEquipmentOffline(params) {
 }
 
 // src/shared/appVersion.ts
-var APP_VERSION = "2.26.3";
-var APP_BUILD_ID = "2026.06.15-4";
-var APP_RELEASED_AT = "2026-06-15";
+var APP_VERSION = "2.27.0";
+var APP_BUILD_ID = "2026.06.16-1";
+var APP_RELEASED_AT = "2026-06-16";
 var APP_CHANGELOG = [
+  {
+    version: "2.27.0",
+    buildId: "2026.06.16-1",
+    releasedAt: "2026-06-16",
+    titleFa: "\u0627\u0631\u062A\u0642\u0627\u06CC \u0628\u0646\u06CC\u0627\u062F\u06CC \u0633\u0631\u0639\u062A (+\u06F2\u06F5\u066C\u06F0\u06F0\u06F0 \u0631\u06A9\u0648\u0631\u062F)\u060C \u0631\u0641\u0639 \u06A9\u0627\u0645\u0644 \u0647\u0646\u06AF\u200C\u0647\u0627 \u0648 \u0628\u0627\u06AF \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC\u200C\u0647\u0627\u060C \u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u0628\u0627 \u0627\u062F\u063A\u0627\u0645 \u062A\u0639\u0627\u0631\u0636 \u0648 \u0627\u062D\u0631\u0627\u0632 \u0647\u0648\u06CC\u062A \u06CC\u06A9\u067E\u0627\u0631\u0686\u0647 \u0627\u06CC\u0645\u06CC\u0644\u06CC",
+    titleEn: "25,000+ Record Performance Overhaul, Zero UI Freezes, Atomic Category Manager, Smart Conflict-Resolving Sync & Unified Email OTP Auth",
+    changesFa: [
+      "\u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u0633\u0627\u0645\u0627\u0646\u0647 \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0648 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC \u06CC\u06A9\u067E\u0627\u0631\u0686\u0647 \u0628\u0627 \u0627\u062D\u0631\u0627\u0632 \u0647\u0648\u06CC\u062A \u0627\u06CC\u0645\u06CC\u0644\u06CC SMTP (\u0628\u0627 \u0627\u0648\u0644\u0648\u06CC\u062A \u062F\u0627\u0645\u0646\u0647 samaanapp.ir \u0648 \u0627\u0631\u0633\u0627\u0644 \u06A9\u062F \u062A\u0627\u06CC\u06CC\u062F \u0627\u06CC\u0645\u06CC\u0644\u06CC OTP) \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u067E\u0627\u06A9\u200C\u0633\u0627\u0632\u06CC \u06A9\u0627\u0645\u0644 \u0639\u0628\u0627\u0631\u062A\u200C\u0647\u0627\u06CC \u067E\u06CC\u0627\u0645\u06A9\u06CC \u0627\u0632 \u0635\u0641\u062D\u0647 \u0648\u0631\u0648\u062F \u0648 \u0631\u0627\u0647\u0646\u0645\u0627\u0647\u0627\u06CC \u0633\u0627\u0645\u0627\u0646\u0647",
+      "\u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u062F\u0648\u0637\u0631\u0641\u0647 \u0648 \u0628\u06CC\u200C\u0635\u062F\u0627 \u0628\u0627 \u0627\u062F\u063A\u0627\u0645 \u062E\u0648\u062F\u06A9\u0627\u0631 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u063A\u06CC\u0631\u0647\u0645\u067E\u0648\u0634\u0627\u0646\u060C \u067E\u0646\u062C\u0631\u0647 \u0645\u0642\u0627\u06CC\u0633\u0647 \u0648 \u0631\u0641\u0639 \u062A\u0639\u0627\u0631\u0636 \u0641\u06CC\u0644\u062F\u0628\u0647\u200C\u0641\u06CC\u0644\u062F (\u0628\u0627 \u0627\u0645\u06A9\u0627\u0646 \u0628\u0633\u062A\u0646 \u0645\u0648\u0642\u062A \u0648 \u0628\u0627\u0632\u06AF\u0634\u062A \u0627\u0632 \u0646\u0634\u0627\u0646\u06AF\u0631 \u06AF\u0648\u0634\u0647 \u0635\u0641\u062D\u0647)\u060C \u062B\u0628\u062A \u06A9\u0627\u0631\u0628\u0631 \u0648 \u0632\u0645\u0627\u0646 \u0622\u062E\u0631\u06CC\u0646 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u0628\u0627 \u0645\u0647\u0627\u062C\u0631\u062A \u0627\u0645\u0646 PostgreSQL (004_sync_attribution.sql) \u0648 \u062A\u0644\u0627\u0634 \u0645\u062C\u062F\u062F \u062E\u0648\u062F\u06A9\u0627\u0631 \u0628\u0627 \u062A\u0627\u062E\u06CC\u0631 \u0646\u0645\u0627\u06CC\u06CC",
+      "\u0627\u0641\u0632\u0627\u06CC\u0634 \u0686\u0634\u0645\u06AF\u06CC\u0631 \u0633\u0631\u0639\u062A \u0628\u0627\u0631\u06AF\u0630\u0627\u0631\u06CC \u062F\u0631 \u0646\u0634\u0633\u062A \u062C\u062F\u06CC\u062F (Incognito) \u0648 \u067E\u0627\u06CC\u06AF\u0627\u0647\u200C\u062F\u0627\u062F\u0647\u200C\u0647\u0627\u06CC \u0628\u0627\u0644\u0627\u06CC \u06F2\u06F5\u066C\u06F0\u06F0\u06F0 \u0631\u06A9\u0648\u0631\u062F: \u0627\u0641\u0632\u0648\u062F\u0646 \u0627\u06CC\u0646\u062F\u06A9\u0633\u200C\u0647\u0627\u06CC \u063A\u06CC\u0631\u0645\u062E\u0631\u0628 PostgreSQL (005_performance_indexes.sql)\u060C \u0641\u0634\u0631\u062F\u0647\u200C\u0633\u0627\u0632\u06CC Gzip \u062F\u0631 Express \u0648 Nginx\u060C \u06A9\u0634 \u0647\u0648\u0634\u0645\u0646\u062F \u0645\u062D\u0627\u0633\u0628\u0627\u062A \u062A\u0641\u0635\u06CC\u0644\u06CC \u0648 \u0634\u0645\u0627\u0631\u0634 \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC\u200C\u0647\u0627 \u0648 \u062C\u0644\u0648\u06AF\u06CC\u0631\u06CC \u0627\u0632 \u062F\u0627\u0646\u0644\u0648\u062F \u06A9\u0644 \u0627\u0633\u0646\u067E\u200C\u0634\u0627\u062A \u062F\u0631 \u0634\u0631\u0648\u0639 \u0648 \u067E\u0633 \u0627\u0632 \u0647\u0631 \u0648\u06CC\u0631\u0627\u06CC\u0634",
+      "\u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u0647\u0646\u06AF \u0631\u0627\u0628\u0637 \u06A9\u0627\u0631\u0628\u0631\u06CC (UI_FREEZE) \u0648 \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u200C\u0647\u0627\u06CC \u062D\u062C\u06CC\u0645 \u062A\u06A9\u0631\u0627\u0631\u06CC: \u0627\u0639\u0645\u0627\u0644 \u0641\u0627\u0635\u0644\u0647 \u062D\u062F\u0627\u0642\u0644 \u06F1\u06F5 \u062F\u0642\u06CC\u0642\u0647\u200C\u0627\u06CC \u0648 \u0645\u0642\u0627\u06CC\u0633\u0647 \u0647\u0634 \u062F\u0627\u062F\u0647\u200C\u0647\u0627 \u0628\u0631\u0627\u06CC \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u200C\u0647\u0627\u06CC \u062E\u0648\u062F\u06A9\u0627\u0631 \u0648 \u067E\u06CC\u0634\u200C\u0627\u0632\u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC\u060C \u0633\u0642\u0641 \u062F\u0642\u06CC\u0642 \u06F5 \u0646\u0633\u062E\u0647 \u067E\u0634\u062A\u06CC\u0628\u0627\u0646 \u0645\u062D\u0644\u06CC\u060C \u0627\u0646\u062A\u0642\u0627\u0644 \u0622\u06CC\u0646\u0647\u200C\u0633\u0627\u0632\u06CC \u0631\u0645\u0632\u0646\u06AF\u0627\u0631\u06CC\u200C\u0634\u062F\u0647 OPFS \u0628\u0647 \u0632\u0645\u0627\u0646 \u0628\u06CC\u06A9\u0627\u0631\u06CC \u0645\u0631\u0648\u0631\u06AF\u0631\u060C \u0627\u0635\u0644\u0627\u062D \u0634\u0645\u0627\u0631\u0634 \u0631\u06A9\u0648\u0631\u062F\u0647\u0627\u06CC \xAB\u062F\u0631 \u0631\u0627\u0647\xBB \u062F\u0631 \u062E\u0644\u0627\u0635\u0647 \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u200C\u0647\u0627 \u0648 \u0627\u0641\u0632\u0648\u062F\u0646 \u062F\u06A9\u0645\u0647 \u0627\u0645\u0646 \xAB\u067E\u0627\u06A9\u200C\u0633\u0627\u0632\u06CC \u0635\u0641 \u0647\u0645\u06AF\u0627\u0645\u200C\u0633\u0627\u0632\u06CC \u062A\u06A9\u0631\u0627\u0631\u06CC (\u067E\u0633 \u0627\u0632 \u062A\u0637\u0628\u06CC\u0642 \u0628\u0627 \u0633\u0631\u0648\u0631)\xBB",
+      "\u0631\u0641\u0639 \u06A9\u0627\u0645\u0644 \u0628\u0627\u06AF \u0631\u06CC\u0633\u062A \u0648 \u0645\u062D\u0648 \u0634\u062F\u0646 \u06A9\u0644\u0645\u0627\u062A \u0647\u0646\u06AF\u0627\u0645 \u062A\u063A\u06CC\u06CC\u0631 \u0646\u0627\u0645 \u06CC\u0627 \u062D\u0630\u0641 \u062F\u0631 \xAB\u0645\u062F\u06CC\u0631\u06CC\u062A \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC\u200C\u0647\u0627\xBB \u0628\u0627 \u0645\u0633\u06CC\u0631\u0647\u0627\u06CC \u0627\u062A\u0645\u06CC\u06A9 \u0633\u0631\u0648\u0631 (POST /api/categories/rename \u0648 delete)\u060C \u0628\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u06AF\u0631\u0648\u0647\u06CC \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC\u200C\u0634\u062F\u0647 Chunked UNNEST \u062F\u0631 PostgreSQL \u0648 \u0646\u0645\u0627\u06CC\u0634 \u0646\u0634\u0627\u0646\u06AF\u0631 \u0630\u062E\u06CC\u0631\u0647\u200C\u0633\u0627\u0632\u06CC \u0628\u062F\u0648\u0646 \u062D\u0630\u0641 \u067E\u06CC\u0634\u200C\u0627\u0632\u0645\u0648\u0639\u062F \u062F\u0631 \u0631\u0627\u0628\u0637 \u06A9\u0627\u0631\u0628\u0631\u06CC",
+      "\u0627\u0635\u0644\u0627\u062D \u0641\u06CC\u0644\u062F \xAB\u0634\u0645\u0627\u0631\u0647 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u0627\u0646\u0628\u0627\u0631\xBB \u062F\u0631 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u06A9\u0644\u06CC: \u062D\u0630\u0641 \u0627\u0632 \u0641\u0631\u0645 \u062B\u0628\u062A \u067E\u06A9\u06CC\u0646\u06AF \u062C\u062F\u06CC\u062F\u060C \u062B\u0628\u062A \u062E\u0648\u062F\u06A9\u0627\u0631 \u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u0645\u06CC \u0647\u0646\u06AF\u0627\u0645 \u0635\u062F\u0648\u0631 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u0627\u0646\u0628\u0627\u0631\u060C \u0648 \u0646\u0645\u0627\u06CC\u0634 \u06A9\u0627\u062F\u0631 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u062F\u0631 \u0641\u0631\u0645 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u0631\u062F\u06CC\u0641 \u0635\u0631\u0641\u0627\u064B \u0628\u0631\u0627\u06CC \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u0641\u0627\u0642\u062F \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 (\u0646\u0645\u0627\u06CC\u0634 \u0641\u0642\u0637\u200C\u062E\u0648\u0627\u0646\u062F\u0646\u06CC \u067E\u0633 \u0627\u0632 \u0635\u062F\u0648\u0631)"
+    ],
+    changesEn: [
+      "Replaced legacy SMS verification completely with unified SMTP Email OTP authentication (prioritizing samaanapp.ir) and removed all leftover SMS wording from the login landing screen",
+      "Added silent bidirectional auto-sync with automatic non-overlapping field merge, field-by-field Conflict Diff Modal (with defer/reopen badge), safe idempotent PostgreSQL attribution migration (004_sync_attribution.sql), and exponential-backoff online retry",
+      "Eliminated fresh-session slowness on 25,000+ record datasets via non-destructive PostgreSQL indexes (005_performance_indexes.sql), Express & Nginx gzip compression, cached detailed/category calculations, and removing eager full-snapshot downloads on boot and edits",
+      "Eliminated main-thread UI freezes and repeated 20MB+ backups by enforcing a 15-minute cooldown + hash deduplication, strict 5-backup rolling cap, idle-deferred OPFS AES-GCM mirroring, fixing transit count summaries, and adding a safe duplicate sync-queue recovery tool",
+      "Fixed Category Manager bulk-edit resets and disappearing labels via atomic server endpoints (POST /api/categories/rename & delete) backed by chunked PostgreSQL UNNEST transactions and inline saving spinners without optimistic removal",
+      "Updated General Equipment Site Entry Minutes field behavior: excluded from new packing creation, automatically written back upon issuing Site Entry Minutes, and shown as editable in row edit only when empty (read-only badge once assigned)"
+    ]
+  },
   {
     version: "2.26.3",
     buildId: "2026.06.15-4",
@@ -19727,6 +19839,12 @@ async function startServer() {
       allowedHeaders: ["Content-Type", "X-Samaan-Project", "X-Samaan-Lang", "Authorization"]
     })
   );
+  app.use(
+    compression({
+      threshold: 1024,
+      level: 5
+    })
+  );
   app.use(express.json({ limit: "50mb" }));
   const authIpLimiter = rateLimit({
     windowMs: 15 * 60 * 1e3,
@@ -22674,26 +22792,22 @@ ${record.description}` : ""
     const allIds = String(req.query.allIds || "") === "true";
     const page = Math.max(1, Number(req.query.page || 1));
     const pageSize = Math.min(5e3, Math.max(10, Number(req.query.pageSize || 50)));
-    const allExpiringChems = getExpiringChemicals(store2.getDetailedComputedList(), 30);
-    const expiredChemIds = /* @__PURE__ */ new Set();
-    const expiringSoonChemIds = /* @__PURE__ */ new Set();
-    for (const c of allExpiringChems) {
-      if (c.daysRemaining < 0) expiredChemIds.add(c.id);
-      else expiringSoonChemIds.add(c.id);
-    }
-    const chemicalAlertSummary = {
-      expiredCount: expiredChemIds.size,
-      expiringSoonCount: expiringSoonChemIds.size,
-      totalAlertCount: allExpiringChems.length
-    };
+    const {
+      expiredIds: expiredChemIds,
+      expiringSoonIds: expiringSoonChemIds,
+      summary: chemicalAlertSummary
+    } = store2.getCachedChemicalAlerts(30);
     const substitutedIds = new Set(
       (store2.db.substitutions || []).map((s) => s.detailedId).filter(Boolean)
     );
     const shipmentFilterNorm = shipmentNo ? normDupPart(shipmentNo) : "";
     const preparedPkgFilter = packageNo ? preparePackageInfo(packageNo) : null;
     const compiledColFilters = compileColFilters(colFilters);
+    const cachedComputedList = store2.getDetailedComputedList();
     const computedRaw = [];
-    for (const d of store2.db.detailed) {
+    for (let idx = 0; idx < cachedComputedList.length; idx += 1) {
+      const comp = cachedComputedList[idx];
+      const d = comp;
       if (island && d.island !== island) continue;
       if (system && d.system !== system) continue;
       if (subSystem && d.subSystem !== subSystem) continue;
@@ -22706,7 +22820,7 @@ ${record.description}` : ""
       if (preparedPkgFilter && !matchesPreparedPackage(preparePackageInfo(d.packageNo), preparedPkgFilter)) continue;
       if (!matchesMultiPacking(d.shipmentNo, packingNos)) continue;
       if (!inDateRange(d.arrivalDate, fromDate, toDate)) continue;
-      if (!matchSearch(
+      if (q && !matchSearch(
         [
           d.rowNo,
           d.shipmentNo,
@@ -22743,8 +22857,7 @@ ${record.description}` : ""
       )) {
         continue;
       }
-      const comp = computeDetailedEntry(d);
-      if (!matchesCustomFilters(comp, customFilters)) continue;
+      if (customFilters.length > 0 && !matchesCustomFilters(comp, customFilters)) continue;
       if (compiledColFilters.length > 0 && !matchesCompiledColFilters(comp, compiledColFilters, calendar)) continue;
       if (shortageOnly && !comp.hasShortage) continue;
       if (damagedOnly && !comp.hasDamaged) continue;
@@ -27112,8 +27225,79 @@ ${record.description}` : ""
   });
   app.get("/api/categories", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
     sanitizeCategoryStore(store2.db.categories);
-    const counts = computeCategoryCounts(store2.db);
+    const counts = store2.getCachedCategoryCounts();
     res.json({ categories: store2.db.categories, counts });
+  });
+  const handleCategoryRenameAtomic = (req, res, group, oldValue, newValue) => {
+    req.setTimeout(18e4);
+    res.setTimeout(18e4);
+    const from = normKey(oldValue);
+    const to = group === "countingUnit" ? normalizeCountingUnitToFa(newValue) : normKey(newValue);
+    if (!store2.db.categories[group] || !from || !to) {
+      res.status(400).json({ error: errMsg(req, "\u067E\u0627\u0631\u0627\u0645\u062A\u0631\u0647\u0627\u06CC \u062A\u063A\u06CC\u06CC\u0631 \u0646\u0627\u0645 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A", "Invalid rename parameters") });
+      return;
+    }
+    if (group === "transitStatus" && DEFAULT_TRANSIT_STATUSES.includes(from)) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          "\u0633\u0647 \u0648\u0636\u0639\u06CC\u062A \u0627\u0635\u0644\u06CC \u062F\u0631 \u0631\u0627\u0647 (\xAB\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644\xBB\u060C \xAB\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC\xBB\u060C \xAB\u0631\u0633\u06CC\u062F\u0647\xBB) \u0642\u0627\u0628\u0644 \u062A\u063A\u06CC\u06CC\u0631 \u0646\u0627\u0645 \u0646\u06CC\u0633\u062A\u0646\u062F.",
+          "The 3 core In-Transit statuses cannot be renamed."
+        )
+      });
+      return;
+    }
+    const updatedCount = applyCategoryRename(store2.db, group, from, to);
+    store2.rebuildIndexes(false);
+    store2.addAudit({
+      user: sanitizeUser(req.currentUser),
+      action: "RENAME_MERGE_CATEGORY",
+      scope: "category",
+      targetId: `${group}:${from}->${to}`,
+      summary: `\u062A\u063A\u06CC\u06CC\u0631 \u0646\u0627\u0645/\u0627\u062F\u063A\u0627\u0645 \xAB${from}\xBB \u0628\u0647 \xAB${to}\xBB \u062F\u0631 ${group} (${updatedCount} \u0631\u06A9\u0648\u0631\u062F \u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0634\u062F)`
+    });
+    store2.saveImmediate(req.currentUser.username);
+    const counts = store2.getCachedCategoryCounts();
+    res.json({ ok: true, categories: store2.db.categories, counts, updatedCount });
+  };
+  const handleCategoryDeleteAtomic = (req, res, group, rawValue) => {
+    req.setTimeout(18e4);
+    res.setTimeout(18e4);
+    const value = normKey(rawValue);
+    if (!store2.db.categories[group] || !value) {
+      res.status(400).json({ error: errMsg(req, "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u062D\u0630\u0641 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A", "Invalid delete request") });
+      return;
+    }
+    if (group === "transitStatus" && DEFAULT_TRANSIT_STATUSES.includes(value)) {
+      res.status(400).json({
+        error: errMsg(
+          req,
+          "\u0633\u0647 \u0648\u0636\u0639\u06CC\u062A \u0627\u0635\u0644\u06CC \u062F\u0631 \u0631\u0627\u0647 (\xAB\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644\xBB\u060C \xAB\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC\xBB\u060C \xAB\u0631\u0633\u06CC\u062F\u0647\xBB) \u0642\u0627\u0628\u0644 \u062D\u0630\u0641 \u0646\u06CC\u0633\u062A\u0646\u062F.",
+          "The 3 core In-Transit statuses cannot be deleted."
+        )
+      });
+      return;
+    }
+    const updatedCount = applyCategoryDelete(store2.db, group, value);
+    store2.rebuildIndexes(false);
+    store2.addAudit({
+      user: sanitizeUser(req.currentUser),
+      action: "DELETE_CATEGORY",
+      scope: "category",
+      targetId: `${group}:${value}`,
+      summary: `\u062D\u0630\u0641 \u0645\u0642\u062F\u0627\u0631 \xAB${value}\xBB \u0627\u0632 \u0641\u0647\u0631\u0633\u062A ${group} (${updatedCount} \u0631\u06A9\u0648\u0631\u062F \u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0634\u062F)`
+    });
+    store2.saveImmediate(req.currentUser.username);
+    const counts = store2.getCachedCategoryCounts();
+    res.json({ ok: true, categories: store2.db.categories, counts, updatedCount });
+  };
+  app.post("/api/categories/rename", requireRole(["admin", "operator"]), (req, res) => {
+    const { group, oldValue, newValue } = req.body;
+    handleCategoryRenameAtomic(req, res, group, oldValue, newValue);
+  });
+  app.post("/api/categories/delete", requireRole(["admin"]), (req, res) => {
+    const { group, value } = req.body;
+    handleCategoryDeleteAtomic(req, res, group, value);
   });
   app.post("/api/categories/:group", requireRole(["admin", "operator"]), (req, res) => {
     const group = req.params.group;
@@ -27142,68 +27326,18 @@ ${record.description}` : ""
       targetId: `${group}:${cleanVal}`,
       summary: `\u0627\u0641\u0632\u0648\u062F\u0646 \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \xAB${cleanVal}\xBB \u062F\u0631 \u06AF\u0631\u0648\u0647 ${group}`
     });
-    store2.saveImmediate();
-    res.json({ categories: store2.db.categories });
+    store2.saveImmediate(req.currentUser.username);
+    res.json({ categories: store2.db.categories, counts: store2.getCachedCategoryCounts() });
   });
   app.patch("/api/categories/:group", requireRole(["admin", "operator"]), (req, res) => {
     const group = req.params.group;
     const { oldValue, newValue } = req.body;
-    const from = normKey(oldValue);
-    const to = group === "countingUnit" ? normalizeCountingUnitToFa(newValue) : normKey(newValue);
-    if (!store2.db.categories[group] || !from || !to) {
-      res.status(400).json({ error: errMsg(req, "\u067E\u0627\u0631\u0627\u0645\u062A\u0631\u0647\u0627\u06CC \u062A\u063A\u06CC\u06CC\u0631 \u0646\u0627\u0645 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A", "Invalid rename parameters") });
-      return;
-    }
-    if (group === "transitStatus" && DEFAULT_TRANSIT_STATUSES.includes(from)) {
-      res.status(400).json({
-        error: errMsg(
-          req,
-          "\u0633\u0647 \u0648\u0636\u0639\u06CC\u062A \u0627\u0635\u0644\u06CC \u062F\u0631 \u0631\u0627\u0647 (\xAB\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644\xBB\u060C \xAB\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC\xBB\u060C \xAB\u0631\u0633\u06CC\u062F\u0647\xBB) \u0642\u0627\u0628\u0644 \u062A\u063A\u06CC\u06CC\u0631 \u0646\u0627\u0645 \u0646\u06CC\u0633\u062A\u0646\u062F.",
-          "The 3 core In-Transit statuses cannot be renamed."
-        )
-      });
-      return;
-    }
-    const updatedCount = applyCategoryRename(store2.db, group, from, to);
-    store2.rebuildIndexes(false);
-    store2.addAudit({
-      user: sanitizeUser(req.currentUser),
-      action: "RENAME_MERGE_CATEGORY",
-      scope: "category",
-      targetId: `${group}:${from}->${to}`,
-      summary: `\u062A\u063A\u06CC\u06CC\u0631 \u0646\u0627\u0645/\u0627\u062F\u063A\u0627\u0645 \xAB${from}\xBB \u0628\u0647 \xAB${to}\xBB \u062F\u0631 ${group} (${updatedCount} \u0631\u06A9\u0648\u0631\u062F \u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0634\u062F)`
-    });
-    store2.saveImmediate();
-    res.json({ categories: store2.db.categories, updatedCount });
+    handleCategoryRenameAtomic(req, res, group, oldValue, newValue);
   });
   app.delete("/api/categories/:group", requireRole(["admin"]), (req, res) => {
     const group = req.params.group;
-    const value = normKey(String(req.query.value || ""));
-    if (!store2.db.categories[group] || !value) {
-      res.status(400).json({ error: errMsg(req, "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u062D\u0630\u0641 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A", "Invalid delete request") });
-      return;
-    }
-    if (group === "transitStatus" && DEFAULT_TRANSIT_STATUSES.includes(value)) {
-      res.status(400).json({
-        error: errMsg(
-          req,
-          "\u0633\u0647 \u0648\u0636\u0639\u06CC\u062A \u0627\u0635\u0644\u06CC \u062F\u0631 \u0631\u0627\u0647 (\xAB\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644\xBB\u060C \xAB\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC\xBB\u060C \xAB\u0631\u0633\u06CC\u062F\u0647\xBB) \u0642\u0627\u0628\u0644 \u062D\u0630\u0641 \u0646\u06CC\u0633\u062A\u0646\u062F.",
-          "The 3 core In-Transit statuses cannot be deleted."
-        )
-      });
-      return;
-    }
-    const updatedCount = applyCategoryDelete(store2.db, group, value);
-    store2.rebuildIndexes(false);
-    store2.addAudit({
-      user: sanitizeUser(req.currentUser),
-      action: "DELETE_CATEGORY",
-      scope: "category",
-      targetId: `${group}:${value}`,
-      summary: `\u062D\u0630\u0641 \u0645\u0642\u062F\u0627\u0631 \xAB${value}\xBB \u0627\u0632 \u0641\u0647\u0631\u0633\u062A ${group} (${updatedCount} \u0631\u06A9\u0648\u0631\u062F \u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0634\u062F)`
-    });
-    store2.saveImmediate();
-    res.json({ categories: store2.db.categories, updatedCount });
+    const value = String(req.query.value || "");
+    handleCategoryDeleteAtomic(req, res, group, value);
   });
   app.get("/api/analytics", requireRole(["admin", "operator", "viewer"]), (req, res) => {
     const calendar = String(req.query.calendar || "jalali");
@@ -28837,6 +28971,18 @@ Item Code: ${itemCode || "-"}`,
       page,
       pageSize,
       totalPages: Math.max(1, Math.ceil(total / pageSize))
+    });
+  });
+  app.get("/api/backup/summary", requireRole(["admin", "operator", "viewer"]), (req, res) => {
+    res.json({
+      ok: true,
+      projectId: req.activeProjectId || store2.projectId,
+      serverTime: (/* @__PURE__ */ new Date()).toISOString(),
+      counts: {
+        general: store2.db.general.length,
+        detailed: store2.db.detailed.length,
+        transit: store2.db.transit.length
+      }
     });
   });
   app.get("/api/backup/snapshot", requireRole(["admin", "operator", "viewer"]), (_req, res) => {

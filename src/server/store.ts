@@ -39,7 +39,7 @@ import type {
   UserAccount,
 } from '../shared/types.ts';
 import { sanitizePlantAbbreviation } from '../shared/docNumbering.ts';
-import { computeDetailedEntry } from '../shared/formulas.ts';
+import { computeDetailedEntry, getExpiringChemicals } from '../shared/formulas.ts';
 import { normalizeDigits } from '../shared/jalali.ts';
 import {
   DEFAULT_TRANSIT_STATUSES,
@@ -48,7 +48,7 @@ import {
   normalizeTransitStatus,
 } from '../shared/normalizers.ts';
 import { sortDetailedEntries, sortGeneralEntries, sortTransitEntries } from '../shared/sorting.ts';
-import { registerCategoryTokens, sanitizeCategoryStore } from '../shared/categoryCascade.ts';
+import { computeCategoryCounts, registerCategoryTokens, sanitizeCategoryStore } from '../shared/categoryCascade.ts';
 import { WarehouseHistoryManager, type HistoryStatus } from '../shared/undoHistory.ts';
 import type { StoredUser } from './auth.ts';
 import {
@@ -118,6 +118,10 @@ const DATA_DIR = path.resolve(process.cwd(), 'data');
 const DB_FILE = path.join(DATA_DIR, 'samaan-db.json');
 const PROJECTS_DIR = path.join(DATA_DIR, 'projects');
 const PROJECTS_REGISTRY_FILE = path.join(DATA_DIR, 'samaan-projects.json');
+
+// Chunk size strictly between 500 and 1,000 rows per UNNEST statement so large bulk updates
+// (e.g. 23,887+ rows) never approach PostgreSQL's 65,535 bind-parameter ceiling.
+export const POSTGRES_UNNEST_CHUNK_SIZE = 750;
 
 export function createEmptyCategories(): CategoryStore {
   return {
@@ -326,6 +330,29 @@ export class SamaanStore {
   private saveTimer: NodeJS.Timeout | null = null;
   private currentActor = 'system';
 
+  // Monotonic mutation counter + derived caches (avoids recomputing 21,775+ formulas per page click)
+  private dataVersion = 0;
+  private cachedDetailedComputed: { version: number; list: DetailedComputed[] } | null = null;
+  private cachedChemicalAlerts: {
+    version: number;
+    dayKey: string;
+    windowDays: number;
+    expiredIds: Set<string>;
+    expiringSoonIds: Set<string>;
+    summary: { expiredCount: number; expiringSoonCount: number; totalAlertCount: number };
+  } | null = null;
+  private cachedCategoryCounts: {
+    version: number;
+    counts: Record<CategoryGroupKey, Record<string, number>>;
+  } | null = null;
+
+  public invalidateDerivedCaches(): void {
+    this.dataVersion += 1;
+    this.cachedDetailedComputed = null;
+    this.cachedChemicalAlerts = null;
+    this.cachedCategoryCounts = null;
+  }
+
   public readonly dbFile: string;
   public readonly projectId: string;
   public readonly storageMode: StorageMode;
@@ -512,6 +539,7 @@ export class SamaanStore {
     this.renumberScope('detailed');
     this.renumberScope('transit');
     this.rebuildIndexes(false);
+    this.invalidateDerivedCaches();
 
     // Record exact hydrated baseline so subsequent diffs only flush real mutations
     const baseline = collectCurrentRecordMap(this.projectId, this.db, false);
@@ -627,6 +655,7 @@ export class SamaanStore {
     if (this.storageMode === 'json') {
       this.writeAtomic(this.db);
     }
+    this.invalidateDerivedCaches();
   }
 
   private loadFromDisk(): PersistedDatabase {
@@ -701,36 +730,75 @@ export class SamaanStore {
         const committedVersions = await withTransaction(async (client) => {
           const nextVersions = new Map<string, number>();
 
-          for (const u of upserts) {
-            const res = await client.query<{ version: number }>(
+          // Execute bulk upserts in safe chunks (750 rows per UNNEST statement within the same transaction)
+          // to avoid both N+1 SQL round-trips and PostgreSQL's 65,535 parameter ceiling.
+          for (let offset = 0; offset < upserts.length; offset += POSTGRES_UNNEST_CHUNK_SIZE) {
+            const chunk = upserts.slice(offset, offset + POSTGRES_UNNEST_CHUNK_SIZE);
+            const collections: string[] = new Array(chunk.length);
+            const recordIds: string[] = new Array(chunk.length);
+            const payloads: string[] = new Array(chunk.length);
+            for (let i = 0; i < chunk.length; i += 1) {
+              collections[i] = chunk[i].collectionName;
+              recordIds[i] = chunk[i].recordId;
+              payloads[i] = chunk[i].json;
+            }
+            const res = await client.query<{
+              collection_name: string;
+              record_id: string;
+              version: number;
+            }>(
               `INSERT INTO project_records (project_id, collection_name, record_id, data, version, updated_at, updated_by, deleted_at)
-               VALUES ($1, $2, $3, $4::jsonb, 1, NOW(), $5, NULL)
+               SELECT $1, u.collection_name, u.record_id, u.data::jsonb, 1, NOW(), $5, NULL
+               FROM UNNEST($2::text[], $3::text[], $4::text[]) AS u(collection_name, record_id, data)
                ON CONFLICT (project_id, collection_name, record_id) DO UPDATE
                  SET data = EXCLUDED.data,
                      version = project_records.version + 1,
                      updated_at = NOW(),
                      updated_by = EXCLUDED.updated_by,
                      deleted_at = NULL
-               RETURNING version`,
-              [this.projectId, u.collectionName, u.recordId, u.json, actor],
+               RETURNING collection_name, record_id, version`,
+              [this.projectId, collections, recordIds, payloads, actor],
             );
-            const ver = Number(res.rows[0]?.version || 1);
-            nextVersions.set(makeRecordKey(u.collectionName, u.recordId), ver);
+            for (const row of res.rows) {
+              nextVersions.set(
+                makeRecordKey(row.collection_name, row.record_id),
+                Number(row.version || 1),
+              );
+            }
           }
 
-          for (const d of deletes) {
-            const res = await client.query<{ version: number }>(
-              `UPDATE project_records
+          // Execute bulk soft-deletes in safe chunks (750 rows per UNNEST statement)
+          for (let offset = 0; offset < deletes.length; offset += POSTGRES_UNNEST_CHUNK_SIZE) {
+            const chunk = deletes.slice(offset, offset + POSTGRES_UNNEST_CHUNK_SIZE);
+            const collections: string[] = new Array(chunk.length);
+            const recordIds: string[] = new Array(chunk.length);
+            for (let i = 0; i < chunk.length; i += 1) {
+              collections[i] = chunk[i].collectionName;
+              recordIds[i] = chunk[i].recordId;
+            }
+            const res = await client.query<{
+              collection_name: string;
+              record_id: string;
+              version: number;
+            }>(
+              `UPDATE project_records AS pr
                SET deleted_at = NOW(),
-                   version = version + 1,
+                   version = pr.version + 1,
                    updated_at = NOW(),
                    updated_by = $4
-               WHERE project_id = $1 AND collection_name = $2 AND record_id = $3 AND deleted_at IS NULL
-               RETURNING version`,
-              [this.projectId, d.collectionName, d.recordId, actor],
+               FROM UNNEST($2::text[], $3::text[]) AS d(collection_name, record_id)
+               WHERE pr.project_id = $1
+                 AND pr.collection_name = d.collection_name
+                 AND pr.record_id = d.record_id
+                 AND pr.deleted_at IS NULL
+               RETURNING pr.collection_name, pr.record_id, pr.version`,
+              [this.projectId, collections, recordIds, actor],
             );
-            if (res.rows[0]?.version !== undefined) {
-              nextVersions.set(d.key, Number(res.rows[0].version));
+            for (const row of res.rows) {
+              nextVersions.set(
+                makeRecordKey(row.collection_name, row.record_id),
+                Number(row.version),
+              );
             }
           }
 
@@ -792,6 +860,7 @@ export class SamaanStore {
   }
 
   public saveImmediate(actor?: string): void {
+    this.invalidateDerivedCaches();
     const effectiveActor = actor || this.currentActor || 'system';
     if (this.storageMode === 'postgres') {
       this.enqueuePostgresDeltaFlush(effectiveActor);
@@ -806,6 +875,7 @@ export class SamaanStore {
   }
 
   public scheduleSave(actor?: string): void {
+    this.invalidateDerivedCaches();
     const effectiveActor = actor || this.currentActor || 'system';
     if (this.storageMode === 'postgres') {
       // In PostgreSQL mode always enqueue immediately so Express can await durable commit
@@ -1120,7 +1190,62 @@ export class SamaanStore {
   }
 
   public getDetailedComputedList(): DetailedComputed[] {
-    return this.db.detailed.map(computeDetailedEntry);
+    if (this.cachedDetailedComputed && this.cachedDetailedComputed.version === this.dataVersion) {
+      return this.cachedDetailedComputed.list;
+    }
+    const list = this.db.detailed.map(computeDetailedEntry);
+    this.cachedDetailedComputed = { version: this.dataVersion, list };
+    return list;
+  }
+
+  public getCachedChemicalAlerts(windowDays = 30): {
+    expiredIds: Set<string>;
+    expiringSoonIds: Set<string>;
+    summary: { expiredCount: number; expiringSoonCount: number; totalAlertCount: number };
+  } {
+    const dayKey = new Date().toISOString().slice(0, 10);
+    if (
+      this.cachedChemicalAlerts &&
+      this.cachedChemicalAlerts.version === this.dataVersion &&
+      this.cachedChemicalAlerts.dayKey === dayKey &&
+      this.cachedChemicalAlerts.windowDays === windowDays
+    ) {
+      return {
+        expiredIds: this.cachedChemicalAlerts.expiredIds,
+        expiringSoonIds: this.cachedChemicalAlerts.expiringSoonIds,
+        summary: this.cachedChemicalAlerts.summary,
+      };
+    }
+    const allExpiringChems = getExpiringChemicals(this.getDetailedComputedList(), windowDays);
+    const expiredIds = new Set<string>();
+    const expiringSoonIds = new Set<string>();
+    for (const c of allExpiringChems) {
+      if (c.daysRemaining < 0) expiredIds.add(c.id);
+      else expiringSoonIds.add(c.id);
+    }
+    const summary = {
+      expiredCount: expiredIds.size,
+      expiringSoonCount: expiringSoonIds.size,
+      totalAlertCount: allExpiringChems.length,
+    };
+    this.cachedChemicalAlerts = {
+      version: this.dataVersion,
+      dayKey,
+      windowDays,
+      expiredIds,
+      expiringSoonIds,
+      summary,
+    };
+    return { expiredIds, expiringSoonIds, summary };
+  }
+
+  public getCachedCategoryCounts(): Record<CategoryGroupKey, Record<string, number>> {
+    if (this.cachedCategoryCounts && this.cachedCategoryCounts.version === this.dataVersion) {
+      return this.cachedCategoryCounts.counts;
+    }
+    const counts = computeCategoryCounts(this.db);
+    this.cachedCategoryCounts = { version: this.dataVersion, counts };
+    return counts;
   }
 
   public exportSnapshot(): DatabaseSnapshot {

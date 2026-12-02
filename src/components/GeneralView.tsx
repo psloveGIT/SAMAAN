@@ -336,6 +336,7 @@ export const GeneralView: React.FC<GeneralViewProps> = ({
   const [printRowsOverride, setPrintRowsOverride] = useState<GeneralRowView[] | null>(null);
   const [inspected, setInspected] = useState<GeneralRowView | null>(null);
   const [editing, setEditing] = useState<GeneralRowView | null>(null);
+  const [editingOriginalHasEntryMinutes, setEditingOriginalHasEntryMinutes] = useState(false);
   const [editError, setEditError] = useState('');
   const [editNums, setEditNums] = useState({
     itemCount: '',
@@ -715,6 +716,7 @@ export const GeneralView: React.FC<GeneralViewProps> = ({
 
   const openEditRow = useCallback((row: GeneralRowView) => {
     setEditing({ ...row });
+    setEditingOriginalHasEntryMinutes(Boolean((row.mapnaEntryMinutesNo || '').trim()));
     setAckClosedEdit(false);
     setEditError('');
     setEditNums({
@@ -866,6 +868,7 @@ export const GeneralView: React.FC<GeneralViewProps> = ({
       });
       notify('success', isFa ? 'ردیف با موفقیت ویرایش شد.' : 'Entry updated.');
       setEditing(null);
+      setEditingOriginalHasEntryMinutes(false);
       setAckClosedEdit(false);
       triggerAutoSnapshot(`Edit General ${editing.rowNo}`);
       onDataChanged();
@@ -1545,7 +1548,7 @@ export const GeneralView: React.FC<GeneralViewProps> = ({
               <h3 className="text-sm font-bold tabular-nums">
                 {t.controls.edit} · {t.headers.rowNo} {editing.rowNo} ({t.headers.packingListNo}: {editing.packingListNo})
               </h3>
-              <button type="button" onClick={() => setEditing(null)}>
+              <button type="button" onClick={() => { setEditing(null); setEditingOriginalHasEntryMinutes(false); }}>
                 <X className="w-5 h-5" />
               </button>
             </div>
@@ -1683,15 +1686,36 @@ export const GeneralView: React.FC<GeneralViewProps> = ({
                   <label className="block text-[11px] text-[var(--text-secondary)] mb-1">
                     {t.headers.mapnaEntryMinutesNo}
                   </label>
-                  <input
-                    type="text"
-                    dir={isFa && !editing.mapnaEntryMinutesNo ? 'rtl' : 'ltr'}
-                    value={editing.mapnaEntryMinutesNo}
-                    onChange={(e) => setEditing({ ...editing, mapnaEntryMinutesNo: e.target.value })}
-                    className={`w-full h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs tabular-nums bidi-plaintext ${
-                      isFa && !editing.mapnaEntryMinutesNo ? 'text-right' : 'text-left'
-                    }`}
-                  />
+                  {editingOriginalHasEntryMinutes ? (
+                    <div
+                      data-testid="general-edit-entry-minutes-readonly"
+                      title={
+                        isFa
+                          ? 'ثبت‌شده از طریق صورتجلسه ورود انبار (فقط‌خواندنی)'
+                          : 'Issued via Site Entry Minutes (Read-only)'
+                      }
+                      className="w-full min-h-9 px-3 py-1.5 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-xs font-semibold flex flex-wrap items-center justify-between gap-1.5"
+                    >
+                      <span dir="ltr" className="tabular-nums bidi-plaintext whitespace-nowrap">
+                        {editing.mapnaEntryMinutesNo}
+                      </span>
+                      <span className="text-[10px] font-medium opacity-85 whitespace-nowrap">
+                        {isFa ? 'فقط‌خواندنی' : 'Read-only'}
+                      </span>
+                    </div>
+                  ) : (
+                    <input
+                      type="text"
+                      data-testid="general-edit-entry-minutes-input"
+                      dir={isFa && !editing.mapnaEntryMinutesNo ? 'rtl' : 'ltr'}
+                      value={editing.mapnaEntryMinutesNo}
+                      onChange={(e) => setEditing({ ...editing, mapnaEntryMinutesNo: e.target.value })}
+                      placeholder={isFa ? 'فاقد صورتجلسه ورود' : 'No entry minutes'}
+                      className={`w-full h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs tabular-nums bidi-plaintext ${
+                        isFa && !editing.mapnaEntryMinutesNo ? 'text-right' : 'text-left'
+                      }`}
+                    />
+                  )}
                 </div>
 
                 <div>
@@ -2039,7 +2063,7 @@ export const GeneralView: React.FC<GeneralViewProps> = ({
               <div className="pt-3 border-t border-[var(--border-subtle)] flex justify-end gap-2">
                 <button
                   type="button"
-                  onClick={() => setEditing(null)}
+                  onClick={() => { setEditing(null); setEditingOriginalHasEntryMinutes(false); }}
                   className="h-9 px-4 rounded-lg border border-[var(--border-subtle)] text-xs font-medium"
                 >
                   {t.controls.cancel}

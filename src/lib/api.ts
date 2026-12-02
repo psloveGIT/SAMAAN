@@ -270,16 +270,17 @@ async function runFallback<T>(
 function getTimeoutMs(url: string): number {
   if (
     url.startsWith('/api/import/') ||
+    url.startsWith('/api/categories/') ||
     url.startsWith('/api/backup/') ||
     url.startsWith('/api/database/') ||
     url.startsWith('/api/sync/')
   ) {
-    return 120000;
+    return 180000;
   }
   if (url.startsWith('/api/ai/')) {
     return 60000;
   }
-  return 6000;
+  return 20000;
 }
 
 export async function apiRequest<T>(
@@ -288,10 +289,14 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const isAiRoute = url.startsWith('/api/ai/');
   const isSyncRoute = url.startsWith('/api/sync/');
+  const method = (options.method || 'GET').toUpperCase();
+  const isBulkCategoryMutation =
+    url.startsWith('/api/categories/') && method !== 'GET';
   const isHeavyRoute =
     url.startsWith('/api/import/') ||
     url.startsWith('/api/backup/') ||
     url.startsWith('/api/database/') ||
+    isBulkCategoryMutation ||
     isSyncRoute;
   const browserOnline = isBrowserOnline();
 
@@ -374,6 +379,17 @@ export async function apiRequest<T>(
     }
     if (options.signal?.aborted && err instanceof Error && err.name === 'AbortError') {
       throw err;
+    }
+    // Never silently drop heavy online imports or bulk category mutations into the local offline queue!
+    if (isBrowserOnline() && isHeavyRoute) {
+      const lang = getActiveLang();
+      throw new ApiError(
+        lang === 'en'
+          ? 'Could not reach the server to complete this bulk operation. Please check your connection and retry.'
+          : 'ارتباط با سرور برای تکمیل این عملیات حجیم برقرار نشد. لطفاً اتصال خود را بررسی کرده و دوباره تلاش کنید.',
+        503,
+        'BULK_NETWORK_ERROR',
+      );
     }
     // Unreachable backend server — fall back seamlessly to local offline engine
     return runFallback<T>(url, options, 'network_error');

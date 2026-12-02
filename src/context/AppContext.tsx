@@ -1,11 +1,16 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { apiRequest, getActiveProjectId, setActiveProjectId as persistActiveProjectId } from '../lib/api.ts';
 import { clearOfflineSessionUser, syncOfflineSessionUser } from '../lib/browserEngine.ts';
 import {
   runAutomated15MinBackupIfDirty,
   saveSnapshotToIndexedDb,
 } from '../lib/indexedDbBackup.ts';
-import { requestPersistentStorage } from '../lib/multiStorageManager.ts';
+import {
+  getProjectTimestamps,
+  markProjectModifiedNow,
+  requestPersistentStorage,
+} from '../lib/multiStorageManager.ts';
+import { isAutoBackupDue } from '../shared/offlineSync.ts';
 import { cloneBuiltInEmployers, ensureDefaultEmployers, resolveEmployerProfile } from '../shared/employers.ts';
 import type { ResolvedEmployerProfile } from '../shared/employers.ts';
 import { formatIsoDate, formatTimestampByCalendar } from '../shared/jalali.ts';
@@ -162,6 +167,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activeProjectId, setActiveProjectIdState] = useState<string>(() => getActiveProjectId());
   const [historyStatus, setHistoryStatus] = useState<HistoryStatus>(EMPTY_HISTORY_STATUS);
   const [historyBusy, setHistoryBusy] = useState(false);
+  const autoSnapshotInFlightRef = useRef(false);
 
   const isSuperuser = useMemo(
     () => Boolean(user && (user.appRole === 'SUPERUSER' || (!user.appRole && user.role === 'admin'))),
@@ -628,8 +634,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (label: string) => {
       if (!user) return;
       try {
-        const snapshot = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
-        await saveSnapshotToIndexedDb(snapshot, 'auto', label, activeProjectId);
+        // Lightweight dirty marker only; never download 20MB+ snapshots on every edit/import.
+        await markProjectModifiedNow(activeProjectId);
+        if (autoSnapshotInFlightRef.current) return;
+        const timestamps = await getProjectTimestamps(activeProjectId);
+        const nowMs = Date.now();
+        if (
+          !isAutoBackupDue({
+            lastModifiedAt: nowMs,
+            lastBackupAt: timestamps.lastBackupAt,
+            nowMs,
+          })
+        ) {
+          return;
+        }
+        autoSnapshotInFlightRef.current = true;
+        try {
+          const snapshot = await apiRequest<DatabaseSnapshot>('/api/backup/snapshot');
+          await saveSnapshotToIndexedDb(snapshot, 'auto', label, activeProjectId);
+        } finally {
+          autoSnapshotInFlightRef.current = false;
+        }
       } catch {
         // Silent background snapshot
       }

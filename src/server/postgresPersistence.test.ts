@@ -24,7 +24,7 @@ import {
   JSON_MIGRATION_COMPLETED_ID,
   migrateJsonToPostgres,
 } from './migrateJsonToPostgres.ts';
-import { SamaanStore } from './store.ts';
+import { POSTGRES_UNNEST_CHUNK_SIZE, SamaanStore } from './store.ts';
 import {
   executeProjectSync,
   executeProjectSyncResolve,
@@ -97,6 +97,7 @@ class FakePostgresPool {
   public records = new Map<string, FakeRecordRow>();
   public globalLogs = new Map<string, FakeGlobalLogRow>();
   public failNextRecordWrite = false;
+  public unnestBatchSizes: number[] = [];
 
   private makeKey(projectId: string, collectionName: string, recordId: string): string {
     return `${projectId}|${collectionName}|${recordId}`;
@@ -273,7 +274,7 @@ class FakePostgresPool {
       } as unknown as QueryResult;
     }
 
-    if (/^INSERT INTO project_records .* SELECT \$1, u\.col, u\.rid, u\.payload::jsonb/i.test(q)) {
+    if (/^INSERT INTO project_records .* SELECT \$1, u\.(?:col|collection_name), u\.(?:rid|record_id), u\.(?:payload|data)::jsonb/i.test(q)) {
       if (this.failNextRecordWrite) {
         this.failNextRecordWrite = false;
         throw new Error('Simulated PostgreSQL write failure');
@@ -285,6 +286,7 @@ class FakePostgresPool {
         string[],
         string,
       ];
+      this.unnestBatchSizes.push(cols.length);
       const rows: Array<{ collection_name: string; record_id: string; version: number }> = [];
       for (let i = 0; i < cols.length; i += 1) {
         const key = this.makeKey(projectId, cols[i], recIds[i]);
@@ -365,7 +367,7 @@ class FakePostgresPool {
       return { rows: [{ version: nextVersion }], rowCount: 1 } as unknown as QueryResult;
     }
 
-    if (/^UPDATE project_records r SET deleted_at = NOW\(\) .* FROM UNNEST/i.test(q)) {
+    if (/^UPDATE project_records (?:AS )?(?:r|pr) SET deleted_at = NOW\(\) .* FROM UNNEST/i.test(q)) {
       const [projectId, cols, recIds, actor] = params as [string, string[], string[], string];
       const rows: Array<{ collection_name: string; record_id: string; version: number }> = [];
       for (let i = 0; i < cols.length; i += 1) {
@@ -1058,4 +1060,72 @@ test('executeProjectSync performs 3-way non-overlapping auto-merge and reports u
     fs.rmSync(tmpUploads, { recursive: true, force: true });
   }
 });
+
+test('005_performance_indexes.sql uses only safe non-destructive CREATE INDEX IF NOT EXISTS statements', () => {
+  const migrationPath = path.resolve(process.cwd(), 'src/server/migrations/005_performance_indexes.sql');
+  assert.equal(fs.existsSync(migrationPath), true);
+  const sql = fs.readFileSync(migrationPath, 'utf8');
+  const sqlNoComments = sql.replace(/--[^\n]*/g, '');
+  assert.match(sqlNoComments, /CREATE INDEX IF NOT EXISTS/i);
+  assert.doesNotMatch(sqlNoComments, /\b(DROP|ALTER|TRUNCATE|DELETE)\b/i);
+});
+
+test('SamaanStore bulk UNNEST delta flush executes in safe 500-1000 row chunks within one transaction', async () => {
+  assert.ok(
+    POSTGRES_UNNEST_CHUNK_SIZE >= 500 && POSTGRES_UNNEST_CHUNK_SIZE <= 1000,
+    `Expected POSTGRES_UNNEST_CHUNK_SIZE between 500 and 1000, got ${POSTGRES_UNNEST_CHUNK_SIZE}`,
+  );
+
+  const fakePool = new FakePostgresPool();
+  const store = new SamaanStore('/tmp/unused-chunked-pg.json', {
+    projectId: 'default',
+    storageMode: 'postgres',
+    skipDiskLoad: true,
+    pool: fakePool.asPool(),
+  });
+
+  // Insert 1,650 rows so chunking must split into 3 UNNEST queries (750 + 750 + 150)
+  for (let i = 0; i < 1650; i += 1) {
+    store.db.general.push({
+      id: `g-bulk-${i}`,
+      rowNo: String(i + 1),
+      packingListNo: `PL-${i}`,
+      packageNo: '1',
+      arrivalDate: '2026-06-16',
+      supplier: 'MAPNA',
+      dispatchLocation: 'Tehran',
+      island: 'GTG',
+      system: 'SYS1',
+      subSystem: 'SUB1',
+      unit: 'U1',
+      packageType: 'Box',
+      description: 'Bulk test',
+      remarks: '',
+      createdAt: '2026-06-16T00:00:00.000Z',
+      updatedAt: '2026-06-16T00:00:00.000Z',
+    } as unknown as (typeof store.db.general)[number]);
+  }
+
+  store.saveImmediate('admin');
+  await store.awaitFlush();
+
+  assert.ok(fakePool.unnestBatchSizes.length >= 3, 'Bulk flush should split 1,650 rows into multiple UNNEST chunks');
+  for (const batchSize of fakePool.unnestBatchSizes) {
+    assert.ok(batchSize <= 1000, `UNNEST chunk exceeded 1,000 rows: ${batchSize}`);
+  }
+  assert.equal(fakePool.records.get('default|general|g-bulk-0')?.version, 1);
+  assert.equal(fakePool.records.get('default|general|g-bulk-1649')?.version, 1);
+});
+
+test('nginx/samaanapp-https.conf enables JSON gzip compression and safe extended API timeouts', () => {
+  const nginxPath = path.resolve(process.cwd(), 'nginx/samaanapp-https.conf');
+  assert.equal(fs.existsSync(nginxPath), true);
+  const conf = fs.readFileSync(nginxPath, 'utf8');
+  assert.match(conf, /gzip\s+on;/i);
+  assert.match(conf, /gzip_types[^;]*application\/json/i);
+  assert.match(conf, /proxy_read_timeout\s+180s;/i);
+  assert.match(conf, /proxy_send_timeout\s+180s;/i);
+  assert.match(conf, /client_max_body_size\s+50M;/i);
+});
+
 

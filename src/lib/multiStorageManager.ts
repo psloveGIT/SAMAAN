@@ -18,12 +18,15 @@ import {
   ALL_SYNC_COLLECTIONS,
   LAYER3_MAX_BYTES,
   MAX_AUTO_BACKUPS_PER_PROJECT,
+  MAX_LOCAL_BACKUPS_PER_PROJECT,
   buildSyncQueueKey,
   capSummaryUnderLimit,
   coalesceSyncMutation,
   computeFastChecksum,
+  computeSnapshotFingerprint,
   decryptPayloadAesGcm,
   encryptPayloadAesGcm,
+  extractSnapshotRecordCounts,
   type MultiStorageHealthReport,
   type QueuedAttachmentBlobMeta,
   type QueuedAttachmentRef,
@@ -754,7 +757,7 @@ async function getProjectOpfsBackupDir(projectId: string): Promise<FileSystemDir
 
 /**
  * Writes an encrypted snapshot file under OPFS `backups/<projectId>/{auto|pre_sync|manual}_<timestamp>.enc`
- * and enforces the 24-snapshot rolling retention cap per project for `auto_` backups.
+ * and enforces the strict rolling cap of max 5 total backup files per project.
  */
 export async function writeOpfsEncryptedBackup(
   projectId: string,
@@ -772,6 +775,7 @@ export async function writeOpfsEncryptedBackup(
     const ts = Date.now();
     const createdAt = new Date(ts).toISOString();
     const fileName = `${trigger}_${ts}.enc`;
+    const counts = extractSnapshotRecordCounts(snapshot);
     const wrapped = {
       meta: {
         fileName,
@@ -779,11 +783,7 @@ export async function writeOpfsEncryptedBackup(
         trigger,
         createdAt,
         label,
-        counts: {
-          general: snapshot.general?.length || 0,
-          detailed: snapshot.detailed?.length || 0,
-          transit: snapshot.transit?.length || 0,
-        },
+        counts,
       },
       snapshot,
     };
@@ -791,14 +791,8 @@ export async function writeOpfsEncryptedBackup(
     const encrypted = await encryptPayloadAesGcm(JSON.stringify(wrapped), secret, cleanId);
     const byteSize = await writeTextToOpfsFile(dir, fileName, encrypted);
 
-    // Enforce rolling cap: retain up to 24 rolling `auto_` backups per project
-    if (trigger === 'auto') {
-      await pruneOpfsBackupsByPrefix(dir, 'auto_', MAX_AUTO_BACKUPS_PER_PROJECT);
-    } else if (trigger === 'pre_sync') {
-      await pruneOpfsBackupsByPrefix(dir, 'pre_sync_', 24);
-    } else {
-      await pruneOpfsBackupsByPrefix(dir, 'manual_', 24);
-    }
+    // Enforce strict total rolling cap of max 5 local backups per project
+    await pruneAllOpfsBackups(dir, MAX_LOCAL_BACKUPS_PER_PROJECT);
 
     return {
       fileName,
@@ -807,7 +801,7 @@ export async function writeOpfsEncryptedBackup(
       createdAt,
       byteSize,
       label,
-      counts: wrapped.meta.counts,
+      counts,
     };
   } catch (err) {
     logStorageWarning(
@@ -818,24 +812,24 @@ export async function writeOpfsEncryptedBackup(
   }
 }
 
-async function pruneOpfsBackupsByPrefix(
+async function pruneAllOpfsBackups(
   dir: FileSystemDirectoryHandle,
-  prefix: string,
   maxKeep: number,
 ): Promise<void> {
   try {
-    const names: string[] = [];
+    const entries: Array<{ name: string; ts: number }> = [];
     const iter = (dir as unknown as { entries: () => AsyncIterable<[string, FileSystemHandle]> }).entries();
     for await (const [name, handle] of iter) {
-      if (handle.kind === 'file' && name.startsWith(prefix) && name.endsWith('.enc')) {
-        names.push(name);
+      if (handle.kind === 'file' && name.endsWith('.enc')) {
+        const tsMatch = /_(\d{10,16})\.enc$/.exec(name);
+        const ts = tsMatch ? Number(tsMatch[1]) : 0;
+        entries.push({ name, ts });
       }
     }
-    if (names.length <= maxKeep) return;
-    // Filenames contain epoch timestamps (`auto_173...enc`), so descending lexical/timestamp sort keeps newest
-    names.sort((a, b) => b.localeCompare(a));
-    for (const oldName of names.slice(maxKeep)) {
-      await dir.removeEntry(oldName).catch(() => undefined);
+    if (entries.length <= maxKeep) return;
+    entries.sort((a, b) => b.ts - a.ts || b.name.localeCompare(a.name));
+    for (const old of entries.slice(maxKeep)) {
+      await dir.removeEntry(old.name).catch(() => undefined);
     }
   } catch {
     // Ignore pruning errors
@@ -1189,17 +1183,80 @@ export async function extractOfflineAttachmentsFromMutationData(
   return refs;
 }
 
-// ---------------- Simultaneous 3-Layer Save & Automatic Integrity Recovery ----------------
+// ---------------- Deferred/Throttled Layer 2/3 Background Mirroring ----------------
+
+const OPFS_MIRROR_MIN_INTERVAL_MS = 60_000; // Throttle heavy OPFS AES-GCM mirror to at most once/minute
+const lastOpfsMirrorAt = new Map<string, number>();
+const pendingOpfsMirrorTimers = new Map<string, ReturnType<typeof setTimeout>>();
+const pendingOpfsMirrorStates = new Map<string, { state: Record<string, unknown>; checksum: string }>();
+const lastOpfsMirrorChecksum = new Map<string, string>();
+
+function scheduleIdleOpfsMirror(cleanId: string, state: Record<string, unknown>, checksum: string): void {
+  // Skip redundant re-encryption if state fingerprint has not changed
+  if (lastOpfsMirrorChecksum.get(cleanId) === checksum) {
+    return;
+  }
+  pendingOpfsMirrorStates.set(cleanId, { state, checksum });
+  if (pendingOpfsMirrorTimers.has(cleanId)) {
+    return;
+  }
+  const elapsed = Date.now() - (lastOpfsMirrorAt.get(cleanId) || 0);
+  const delayMs = Math.max(1500, OPFS_MIRROR_MIN_INTERVAL_MS - elapsed);
+
+  const runMirror = () => {
+    pendingOpfsMirrorTimers.delete(cleanId);
+    const pending = pendingOpfsMirrorStates.get(cleanId);
+    if (!pending) return;
+    pendingOpfsMirrorStates.delete(cleanId);
+    if (lastOpfsMirrorChecksum.get(cleanId) === pending.checksum) return;
+
+    const executeAsync = async () => {
+      try {
+        // Yield once before serialization/encryption so active UI animations stay fluid
+        await new Promise<void>((r) => setTimeout(r, 0));
+        const serialized = JSON.stringify(pending.state);
+        const nowIso = new Date().toISOString();
+        const [l2Res, l3Res] = await Promise.allSettled([
+          writeLayer2OpfsMirror(cleanId, serialized),
+          writeLayer3LocalStorageSummary(cleanId, pending.state),
+        ]);
+        const times = layerLastWriteTimes.get(cleanId) || {};
+        if (l2Res.status === 'fulfilled') {
+          times.l2 = nowIso;
+          lastOpfsMirrorAt.set(cleanId, Date.now());
+          lastOpfsMirrorChecksum.set(cleanId, pending.checksum);
+        }
+        if (l3Res.status === 'fulfilled') {
+          times.l3 = nowIso;
+        }
+        layerLastWriteTimes.set(cleanId, times);
+      } catch {
+        // Non-fatal background mirror failure
+      }
+    };
+
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void })
+        .requestIdleCallback(() => {
+          void executeAsync();
+        }, { timeout: 5000 });
+    } else {
+      void executeAsync();
+    }
+  };
+
+  pendingOpfsMirrorTimers.set(cleanId, setTimeout(runMirror, delayMs));
+}
 
 export async function saveProjectMultiLayer(
   projectId: string,
   state: Record<string, unknown>,
-  options?: { markModified?: boolean },
+  options?: { markModified?: boolean; immediateMirror?: boolean },
 ): Promise<void> {
   const cleanId = sanitizeProjectKey(projectId);
   const nowIso = new Date().toISOString();
-  const serialized = JSON.stringify(state);
-  const checksum = computeFastChecksum(serialized);
+  // Fast non-blocking O(N) fingerprint (never JSON.stringify 40MB synchronously on main thread!)
+  const checksum = computeSnapshotFingerprint(state);
 
   const existingMeta = await readProjectMetaValue<ProjectMetaPayload>(cleanId, 'project_meta');
   const meta: ProjectMetaPayload = {
@@ -1211,38 +1268,38 @@ export async function saveProjectMultiLayer(
     savedAt: nowIso,
   };
 
-  const results = await Promise.allSettled([
-    writeLayer1ProjectDb(cleanId, state, meta),
-    writeLayer2OpfsMirror(cleanId, serialized),
-    writeLayer3LocalStorageSummary(cleanId, state),
-  ]);
-
-  const times = layerLastWriteTimes.get(cleanId) || {};
-  if (results[0].status === 'fulfilled') {
+  // Layer 1 (IndexedDB) writes immediately; Layer 2 (OPFS AES-GCM) & Layer 3 are deferred/throttled off main thread
+  try {
+    await writeLayer1ProjectDb(cleanId, state, meta);
+    const times = layerLastWriteTimes.get(cleanId) || {};
     times.l1 = nowIso;
-  } else {
+    layerLastWriteTimes.set(cleanId, times);
+  } catch (err) {
     logStorageWarning(
       `Layer 1 (IndexedDB ${getProjectDbName(cleanId)}) write failed`,
-      results[0].reason instanceof Error ? results[0].reason.message : String(results[0].reason),
+      err instanceof Error ? err.message : String(err),
     );
   }
-  if (results[1].status === 'fulfilled') {
-    times.l2 = nowIso;
+
+  if (options?.immediateMirror) {
+    const serialized = JSON.stringify(state);
+    const [l2Res, l3Res] = await Promise.allSettled([
+      writeLayer2OpfsMirror(cleanId, serialized),
+      writeLayer3LocalStorageSummary(cleanId, state),
+    ]);
+    const times = layerLastWriteTimes.get(cleanId) || {};
+    if (l2Res.status === 'fulfilled') {
+      times.l2 = nowIso;
+      lastOpfsMirrorAt.set(cleanId, Date.now());
+      lastOpfsMirrorChecksum.set(cleanId, checksum);
+    }
+    if (l3Res.status === 'fulfilled') {
+      times.l3 = nowIso;
+    }
+    layerLastWriteTimes.set(cleanId, times);
   } else {
-    logStorageWarning(
-      `Layer 2 (OPFS ${getOpfsMirrorFileName(cleanId)}) write failed`,
-      results[1].reason instanceof Error ? results[1].reason.message : String(results[1].reason),
-    );
+    scheduleIdleOpfsMirror(cleanId, state, checksum);
   }
-  if (results[2].status === 'fulfilled') {
-    times.l3 = nowIso;
-  } else {
-    logStorageWarning(
-      `Layer 3 (localStorage summary ${cleanId}) write failed`,
-      results[2].reason instanceof Error ? results[2].reason.message : String(results[2].reason),
-    );
-  }
-  layerLastWriteTimes.set(cleanId, times);
 }
 
 function isProjectStateStructurallyValid(data: Record<string, unknown> | null): data is Record<string, unknown> {
@@ -1394,8 +1451,12 @@ export async function markProjectModifiedNow(projectId: string): Promise<void> {
 export async function markProjectBackupCompleted(
   projectId: string,
   timestampIso = new Date().toISOString(),
+  backupHash?: string,
 ): Promise<void> {
   await writeProjectMetaValue(projectId, 'lastBackupAt', timestampIso);
+  if (backupHash) {
+    await writeProjectMetaValue(projectId, 'lastBackupHash', backupHash);
+  }
   const meta = await readProjectMetaValue<ProjectMetaPayload>(projectId, 'project_meta');
   if (meta) {
     await writeProjectMetaValue(projectId, 'project_meta', {
@@ -1403,6 +1464,10 @@ export async function markProjectBackupCompleted(
       lastBackupAt: timestampIso,
     });
   }
+}
+
+export async function getLastProjectBackupHash(projectId: string): Promise<string | null> {
+  return readProjectMetaValue<string>(projectId, 'lastBackupHash');
 }
 
 // ---------------- Per-Project Sync Queue (`sync_queue` store) ----------------

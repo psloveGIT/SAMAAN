@@ -7,18 +7,23 @@ import {
   LAYER3_MAX_BYTES,
   LEGACY_EDITOR_FALLBACK_EN,
   LEGACY_EDITOR_FALLBACK_FA,
+  MAX_AUTO_BACKUPS_PER_PROJECT,
+  MAX_LOCAL_BACKUPS_PER_PROJECT,
   buildMergedRecord,
   capSummaryUnderLimit,
   coalesceSyncMutation,
   computeRecordFieldDiffs,
+  computeSnapshotFingerprint,
   computeThreeWayMerge,
   decryptPayloadAesGcm,
   encryptPayloadAesGcm,
   extractCollectionRecordDiffs,
+  extractSnapshotRecordCounts,
   formatEditorAttribution,
   getSyncRetryDelayMs,
   isAutoBackupDue,
   sanitizeBaseDataForDiff,
+  shouldSkipAutomaticBackup,
   stripBinaryForTextSummary,
   type QueuedSyncMutation,
 } from './offlineSync.ts';
@@ -414,4 +419,74 @@ test('getSyncRetryDelayMs enforces exponential backoff schedule capped at 60s an
   assert.equal(getSyncRetryDelayMs(3), 60_000);
   assert.equal(getSyncRetryDelayMs(10), 60_000);
 });
+
+test('Stage 3A backup guardrails: strict 5-backup cap, accurate transit counts, fast fingerprint, and 15-min cooldown + hash dedupe', () => {
+  assert.equal(MAX_LOCAL_BACKUPS_PER_PROJECT, 5);
+  assert.equal(MAX_AUTO_BACKUPS_PER_PROJECT, 5);
+
+  const snap = {
+    general: Array.from({ length: 12 }, (_, i) => ({ id: `g-${i}`, updatedAt: '2026-06-16T01:00:00Z' })),
+    detailed: Array.from({ length: 30 }, (_, i) => ({ id: `d-${i}`, updatedAt: '2026-06-16T01:00:00Z' })),
+    transit: Array.from({ length: 674 }, (_, i) => ({ id: `t-${i}`, updatedAt: '2026-06-16T01:00:00Z' })),
+  };
+  const counts = extractSnapshotRecordCounts(snap);
+  assert.deepEqual(counts, { general: 12, detailed: 30, transit: 674 });
+
+  const fp1 = computeSnapshotFingerprint(snap);
+  const fp2 = computeSnapshotFingerprint({
+    ...snap,
+    transit: [...snap.transit, { id: 't-674', updatedAt: '2026-06-16T02:00:00Z' }],
+  });
+  assert.notEqual(fp1, fp2);
+
+  const now = Date.parse('2026-06-16T12:00:00.000Z');
+  // pre_sync within 33 seconds of previous backup MUST be skipped by 15-min cooldown
+  assert.deepEqual(
+    shouldSkipAutomaticBackup({
+      trigger: 'pre_sync',
+      lastBackupAt: now - 33_000,
+      lastBackupHash: fp1,
+      currentHash: fp2,
+      nowMs: now,
+    }),
+    { skip: true, reason: 'cooldown' },
+  );
+
+  // auto after 20 minutes with identical hash MUST be skipped by unchanged_hash
+  assert.deepEqual(
+    shouldSkipAutomaticBackup({
+      trigger: 'auto',
+      lastBackupAt: now - 20 * 60_000,
+      lastBackupHash: fp1,
+      currentHash: fp1,
+      nowMs: now,
+    }),
+    { skip: true, reason: 'unchanged_hash' },
+  );
+
+  // pre_sync after 16 minutes with changed hash is allowed
+  assert.deepEqual(
+    shouldSkipAutomaticBackup({
+      trigger: 'pre_sync',
+      lastBackupAt: now - 16 * 60_000,
+      lastBackupHash: fp1,
+      currentHash: fp2,
+      nowMs: now,
+    }),
+    { skip: false },
+  );
+
+  // manual backups are NEVER blocked by cooldown or unchanged hash
+  assert.deepEqual(
+    shouldSkipAutomaticBackup({
+      trigger: 'manual',
+      lastBackupAt: now - 5_000,
+      lastBackupHash: fp1,
+      currentHash: fp1,
+      nowMs: now,
+    }),
+    { skip: false },
+  );
+});
+
 

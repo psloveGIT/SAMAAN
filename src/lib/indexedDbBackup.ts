@@ -1,12 +1,16 @@
 import {
   AUTO_BACKUP_INTERVAL_MS,
-  MAX_AUTO_BACKUPS_PER_PROJECT,
+  MAX_LOCAL_BACKUPS_PER_PROJECT,
+  computeSnapshotFingerprint,
+  extractSnapshotRecordCounts,
   isAutoBackupDue,
+  shouldSkipAutomaticBackup,
 } from '../shared/offlineSync.ts';
 import type { DatabaseSnapshot } from '../shared/types.ts';
 import { recordDiagnosticEvent } from './diagnostics.ts';
 import {
   deleteOpfsEncryptedBackup,
+  getLastProjectBackupHash,
   getProjectTimestamps,
   listOpfsEncryptedBackups,
   markProjectBackupCompleted,
@@ -152,11 +156,9 @@ async function ensureV1MetadataMigrated(db: IDBDatabase): Promise<void> {
         trigger: val.trigger === 'manual' ? 'manual' : val.trigger === 'pre_sync' ? 'pre_sync' : 'auto',
         byteSize: typeof val.byteSize === 'number' ? val.byteSize : snap ? estimateSnapshotBytes(snap) : 0,
         storageLayers: ['idb'],
-        counts: val.counts || {
-          general: snap?.general?.length || 0,
-          detailed: snap?.detailed?.length || 0,
-          transit: snap?.transit?.length || 0,
-        },
+        counts: val.counts && (val.counts.transit > 0 || !snap?.transit?.length)
+          ? val.counts
+          : extractSnapshotRecordCounts(snap),
       };
       metaStore.put(meta);
       cursor.continue();
@@ -192,22 +194,54 @@ async function listMetaFromOpenDb(
 }
 
 /**
- * Saves a timestamped snapshot into BOTH:
- * 1) IndexedDB (`samaan_offline_backups`, retaining up to 24 rolling automatic snapshots per project), AND
- * 2) Encrypted OPFS directory (`backups/<projectId>/{auto|pre_sync|manual}_<timestamp>.enc`).
+ * Saves a timestamped snapshot into IndexedDB (`samaan_offline_backups`) and encrypted OPFS
+ * (`backups/<projectId>/{auto|pre_sync|manual}_<timestamp>.enc`), enforcing:
+ * - Minimum 15-minute cooldown + data hash dedupe for `auto` and `pre_sync` triggers
+ * - Strict rolling cap of max 5 total local backups per project (auto-pruning older IDB + OPFS copies)
+ * - Accurate `general`, `detailed`, and `transit` counts in metadata
+ * - Non-blocking deferred OPFS encryption for automatic/pre-sync triggers to prevent UI freezes
  */
 export async function saveSnapshotToIndexedDb(
   snapshot: DatabaseSnapshot,
   trigger: BackupSnapshotTrigger,
   label: string,
   projectId = 'default',
+  options?: { force?: boolean },
 ): Promise<LocalBackupSnapshotMeta> {
   const cleanProjectId = sanitizeProjectKey(projectId);
+  const currentHash = computeSnapshotFingerprint(snapshot);
+
+  // Enforce 15-minute cooldown + content-hash dedupe for automatic and pre_sync backups
+  if (!options?.force && trigger !== 'manual') {
+    const [{ lastBackupAt }, lastBackupHash] = await Promise.all([
+      getProjectTimestamps(cleanProjectId),
+      getLastProjectBackupHash(cleanProjectId),
+    ]);
+    const decision = shouldSkipAutomaticBackup({
+      trigger,
+      lastBackupAt,
+      lastBackupHash,
+      currentHash,
+      cooldownMs: AUTO_BACKUP_INTERVAL_MS,
+    });
+    if (decision.skip) {
+      const existing = await listIndexedDbSnapshots(cleanProjectId);
+      if (existing.length > 0) {
+        return existing[0];
+      }
+    }
+  }
+
   const nowIso = new Date().toISOString();
   const id = `${trigger}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const counts = extractSnapshotRecordCounts(snapshot);
 
-  // Write encrypted copy to OPFS (`backups/<projectId>/<trigger>_<timestamp>.enc`) resiliently
-  const opfsEntry = await writeOpfsEncryptedBackup(cleanProjectId, snapshot, trigger, label);
+  // For manual backups, write OPFS immediately; for auto/pre_sync, defer heavy AES-GCM OPFS write
+  // off the main thread so large 20MB+ snapshots never cause UI_FREEZE.
+  let opfsEntry: Awaited<ReturnType<typeof writeOpfsEncryptedBackup>> = null;
+  if (trigger === 'manual') {
+    opfsEntry = await writeOpfsEncryptedBackup(cleanProjectId, snapshot, trigger, label);
+  }
   const storageLayers: Array<'idb' | 'opfs'> = [];
   if (opfsEntry) storageLayers.push('opfs');
 
@@ -220,11 +254,7 @@ export async function saveSnapshotToIndexedDb(
     byteSize: estimateSnapshotBytes(snapshot),
     opfsFileName: opfsEntry?.fileName,
     storageLayers: ['idb', ...storageLayers],
-    counts: {
-      general: snapshot.general?.length || 0,
-      detailed: snapshot.detailed?.length || 0,
-      transit: snapshot.transit?.length || 0,
-    },
+    counts,
   };
 
   try {
@@ -236,6 +266,7 @@ export async function saveSnapshotToIndexedDb(
         projectId: cleanProjectId,
         snapshot,
         opfsFileName: opfsEntry?.fileName,
+        counts,
       };
 
       await new Promise<void>((resolve, reject) => {
@@ -246,12 +277,10 @@ export async function saveSnapshotToIndexedDb(
         tx.onerror = () => reject(tx.error);
       });
 
-      // Retain up to 24 rolling automatic snapshots (6 hours) per project, plus up to 24 pre_sync and 24 manual
+      // Strict rolling cap: retain at most MAX_LOCAL_BACKUPS_PER_PROJECT (5) total backups per project
       const projectList = await listMetaFromOpenDb(db, cleanProjectId);
-      const sameTrigger = projectList.filter((item) => item.trigger === trigger);
-      const maxKeep = trigger === 'auto' ? MAX_AUTO_BACKUPS_PER_PROJECT : 24;
-      if (sameTrigger.length > maxKeep) {
-        const toDelete = sameTrigger.slice(maxKeep);
+      if (projectList.length > MAX_LOCAL_BACKUPS_PER_PROJECT) {
+        const toDelete = projectList.slice(MAX_LOCAL_BACKUPS_PER_PROJECT);
         await new Promise<void>((resolve, reject) => {
           const tx = db.transaction([META_STORE, PAYLOAD_STORE], 'readwrite');
           const metaStore = tx.objectStore(META_STORE);
@@ -263,6 +292,11 @@ export async function saveSnapshotToIndexedDb(
           tx.oncomplete = () => resolve();
           tx.onerror = () => reject(tx.error);
         });
+        for (const old of toDelete) {
+          if (old.opfsFileName) {
+            void deleteOpfsEncryptedBackup(cleanProjectId, old.opfsFileName);
+          }
+        }
       }
     } finally {
       db.close();
@@ -278,13 +312,62 @@ export async function saveSnapshotToIndexedDb(
     meta.storageLayers = storageLayers;
   }
 
-  await markProjectBackupCompleted(cleanProjectId, meta.createdAt);
+  await markProjectBackupCompleted(cleanProjectId, meta.createdAt, currentHash);
+
+  // Defer OPFS AES-GCM copy for auto/pre_sync backups to an idle callback so the UI never freezes
+  if (trigger !== 'manual') {
+    const runDeferredOpfs = () => {
+      void writeOpfsEncryptedBackup(cleanProjectId, snapshot, trigger, label).then(async (savedOpfs) => {
+        if (!savedOpfs) return;
+        try {
+          const db = await openBackupDb();
+          try {
+            await new Promise<void>((resolve) => {
+              const tx = db.transaction([META_STORE, PAYLOAD_STORE], 'readwrite');
+              const metaStore = tx.objectStore(META_STORE);
+              const payloadStore = tx.objectStore(PAYLOAD_STORE);
+              const req = metaStore.get(id);
+              req.onsuccess = () => {
+                const cur = req.result as LocalBackupSnapshotMeta | undefined;
+                if (cur) {
+                  cur.opfsFileName = savedOpfs.fileName;
+                  cur.storageLayers = Array.from(new Set([...(cur.storageLayers || ['idb']), 'opfs']));
+                  metaStore.put(cur);
+                }
+              };
+              const pReq = payloadStore.get(id);
+              pReq.onsuccess = () => {
+                const curP = pReq.result as StoredPayloadRecord | undefined;
+                if (curP) {
+                  curP.opfsFileName = savedOpfs.fileName;
+                  payloadStore.put(curP);
+                }
+              };
+              tx.oncomplete = () => resolve();
+              tx.onerror = () => resolve();
+            });
+          } finally {
+            db.close();
+          }
+        } catch {
+          // Non-fatal metadata update
+        }
+      });
+    };
+    if (typeof window !== 'undefined' && 'requestIdleCallback' in window) {
+      (window as unknown as { requestIdleCallback: (cb: () => void, opts?: { timeout: number }) => void })
+        .requestIdleCallback(runDeferredOpfs, { timeout: 6000 });
+    } else {
+      setTimeout(runDeferredOpfs, 1500);
+    }
+  }
+
   return meta;
 }
 
 /**
- * Creates a mandatory Pre-Sync Backup (`pre_sync_<timestamp>.enc`) in BOTH OPFS and IndexedDB
- * before attempting to sync queued offline changes with the server.
+ * Creates a Pre-Sync Safety Backup (`pre_sync`) subject to the 15-minute cooldown and hash-change gate
+ * so rapid reconnects/retries never generate repeated 20MB+ backups.
  */
 export async function createPreSyncBackup(
   projectId: string,
@@ -300,7 +383,7 @@ export async function createPreSyncBackup(
 /**
  * Automated 15-minute client-side backup scheduler helper:
  * Checks whether the project was modified since the last backup and at least 15 minutes (`900000 ms`)
- * have elapsed. If due, captures a timestamped encrypted backup in BOTH OPFS and IndexedDB.
+ * have elapsed. If due, captures a timestamped backup (capped at 5 rolling snapshots per project).
  */
 export async function runAutomated15MinBackupIfDirty(
   projectId: string,
@@ -378,7 +461,56 @@ export async function listIndexedDbSnapshots(projectId?: string): Promise<LocalB
     });
   }
 
-  return merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  // Heal any stale metadata counts (e.g. legacy `transit: 0`) lazily from stored payload headers
+  try {
+    const needsHeal = merged.filter(
+      (item) =>
+        !item.id.startsWith('opfs::') &&
+        item.counts &&
+        item.counts.transit === 0 &&
+        (item.counts.general > 0 || item.counts.detailed > 0),
+    );
+    if (needsHeal.length > 0) {
+      const db = await openBackupDb();
+      try {
+        for (const item of needsHeal.slice(0, MAX_LOCAL_BACKUPS_PER_PROJECT)) {
+          const rec = await new Promise<StoredPayloadRecord | undefined>((resolve) => {
+            const tx = db.transaction(PAYLOAD_STORE, 'readonly');
+            const req = tx.objectStore(PAYLOAD_STORE).get(item.id);
+            req.onsuccess = () => resolve(req.result as StoredPayloadRecord | undefined);
+            req.onerror = () => resolve(undefined);
+          });
+          if (rec?.snapshot) {
+            const actualCounts = extractSnapshotRecordCounts(rec.snapshot);
+            if (actualCounts.transit !== item.counts.transit) {
+              item.counts = actualCounts;
+              await new Promise<void>((resolve) => {
+                const tx = db.transaction(META_STORE, 'readwrite');
+                tx.objectStore(META_STORE).put(item);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+              });
+            }
+          }
+        }
+      } finally {
+        db.close();
+      }
+    }
+  } catch {
+    // Non-fatal count healing
+  }
+
+  // Keep listing tidy and auto-prune any legacy overflow beyond 5 snapshots
+  const sorted = merged.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  if (cleanProject && sorted.length > MAX_LOCAL_BACKUPS_PER_PROJECT) {
+    const excess = sorted.slice(MAX_LOCAL_BACKUPS_PER_PROJECT);
+    for (const old of excess) {
+      void deleteIndexedDbSnapshot(old.id, cleanProject, old.opfsFileName);
+    }
+    return sorted.slice(0, MAX_LOCAL_BACKUPS_PER_PROJECT);
+  }
+  return sorted;
 }
 
 /**
