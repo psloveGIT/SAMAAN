@@ -973,6 +973,7 @@ export async function handleStaticApiRequest<T>(url: string, options: RequestIni
     method !== 'HEAD' &&
     !pathname.startsWith('/api/auth/') &&
     !pathname.startsWith('/api/ai/') &&
+    !pathname.startsWith('/api/admin/') &&
     !pathname.startsWith('/api/projects') &&
     !pathname.startsWith('/api/employers') &&
     !pathname.includes('/preview');
@@ -8474,6 +8475,37 @@ async function handleStaticApiRequestInner<T>(
     return summary as T;
   }
 
+  if (pathname === '/api/admin/ai/status' && method === 'GET') {
+    requireAuth(['admin']);
+    return {
+      configured: false,
+      mode: 'local_fallback',
+      baseUrl: 'https://api.mistral.ai',
+      baseUrlInvalid: false,
+      chatModel: 'mistral-large-latest',
+      visionModel: 'pixtral-large-latest',
+      audioModel: 'voxtral-mini-latest',
+      ocrModel: 'mistral-ocr-latest',
+    } as T;
+  }
+
+  if (pathname === '/api/admin/ai/test' && method === 'POST') {
+    requireAuth(['admin']);
+    return {
+      ok: false,
+      configured: false,
+      mode: 'local_fallback',
+      latencyMs: 0,
+      baseUrl: 'https://api.mistral.ai',
+      chatModel: 'mistral-large-latest',
+      visionModel: 'pixtral-large-latest',
+      audioModel: 'voxtral-mini-latest',
+      code: 'OFFLINE_MODE',
+      messageFa: 'سامانه در حالت آفلاین قرار دارد؛ آزمون اتصال زنده Mistral AI پس از اتصال به سرور در دسترس است.',
+      messageEn: 'Application is offline. Live Mistral AI connection test is available once connected to the server.',
+    } as T;
+  }
+
   if (pathname === '/api/ai/extract-equipment' && method === 'POST') {
     requireAuth(['admin', 'operator']);
     const target = (body.target as 'general' | 'detailed') || 'general';
@@ -8485,7 +8517,7 @@ async function handleStaticApiRequestInner<T>(
       throw new StaticEngineError(errMsg('داده‌ای برای تحلیل ارسال نشده است', 'No input data provided for extraction'), 400);
     }
     const result = extractEquipmentOffline({ target, mode, textData, base64Data, mimeType });
-    return { result } as T;
+    return { result, engine: 'local' } as T;
   }
 
   if (pathname === '/api/ai/assistant' && method === 'POST') {
@@ -8513,7 +8545,7 @@ async function handleStaticApiRequestInner<T>(
       question,
       lang,
     );
-    return result as T;
+    return { ...result, engine: 'local', model: 'local-deterministic', toolsUsed: [] } as T;
   }
 
   if (pathname === '/api/ai/analyze-warehouse' && method === 'POST') {
@@ -8536,7 +8568,7 @@ async function handleStaticApiRequestInner<T>(
       },
       lang,
     );
-    return result as T;
+    return { ...result, engine: 'local', model: 'local-deterministic' } as T;
   }
 
   if (pathname === '/api/ai/classify-item' && method === 'POST') {
@@ -8549,7 +8581,7 @@ async function handleStaticApiRequestInner<T>(
       throw new StaticEngineError(errMsg('شرح کالا برای دسته‌بندی الزامی است', 'Item description is required for classification'), 400);
     }
     const classification = classifyItemLocally(description, size, itemCode, lang);
-    return { classification } as T;
+    return { classification, engine: 'local', model: 'local-deterministic' } as T;
   }
 
   // ---------------- AUDIT & BACKUP ----------------

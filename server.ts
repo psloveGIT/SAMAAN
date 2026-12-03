@@ -10,8 +10,21 @@ import express from 'express';
 import type { Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
-import type { Content, FunctionDeclaration, Part } from '@google/genai';
+import {
+  callMistralChat,
+  callMistralOcr,
+  callMistralVision,
+  extractJsonFromMistralText,
+  getMistralConfig,
+  getMistralPublicStatus,
+  MAX_TOOL_CALL_ITERATIONS,
+  MistralServiceError,
+  runMistralToolLoop,
+  testMistralConnection,
+  transcribeAudioWithMistral,
+  type MistralChatMessage,
+  type MistralToolDefinition,
+} from './src/server/mistralService.ts';
 import {
   appUserToAuthenticatedUser,
   appUserToStoredUser,
@@ -184,7 +197,12 @@ import {
   type SearchWarehouseItemsParams,
   type WarehouseQueryDb,
 } from './src/shared/warehouseQueryTools.ts';
-import { extractEntitySubjectFromQuestion } from './src/shared/localAiEngine.ts';
+import {
+  answerLocalWarehouseQuestion,
+  classifyItemLocally,
+  extractEntitySubjectFromQuestion,
+  runLocalWarehouseAnalysis,
+} from './src/shared/localAiEngine.ts';
 import { extractChemicalDatesFromTexts } from './src/shared/chemicalDates.ts';
 import { isValidDigitsOnly } from './src/shared/validation.ts';
 import {
@@ -3066,6 +3084,48 @@ async function startServer() {
           'اتصال به سرور SMTP یا ارسال ایمیل آزمایشی با خطا مواجه شد. تنظیمات هاست، پورت و رمز عبور را بررسی کنید.',
           'Failed to connect to SMTP server or deliver test email. Verify host, port, and credentials.',
         ),
+      });
+    }
+  });
+
+  // ---------------- SUPERUSER MISTRAL AI STATUS & CONNECTION TEST ----------------
+  app.get('/api/admin/ai/status', requireSuperuser, (_req: AuthedRequest, res: Response) => {
+    res.json(getMistralPublicStatus());
+  });
+
+  app.post('/api/admin/ai/test', requireSuperuser, otpIpLimiter, async (req: AuthedRequest, res: Response) => {
+    try {
+      const result = await testMistralConnection({ timeoutMs: 12000 });
+      store.addAudit({
+        user: sanitizeUser(req.currentUser!),
+        action: 'ADMIN_AI_CONNECTION_TEST',
+        scope: 'auth',
+        targetId: req.user!.id,
+        summary: result.ok
+          ? `آزمون موفق اتصال Mistral AI (${result.latencyMs}ms · مدل چت: ${result.chatModel})`
+          : `آزمون اتصال Mistral AI ناموفق (${result.code || 'ERROR'})`,
+      });
+      store.saveImmediate();
+      res.json(result);
+    } catch (err) {
+      const statusInfo = getMistralPublicStatus();
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.json({
+        ok: false,
+        configured: statusInfo.configured,
+        mode: statusInfo.mode,
+        latencyMs: 0,
+        baseUrl: statusInfo.baseUrl,
+        chatModel: statusInfo.chatModel,
+        visionModel: statusInfo.visionModel,
+        audioModel: statusInfo.audioModel,
+        code: mapped?.code || 'MISTRAL_TEST_FAILED',
+        messageFa:
+          mapped?.messageFa ||
+          'آزمون اتصال به سرویس Mistral AI با خطا مواجه شد. لطفاً تنظیمات سرور را بررسی کنید.',
+        messageEn:
+          mapped?.messageEn ||
+          'Mistral AI connectivity test failed. Please verify server environment settings.',
       });
     }
   });
@@ -10751,9 +10811,19 @@ async function startServer() {
       res.status(400).json({ error: errMsg(req, 'داده‌ای برای تحلیل ارسال نشده است', 'No input data provided for extraction') });
       return;
     }
+    if (base64Data && base64Data.length > 22_000_000) {
+      res.status(413).json({
+        error: errMsg(
+          req,
+          'حجم فایل ارسالی بیش از سقف مجاز (۱۵ مگابایت) است.',
+          'Uploaded file payload exceeds the 15MB limit.',
+        ),
+      });
+      return;
+    }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
@@ -10761,129 +10831,86 @@ async function startServer() {
         base64Data,
         mimeType,
       });
-      res.json({ result: offlineResult });
+      res.json({ result: offlineResult, engine: 'local' });
       return;
     }
 
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
-      });
-
       const outLang = lang === 'en' ? 'en' : 'fa';
       const systemInstruction =
         target === 'general'
-          ? `You are a warehouse data-entry extraction assistant for an industrial power-plant warehouse system (SAMAAN). Extract general shipment header fields and package line items accurately from the provided ${mode || 'input'}. Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions must be numeric in meters. Vehicle license plate should follow Iranian plate text like "60 ایران 985 ع 14" when recognizable. For packageType, use ${outLang === 'fa' ? 'strictly Persian terms (e.g. صندوق چوبی, جعبه مشبک, پالت, باندل, کارتن)' : 'strictly English terms (e.g. Wooden Box, Crate, Pallet, Bundle, Carton)'}.`
-          : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Extract equipment items (itemNo, description, generalDescription, size, itemCode, mtoRef, packingQty, countingUnit, remarks/notes, shipmentNo, packageNo) accurately from the provided ${mode || 'input'}. Omit fields not present rather than guessing fake IDs.`;
+          ? `You are a warehouse data-entry extraction assistant for an industrial power-plant warehouse system (SAMAAN). Return ONLY a valid JSON object matching { "header": { "packingListNo", "arrivalDate", "supplier", "dispatchLocation", "employerEntryMinutesNo", "mapnaEntryMinutesNo", "releaseNo", "releaseDate", "billOfLadingNo", "vehicleNo", "weighbridgeWeight", "freightCost", "driverName", "opiInvitationNo", "opiInvitationDate", "island", "system", "subSystem", "unit" }, "packages": [{ "packageNo", "packageType", "itemCount", "itemDescription", "grossWeight", "netWeight", "lengthCm", "widthCm", "heightCm" }], "transcript": "" }. Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions must be numeric in meters. Vehicle license plate should follow Iranian plate text like "60 ایران 985 ع 14" when recognizable. For packageType, use ${outLang === 'fa' ? 'strictly Persian terms (e.g. صندوق چوبی, جعبه مشبک, پالت, باندل, کارتن)' : 'strictly English terms (e.g. Wooden Box, Crate, Pallet, Bundle, Carton)'}.`
+          : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Return ONLY a valid JSON object matching { "shipmentNo": "", "packageNo": "", "transcript": "", "items": [{ "itemNo", "generalDescription", "description", "size", "itemCode", "mtoRef", "packingQty", "actualQty", "damagedQty", "countingUnit", "notes" }] }. Omit or leave empty fields not present rather than guessing fake IDs.`;
 
-      const generalSchema = {
-        type: Type.OBJECT,
-        properties: {
-          header: {
-            type: Type.OBJECT,
-            properties: {
-              packingListNo: { type: Type.STRING },
-              arrivalDate: { type: Type.STRING },
-              supplier: { type: Type.STRING },
-              dispatchLocation: { type: Type.STRING },
-              employerEntryMinutesNo: { type: Type.STRING },
-              mapnaEntryMinutesNo: { type: Type.STRING },
-              releaseNo: { type: Type.STRING },
-              releaseDate: { type: Type.STRING },
-              billOfLadingNo: { type: Type.STRING },
-              vehicleNo: { type: Type.STRING },
-              weighbridgeWeight: { type: Type.NUMBER },
-              freightCost: { type: Type.NUMBER },
-              driverName: { type: Type.STRING },
-              opiInvitationNo: { type: Type.STRING },
-              opiInvitationDate: { type: Type.STRING },
-              island: { type: Type.STRING },
-              system: { type: Type.STRING },
-              subSystem: { type: Type.STRING },
-              unit: { type: Type.STRING },
-            },
-          },
-          packages: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                packageNo: { type: Type.STRING },
-                packageType: { type: Type.STRING },
-                itemCount: { type: Type.INTEGER },
-                itemDescription: { type: Type.STRING },
-                grossWeight: { type: Type.NUMBER },
-                netWeight: { type: Type.NUMBER },
-                lengthCm: { type: Type.NUMBER },
-                widthCm: { type: Type.NUMBER },
-                heightCm: { type: Type.NUMBER },
-              },
-            },
-          },
-          transcript: { type: Type.STRING },
-        },
-      };
+      const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
+      let rawModelText = '';
+      let transcriptText = '';
 
-      const detailedSchema = {
-        type: Type.OBJECT,
-        properties: {
-          shipmentNo: { type: Type.STRING },
-          packageNo: { type: Type.STRING },
-          transcript: { type: Type.STRING },
-          items: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                itemNo: { type: Type.STRING },
-                generalDescription: { type: Type.STRING },
-                description: { type: Type.STRING },
-                size: { type: Type.STRING },
-                itemCode: { type: Type.STRING },
-                mtoRef: { type: Type.STRING },
-                packingQty: { type: Type.NUMBER },
-                actualQty: { type: Type.NUMBER },
-                damagedQty: { type: Type.NUMBER },
-                countingUnit: { type: Type.STRING },
-                notes: { type: Type.STRING },
-              },
-            },
-          },
-        },
-      };
-
-      const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-      if (base64Data && mimeType) {
-        parts.push({
-          inlineData: {
-            mimeType,
-            data: base64Data,
-          },
+      if (base64Data && (mode === 'voice' || cleanMime.startsWith('audio/'))) {
+        const audioBuffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ''), 'base64');
+        const transcription = await transcribeAudioWithMistral({
+          audioBuffer,
+          mimeType: cleanMime || 'audio/webm',
+          language: outLang,
         });
-      }
-      parts.push({
-        text: textData
-          ? `Extract structured ${target} warehouse equipment data from this content:\n${textData}`
-          : `Analyze the attached ${mode === 'voice' ? 'voice command audio (Persian or English)' : 'document/image'} and extract structured ${target} warehouse equipment fields in JSON format.`,
-      });
-
-      const response = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: { parts },
-        config: {
+        transcriptText = transcription.text;
+        const chatRes = await callMistralChat({
+          messages: [
+            { role: 'system', content: systemInstruction },
+            {
+              role: 'user',
+              content: `Extract structured ${target} warehouse equipment data in JSON from this transcribed voice command:\n${transcriptText}`,
+            },
+          ],
+          responseFormat: 'json_object',
+          temperature: 0.1,
+        });
+        rawModelText = chatRes.content;
+      } else if (base64Data && cleanMime.startsWith('image/')) {
+        const visionRes = await callMistralVision({
           systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: target === 'general' ? generalSchema : detailedSchema,
-        },
-      });
+          images: [{ mimeType: cleanMime, base64Data }],
+          prompt: `Analyze the attached warehouse packing list / equipment document image and return structured ${target} fields strictly as JSON.`,
+          responseFormat: 'json_object',
+          temperature: 0.1,
+        });
+        rawModelText = visionRes.content;
+      } else if (base64Data && cleanMime === 'application/pdf') {
+        const ocrRes = await callMistralOcr({
+          mimeType: 'application/pdf',
+          base64Data,
+        });
+        const extractedDocText = (ocrRes.fullMarkdown || textData || '').slice(0, 48000);
+        const chatRes = await callMistralChat({
+          messages: [
+            { role: 'system', content: systemInstruction },
+            {
+              role: 'user',
+              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this OCR document text:\n${extractedDocText}`,
+            },
+          ],
+          responseFormat: 'json_object',
+          temperature: 0.1,
+        });
+        rawModelText = chatRes.content;
+      } else {
+        const boundedText = String(textData || '').slice(0, 48000);
+        const chatRes = await callMistralChat({
+          messages: [
+            { role: 'system', content: systemInstruction },
+            {
+              role: 'user',
+              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this content:\n${boundedText}`,
+            },
+          ],
+          responseFormat: 'json_object',
+          temperature: 0.1,
+        });
+        rawModelText = chatRes.content;
+      }
 
-      const rawJson = (response.text || '{}').trim();
-      const parsed = JSON.parse(rawJson) as {
+      const parsed = extractJsonFromMistralText<{
+        transcript?: string;
         items?: Array<{
           description?: string;
           generalDescription?: string;
@@ -10892,7 +10919,12 @@ async function startServer() {
           chemicalType?: string;
           notes?: string;
         }>;
-      };
+      }>(rawModelText);
+
+      if (transcriptText && !parsed.transcript) {
+        parsed.transcript = transcriptText;
+      }
+
       if (target === 'detailed' && Array.isArray(parsed.items)) {
         parsed.items = parsed.items.map((it) => {
           const inferred = !it.itemCategory
@@ -10907,7 +10939,7 @@ async function startServer() {
           };
         });
       }
-      res.json({ result: parsed });
+      res.json({ result: parsed, engine: 'mistral' });
     } catch {
       const offlineResult = extractEquipmentOffline({
         target,
@@ -10916,7 +10948,7 @@ async function startServer() {
         base64Data,
         mimeType,
       });
-      res.json({ result: offlineResult });
+      res.json({ result: offlineResult, engine: 'local' });
     }
   });
 
@@ -10960,217 +10992,205 @@ async function startServer() {
     };
   }
 
-  function createGeminiClient(apiKey: string) {
-    return new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          'User-Agent': 'aistudio-build',
-        },
-      },
-    });
-  }
-
-  async function callGeminiWithRetry<T>(fn: () => Promise<T>, maxAttempts = 3): Promise<T> {
-    let lastErr: unknown;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        return await fn();
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|DEADLINE_EXCEEDED|timeout/i.test(msg);
-        if (!isTransient || attempt === maxAttempts) {
-          throw err;
-        }
-        const delayMs = attempt === 1 ? 650 : 1500;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
-    throw lastErr;
-  }
-
-  const WAREHOUSE_AI_TOOLS: FunctionDeclaration[] = [
+  const WAREHOUSE_AI_TOOLS: MistralToolDefinition[] = [
     {
-      name: 'search_warehouse_items',
-      description:
-        'Search power-plant warehouse items across Detailed Equipment, General Equipment, and In-Transit records. Supports bilingual Persian/English queries, pipe/valve sizes (e.g., 8", 8 inch, DN200, 1/2"), item codes, packing lists, suppliers, islands, systems, storage locations, categories, and stock/alert status filters. Returns EXACT aggregated stock totals grouped by counting unit across ALL matching rows (mainWarehouseStock, contractorStock, totalSiteStock, packingQty, actualQty, shortage, damagedQty) plus top matching rows and closestSuggestions when 0 exact rows match.',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          query: {
-            type: Type.STRING,
-            description:
-              'Free-text item search query such as "Pipe 8\\"", "Gate Valve DN100", "Cable 3x120", "لوله ۸ اینچ", or item description keywords.',
-          },
-          size: {
-            type: Type.STRING,
-            description: 'Optional explicit size filter such as "8\\"", "DN200", "4 inch", "1/2\\"".',
-          },
-          itemCode: {
-            type: Type.STRING,
-            description: 'Optional item code / tag / part number filter.',
-          },
-          packingListNo: {
-            type: Type.STRING,
-            description: 'Optional packing list / shipment number filter.',
-          },
-          supplier: {
-            type: Type.STRING,
-            description: 'Optional supplier/vendor name filter.',
-          },
-          island: {
-            type: Type.STRING,
-            description: 'Optional plant island filter (e.g., GT, ST, HRSG, BOP, Electrical).',
-          },
-          system: {
-            type: Type.STRING,
-            description: 'Optional system or sub-system filter.',
-          },
-          storageLocation: {
-            type: Type.STRING,
-            description: 'Optional warehouse shed / storage location filter.',
-          },
-          itemCategory: {
-            type: Type.STRING,
-            enum: ['special_tools', 'chemicals', 'spare_parts'],
-            description: 'Optional specialized item category filter. Omit if not filtering by category.',
-          },
-          statusFilter: {
-            type: Type.STRING,
-            enum: ['all', 'in_stock', 'main_stock', 'contractor_stock', 'shortage', 'damaged', 'open_mer', 'open_rep', 'opi_pending'],
-            description: 'Optional operational status filter.',
-          },
-          scope: {
-            type: Type.STRING,
-            enum: ['all', 'detailed', 'general', 'transit'],
-            description: 'Which warehouse section(s) to search. Defaults to "all".',
-          },
-          limit: {
-            type: Type.NUMBER,
-            description: 'Max sample item rows to return (1-50, default 20). Totals are always computed across ALL matching rows.',
+      type: 'function',
+      function: {
+        name: 'search_warehouse_items',
+        description:
+          'Search power-plant warehouse items across Detailed Equipment, General Equipment, and In-Transit records. Supports bilingual Persian/English queries, pipe/valve sizes (e.g., 8", 8 inch, DN200, 1/2"), item codes, packing lists, suppliers, islands, systems, storage locations, categories, and stock/alert status filters. Returns EXACT aggregated stock totals grouped by counting unit across ALL matching rows (mainWarehouseStock, contractorStock, totalSiteStock, packingQty, actualQty, shortage, damagedQty) plus top matching rows and closestSuggestions when 0 exact rows match.',
+        parameters: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'string',
+              description:
+                'Free-text item search query such as "Pipe 8\\"", "Gate Valve DN100", "Cable 3x120", "لوله ۸ اینچ", or item description keywords.',
+            },
+            size: {
+              type: 'string',
+              description: 'Optional explicit size filter such as "8\\"", "DN200", "4 inch", "1/2\\"".',
+            },
+            itemCode: {
+              type: 'string',
+              description: 'Optional item code / tag / part number filter.',
+            },
+            packingListNo: {
+              type: 'string',
+              description: 'Optional packing list / shipment number filter.',
+            },
+            supplier: {
+              type: 'string',
+              description: 'Optional supplier/vendor name filter.',
+            },
+            island: {
+              type: 'string',
+              description: 'Optional plant island filter (e.g., GT, ST, HRSG, BOP, Electrical).',
+            },
+            system: {
+              type: 'string',
+              description: 'Optional system or sub-system filter.',
+            },
+            storageLocation: {
+              type: 'string',
+              description: 'Optional warehouse shed / storage location filter.',
+            },
+            itemCategory: {
+              type: 'string',
+              enum: ['special_tools', 'chemicals', 'spare_parts'],
+              description: 'Optional specialized item category filter. Omit if not filtering by category.',
+            },
+            statusFilter: {
+              type: 'string',
+              enum: ['all', 'in_stock', 'main_stock', 'contractor_stock', 'shortage', 'damaged', 'open_mer', 'open_rep', 'opi_pending'],
+              description: 'Optional operational status filter.',
+            },
+            scope: {
+              type: 'string',
+              enum: ['all', 'detailed', 'general', 'transit'],
+              description: 'Which warehouse section(s) to search. Defaults to "all".',
+            },
+            limit: {
+              type: 'number',
+              description: 'Max sample item rows to return (1-50, default 20). Totals are always computed across ALL matching rows.',
+            },
           },
         },
       },
     },
     {
-      name: 'get_warehouse_overview',
-      description:
-        'Get complete live warehouse overview KPIs: unique packings, unique packages, general/detailed/transit row counts, gross/net weight in tons, total freight cost, shortages, damages, open MER/REP, pending OPI, expiring chemicals (<30 days), stock row counts, special categories, and official document counts.',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {},
-      },
-    },
-    {
-      name: 'get_packing_list_details',
-      description:
-        'Retrieve a complete 360-degree report for a specific packing list number across General packages, Detailed items (with unit-grouped stock totals), In-Transit status, weights, shortages/MER/REP, and all linked official documents (Site Entry, OPI, OSDR, GCV, MIV/SMR, Substitutions).',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          packingListNo: {
-            type: Type.STRING,
-            description: 'Exact or partial packing list / shipment number.',
-          },
+      type: 'function',
+      function: {
+        name: 'get_warehouse_overview',
+        description:
+          'Get complete live warehouse overview KPIs: unique packings, unique packages, general/detailed/transit row counts, gross/net weight in tons, total freight cost, shortages, damages, open MER/REP, pending OPI, expiring chemicals (<30 days), stock row counts, special categories, and official document counts.',
+        parameters: {
+          type: 'object',
+          properties: {},
         },
-        required: ['packingListNo'],
       },
     },
     {
-      name: 'aggregate_warehouse_by_field',
-      description:
-        'Run a GROUP BY analytical breakdown of the warehouse by island, supplier, system, subSystem, unit, storageLocation, generalDescription, itemCategory, countingUnit, overallStatus (for transit), arrivalMonth, or arrivalYear.',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          groupBy: {
-            type: Type.STRING,
-            enum: [
-              'island',
-              'supplier',
-              'system',
-              'subSystem',
-              'unit',
-              'storageLocation',
-              'generalDescription',
-              'itemCategory',
-              'countingUnit',
-              'overallStatus',
-              'arrivalMonth',
-              'arrivalYear',
-            ],
-            description: 'Field to group records by.',
+      type: 'function',
+      function: {
+        name: 'get_packing_list_details',
+        description:
+          'Retrieve a complete 360-degree report for a specific packing list number across General packages, Detailed items (with unit-grouped stock totals), In-Transit status, weights, shortages/MER/REP, and all linked official documents (Site Entry, OPI, OSDR, GCV, MIV/SMR, Substitutions).',
+        parameters: {
+          type: 'object',
+          properties: {
+            packingListNo: {
+              type: 'string',
+              description: 'Exact or partial packing list / shipment number.',
+            },
           },
-          scope: {
-            type: Type.STRING,
-            enum: ['detailed', 'general', 'transit'],
-            description: 'Table to aggregate. Use "general" for weights/freight, "transit" for overallStatus, "detailed" for stock/shortages/locations.',
-          },
-          island: { type: Type.STRING, description: 'Optional island filter.' },
-          supplier: { type: Type.STRING, description: 'Optional supplier filter.' },
-          system: { type: Type.STRING, description: 'Optional system filter.' },
-          year: { type: Type.STRING, description: 'Optional arrival year filter (e.g., "1403" or "2024").' },
-          sortBy: {
-            type: Type.STRING,
-            enum: ['rows', 'mainStockRows', 'contractorStockRows', 'shortageRows', 'damagedRows', 'grossWeight', 'netWeight', 'freightCost'],
-            description: 'Metric to sort groups descending by.',
-          },
-          limit: { type: Type.NUMBER, description: 'Max groups to return (default 15, max 30).' },
+          required: ['packingListNo'],
         },
-        required: ['groupBy'],
       },
     },
     {
-      name: 'query_operational_alerts',
-      description:
-        'List active operational alerts or special equipment groups: shortages, damaged items, open MER, open REP, pending OPI, expiring chemicals (within N days), special tools, spare parts, chemicals, or in-transit shipments by status.',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          alertType: {
-            type: Type.STRING,
-            enum: [
-              'shortages',
-              'damaged',
-              'open_mer',
-              'open_rep',
-              'opi_pending',
-              'expiring_chemicals',
-              'special_tools',
-              'spare_parts',
-              'chemicals',
-              'transit_shipping',
-              'transit_inspection',
-              'transit_arrived',
-            ],
-            description: 'Type of alert or operational list to retrieve.',
+      type: 'function',
+      function: {
+        name: 'aggregate_warehouse_by_field',
+        description:
+          'Run a GROUP BY analytical breakdown of the warehouse by island, supplier, system, subSystem, unit, storageLocation, generalDescription, itemCategory, countingUnit, overallStatus (for transit), arrivalMonth, or arrivalYear.',
+        parameters: {
+          type: 'object',
+          properties: {
+            groupBy: {
+              type: 'string',
+              enum: [
+                'island',
+                'supplier',
+                'system',
+                'subSystem',
+                'unit',
+                'storageLocation',
+                'generalDescription',
+                'itemCategory',
+                'countingUnit',
+                'overallStatus',
+                'arrivalMonth',
+                'arrivalYear',
+              ],
+              description: 'Field to group records by.',
+            },
+            scope: {
+              type: 'string',
+              enum: ['detailed', 'general', 'transit'],
+              description: 'Table to aggregate. Use "general" for weights/freight, "transit" for overallStatus, "detailed" for stock/shortages/locations.',
+            },
+            island: { type: 'string', description: 'Optional island filter.' },
+            supplier: { type: 'string', description: 'Optional supplier filter.' },
+            system: { type: 'string', description: 'Optional system filter.' },
+            year: { type: 'string', description: 'Optional arrival year filter (e.g., "1403" or "2024").' },
+            sortBy: {
+              type: 'string',
+              enum: ['rows', 'mainStockRows', 'contractorStockRows', 'shortageRows', 'damagedRows', 'grossWeight', 'netWeight', 'freightCost'],
+              description: 'Metric to sort groups descending by.',
+            },
+            limit: { type: 'number', description: 'Max groups to return (default 15, max 30).' },
           },
-          island: { type: Type.STRING, description: 'Optional island filter.' },
-          supplier: { type: Type.STRING, description: 'Optional supplier filter.' },
-          days: { type: Type.NUMBER, description: 'Window in days for expiring_chemicals (default 30).' },
-          limit: { type: Type.NUMBER, description: 'Max items to return (default 20, max 40).' },
+          required: ['groupBy'],
         },
-        required: ['alertType'],
       },
     },
     {
-      name: 'search_warehouse_documents',
-      description:
-        'Search official warehouse documents: GCV receipts, MIV/SMR issuance/return vouchers, OPI invitations & minutes, Site Entry minutes, OSDR discrepancy reports, Substitution forms, Material Estimates (MTO), and Periodic Inspections.',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          docType: {
-            type: Type.STRING,
-            enum: ['all', 'gcv', 'miv', 'opi_invitation', 'opi_minutes', 'site_entry', 'osdr', 'substitution', 'material_estimate', 'periodic_inspection'],
-            description: 'Document type to search. Defaults to "all".',
+      type: 'function',
+      function: {
+        name: 'query_operational_alerts',
+        description:
+          'List active operational alerts or special equipment groups: shortages, damaged items, open MER, open REP, pending OPI, expiring chemicals (within N days), special tools, spare parts, chemicals, or in-transit shipments by status.',
+        parameters: {
+          type: 'object',
+          properties: {
+            alertType: {
+              type: 'string',
+              enum: [
+                'shortages',
+                'damaged',
+                'open_mer',
+                'open_rep',
+                'opi_pending',
+                'expiring_chemicals',
+                'special_tools',
+                'spare_parts',
+                'chemicals',
+                'transit_shipping',
+                'transit_inspection',
+                'transit_arrived',
+              ],
+              description: 'Type of alert or operational list to retrieve.',
+            },
+            island: { type: 'string', description: 'Optional island filter.' },
+            supplier: { type: 'string', description: 'Optional supplier filter.' },
+            days: { type: 'number', description: 'Window in days for expiring_chemicals (default 30).' },
+            limit: { type: 'number', description: 'Max items to return (default 20, max 40).' },
           },
-          query: {
-            type: Type.STRING,
-            description: 'Search keywords (document number, packing list number, item description, receiver, supplier).',
+          required: ['alertType'],
+        },
+      },
+    },
+    {
+      type: 'function',
+      function: {
+        name: 'search_warehouse_documents',
+        description:
+          'Search official warehouse documents: GCV receipts, MIV/SMR issuance/return vouchers, OPI invitations & minutes, Site Entry minutes, OSDR discrepancy reports, Substitution forms, Material Estimates (MTO), and Periodic Inspections.',
+        parameters: {
+          type: 'object',
+          properties: {
+            docType: {
+              type: 'string',
+              enum: ['all', 'gcv', 'miv', 'opi_invitation', 'opi_minutes', 'site_entry', 'osdr', 'substitution', 'material_estimate', 'periodic_inspection'],
+              description: 'Document type to search. Defaults to "all".',
+            },
+            query: {
+              type: 'string',
+              description: 'Search keywords (document number, packing list number, item description, receiver, supplier).',
+            },
+            limit: { type: 'number', description: 'Max documents to return (default 15).' },
           },
-          limit: { type: Type.NUMBER, description: 'Max documents to return (default 15).' },
         },
       },
     },
@@ -11282,25 +11302,22 @@ async function startServer() {
     const dbSlice = getLiveWarehouseQueryDb();
     const metrics = buildCompactWarehouseMetrics(dbSlice);
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        code: 'AI_KEY_REQUIRED',
-        error: errMsg(
-          req,
-          'کلید GEMINI_API_KEY در تنظیمات پروژه (Settings > Secrets) ثبت نشده است. پس از افزودن کلید جمنای، دستیار هوشمند به صورت زنده فعال می‌شود.',
-          'GEMINI_API_KEY is not configured in project Settings > Secrets. Add your Gemini API key there to enable live AI responses.',
-        ),
-        metrics,
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
+      const localResult = answerLocalWarehouseQuestion(dbSlice, question, activeLang);
+      res.json({
+        answer: localResult.answer,
+        metrics: localResult.metrics,
+        engine: 'local',
+        model: 'local-deterministic',
+        toolsUsed: [],
       });
       return;
     }
 
     try {
-      const ai = createGeminiClient(apiKey);
       const outLang = activeLang === 'en' ? 'English' : 'Persian (Farsi)';
-
-      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant.
+      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant powered by Mistral AI.
 You are directly connected to the live warehouse database through function-calling tools.
 
 CRITICAL OPERATING RULES:
@@ -11348,96 +11365,45 @@ CRITICAL OPERATING RULES:
         };
       }
 
-      const contents: Content[] = [];
+      const messages: MistralChatMessage[] = [{ role: 'system', content: systemInstruction }];
       if (Array.isArray(history)) {
         for (const h of history.slice(-10)) {
           const cleanText = normKey(h?.text);
           if (!cleanText) continue;
-          contents.push({
-            role: h.role === 'assistant' ? 'model' : 'user',
-            parts: [{ text: cleanText }],
+          messages.push({
+            role: h.role === 'assistant' ? 'assistant' : 'user',
+            content: cleanText,
           });
         }
       }
-      contents.push({
+      messages.push({
         role: 'user',
-        parts: [{ text: `User Question:\n${question}\n\nLIVE_PREFETCH_DATA:\n${JSON.stringify(prefetch)}` }],
+        content: `User Question:\n${question}\n\nLIVE_PREFETCH_DATA:\n${JSON.stringify(prefetch)}`,
       });
 
-      const toolsUsed: string[] = [];
-      let finalAnswer = '';
-      const MAX_TOOL_ROUNDS = 5;
-
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const response = await callGeminiWithRetry(() =>
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              tools: [{ functionDeclarations: WAREHOUSE_AI_TOOLS }],
-            },
-          }),
-        );
-
-        const modelContent = response.candidates?.[0]?.content;
-        const fnCalls = response.functionCalls;
-
-        if (fnCalls && fnCalls.length > 0 && modelContent) {
-          contents.push(modelContent);
-          const responseParts: Part[] = [];
-
-          for (const call of fnCalls) {
-            const toolName = call.name || '';
-            toolsUsed.push(toolName);
-            const toolArgs = (call.args && typeof call.args === 'object' ? call.args : {}) as Record<string, unknown>;
-            const toolOutput = executeWarehouseAiTool(dbSlice, toolName, toolArgs, activeLang);
-            responseParts.push({
-              functionResponse: {
-                id: call.id,
-                name: toolName,
-                response: toolOutput,
-              },
-            });
-          }
-
-          contents.push({
-            role: 'user',
-            parts: responseParts,
-          });
-          continue;
-        }
-
-        finalAnswer = (response.text || '').trim();
-        break;
-      }
-
-      if (!finalAnswer) {
-        const synthesis = await callGeminiWithRetry(() =>
-          ai.models.generateContent({
-            model: 'gemini-4-hydrogen',
-            contents,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            },
-          }),
-        );
-        finalAnswer = (synthesis.text || '').trim();
-      }
+      const loopResult = await runMistralToolLoop({
+        messages,
+        tools: WAREHOUSE_AI_TOOLS,
+        executeTool: (toolName, args) => executeWarehouseAiTool(dbSlice, toolName, args, activeLang),
+        maxIterations: MAX_TOOL_CALL_ITERATIONS,
+      });
 
       res.json({
-        answer: finalAnswer,
+        answer: loopResult.answer,
         metrics,
-        toolsUsed: Array.from(new Set(toolsUsed)),
+        engine: 'mistral',
+        model: loopResult.model,
+        toolsUsed: loopResult.toolsUsed,
       });
     } catch (err) {
-      res.status(502).json({
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.status(mapped?.status || 502).json({
+        code: mapped?.code || 'MISTRAL_ASSISTANT_ERROR',
+        retryable: mapped ? mapped.transient : true,
         error: errMsg(
           req,
-          `خطا در ارتباط با سرویس هوش مصنوعی: ${err instanceof Error ? err.message : 'Unknown error'}`,
-          `AI service error: ${err instanceof Error ? err.message : 'Unknown error'}`,
+          mapped?.messageFa || 'خطا در ارتباط با سرویس هوش مصنوعی Mistral AI. لطفاً مجدداً تلاش کنید.',
+          mapped?.messageEn || 'Error communicating with Mistral AI service. Please retry.',
         ),
         metrics,
       });
@@ -11451,22 +11417,19 @@ CRITICAL OPERATING RULES:
     const overview = getWarehouseOverview(dbSlice);
     const metrics = buildCompactWarehouseMetrics(dbSlice);
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        code: 'AI_KEY_REQUIRED',
-        error: errMsg(
-          req,
-          'کلید GEMINI_API_KEY در تنظیمات پروژه (Settings > Secrets) ثبت نشده است.',
-          'GEMINI_API_KEY is not configured in project Settings > Secrets.',
-        ),
-        metrics,
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
+      const localResult = runLocalWarehouseAnalysis(dbSlice, activeLang);
+      res.json({
+        analysis: localResult.analysis,
+        metrics: localResult.metrics,
+        engine: 'local',
+        model: 'local-deterministic',
       });
       return;
     }
 
     try {
-      const ai = createGeminiClient(apiKey);
       const outLang = activeLang === 'en' ? 'English' : 'Persian (Farsi)';
       const analysisContext = {
         overview,
@@ -11477,35 +11440,57 @@ CRITICAL OPERATING RULES:
         topSuppliers: aggregateWarehouseByField(dbSlice, { groupBy: 'supplier', scope: 'general', sortBy: 'grossWeight', limit: 8 }, activeLang).groups,
       };
 
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Analyze this power-plant warehouse operational snapshot and provide an executive risk briefing and priority action items in ${outLang}:\n${JSON.stringify(analysisContext)}`,
-          config: {
-            systemInstruction: `You are an industrial power-plant warehouse operations auditor for SAMAAN. Output structured JSON in ${outLang} strictly grounded in the provided live metrics and breakdowns.`,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                summary: { type: Type.STRING },
-                riskLevel: { type: Type.STRING, enum: ['low', 'medium', 'high'] },
-                priorityActions: { type: Type.ARRAY, items: { type: Type.STRING } },
-                followUpSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } },
-              },
-              required: ['summary', 'riskLevel', 'priorityActions', 'followUpSuggestions'],
-            },
+      const chatRes = await callMistralChat({
+        messages: [
+          {
+            role: 'system',
+            content: `You are an industrial power-plant warehouse operations auditor for SAMAAN. Output ONLY a valid JSON object strictly grounded in the provided live metrics and breakdowns with exact keys: { "summary": string, "riskLevel": "low" | "medium" | "high", "priorityActions": string[], "followUpSuggestions": string[] } written in ${outLang}.`,
           },
-        }),
-      );
-      const parsed = JSON.parse((response.text || '{}').trim());
-      res.json({ analysis: parsed, metrics });
+          {
+            role: 'user',
+            content: `Analyze this power-plant warehouse operational snapshot and provide an executive risk briefing and priority action items in ${outLang}:\n${JSON.stringify(analysisContext)}`,
+          },
+        ],
+        responseFormat: 'json_object',
+        temperature: 0.15,
+      });
+
+      const parsed = extractJsonFromMistralText<{
+        summary?: string;
+        riskLevel?: string;
+        priorityActions?: unknown;
+        followUpSuggestions?: unknown;
+      }>(chatRes.content);
+
+      const normalizedRisk: 'low' | 'medium' | 'high' =
+        parsed.riskLevel === 'high' || parsed.riskLevel === 'medium' || parsed.riskLevel === 'low'
+          ? parsed.riskLevel
+          : 'medium';
+
+      res.json({
+        analysis: {
+          summary: String(parsed.summary || '').trim(),
+          riskLevel: normalizedRisk,
+          priorityActions: Array.isArray(parsed.priorityActions)
+            ? parsed.priorityActions.map((x) => String(x || '').trim()).filter(Boolean)
+            : [],
+          followUpSuggestions: Array.isArray(parsed.followUpSuggestions)
+            ? parsed.followUpSuggestions.map((x) => String(x || '').trim()).filter(Boolean)
+            : [],
+        },
+        metrics,
+        engine: 'mistral',
+        model: chatRes.model,
+      });
     } catch (err) {
-      res.status(502).json({
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.status(mapped?.status || 502).json({
+        code: mapped?.code || 'MISTRAL_ANALYSIS_ERROR',
+        retryable: mapped ? mapped.transient : true,
         error: errMsg(
           req,
-          `خطا در تحلیل هوشمند انبار: ${err instanceof Error ? err.message : 'Unknown error'}`,
-          `Warehouse AI analysis error: ${err instanceof Error ? err.message : 'Unknown error'}`,
+          mapped?.messageFa || 'خطا در اجرای تحلیل هوشمند انبار با Mistral AI. لطفاً دوباره تلاش کنید.',
+          mapped?.messageEn || 'Mistral AI warehouse analysis error. Please retry.',
         ),
         metrics,
       });
@@ -11525,58 +11510,55 @@ CRITICAL OPERATING RULES:
       return;
     }
 
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        code: 'AI_KEY_REQUIRED',
-        error: errMsg(
-          req,
-          'کلید GEMINI_API_KEY در سرور تنظیم نشده است.',
-          'GEMINI_API_KEY is not configured on the server.',
-        ),
-      });
+    const activeLang: Language = lang === 'en' ? 'en' : 'fa';
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
+      const classification = classifyItemLocally(desc, size || '', itemCode || '', activeLang);
+      res.json({ classification, engine: 'local', model: 'local-deterministic' });
       return;
     }
 
     try {
-      const ai = createGeminiClient(apiKey);
-      const outLang = lang === 'en' ? 'English' : 'Persian';
-      const response = await callGeminiWithRetry(() =>
-        ai.models.generateContent({
-          model: 'gemini-4-hydrogen',
-          contents: `Classify this power-plant warehouse item:\nDescription: ${desc}\nSize: ${size || '-'}\nItem Code: ${itemCode || '-'}`,
-          config: {
-            systemInstruction: `You are a power-plant warehouse engineering classifier. Classify the equipment item into standard SAMAAN fields: generalDescription (Title Case English or concise category name), itemCategory ('special_tools' | 'chemicals' | 'spare_parts' | 'none'), chemicalType (only if chemical, else empty), countingUnit (e.g. EA, PC, SET, KG, L, M), and brief warehouse handling notes in ${outLang}.`,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: 'application/json',
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                generalDescription: { type: Type.STRING },
-                itemCategory: { type: Type.STRING, enum: ['special_tools', 'chemicals', 'spare_parts', 'none'] },
-                chemicalType: { type: Type.STRING },
-                countingUnit: { type: Type.STRING },
-                notes: { type: Type.STRING },
-              },
-              required: ['generalDescription', 'itemCategory', 'chemicalType', 'countingUnit', 'notes'],
-            },
+      const outLang = activeLang === 'en' ? 'English' : 'Persian';
+      const chatRes = await callMistralChat({
+        messages: [
+          {
+            role: 'system',
+            content: `You are a power-plant warehouse engineering classifier. Return ONLY a valid JSON object with exact keys: { "generalDescription": string (Title Case English or concise category name), "itemCategory": "special_tools" | "chemicals" | "spare_parts" | "none", "chemicalType": string (only if chemical, else ""), "countingUnit": string (e.g. EA, PC, SET, KG, L, M), "notes": string (brief warehouse handling notes in ${outLang}) }.`,
           },
-        }),
-      );
-      const parsed = JSON.parse((response.text || '{}').trim());
+          {
+            role: 'user',
+            content: `Classify this power-plant warehouse item:\nDescription: ${desc}\nSize: ${size || '-'}\nItem Code: ${itemCode || '-'}`,
+          },
+        ],
+        responseFormat: 'json_object',
+        temperature: 0.1,
+      });
+
+      const parsed = extractJsonFromMistralText<{
+        generalDescription?: string;
+        itemCategory?: string;
+        chemicalType?: string;
+        countingUnit?: string;
+        notes?: string;
+      }>(chatRes.content);
+
       if (parsed && parsed.itemCategory === 'none') {
         parsed.itemCategory = '';
       }
       if (parsed && typeof parsed.countingUnit === 'string') {
         parsed.countingUnit = normalizeCountingUnitToFa(parsed.countingUnit);
       }
-      res.json({ classification: parsed });
+      res.json({ classification: parsed, engine: 'mistral', model: chatRes.model });
     } catch (err) {
-      res.status(502).json({
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.status(mapped?.status || 502).json({
+        code: mapped?.code || 'MISTRAL_CLASSIFY_ERROR',
+        retryable: mapped ? mapped.transient : true,
         error: errMsg(
           req,
-          `خطا در دسته‌بندی هوشمند کالا: ${err instanceof Error ? err.message : 'Unknown error'}`,
-          `AI classification failed: ${err instanceof Error ? err.message : 'Unknown error'}`,
+          mapped?.messageFa || 'خطا در دسته‌بندی هوشمند کالا با Mistral AI.',
+          mapped?.messageEn || 'Mistral AI item classification failed.',
         ),
       });
     }

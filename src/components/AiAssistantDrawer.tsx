@@ -48,10 +48,13 @@ interface WarehouseAnalysis {
   followUpSuggestions: string[];
 }
 
+type AiEngineMode = 'mistral' | 'local';
+
 interface ChatMessage {
   id: string;
   role: 'user' | 'assistant' | 'error';
   text: string;
+  retryPrompt?: string;
 }
 
 export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onClose }) => {
@@ -62,7 +65,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
   const [analysis, setAnalysis] = useState<WarehouseAnalysis | null>(null);
   const [metrics, setMetrics] = useState<WarehouseAiMetrics | null>(null);
   const [analysisNotice, setAnalysisNotice] = useState<string | null>(null);
-  const [keyRequired, setKeyRequired] = useState(false);
+  const [activeEngine, setActiveEngine] = useState<AiEngineMode | null>(null);
+  const [activeModel, setActiveModel] = useState<string>('');
 
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [prompt, setPrompt] = useState('');
@@ -100,22 +104,29 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
       const res = await apiRequest<{
         analysis: WarehouseAnalysis;
         metrics: WarehouseAiMetrics;
+        engine?: AiEngineMode;
+        model?: string;
       }>('/api/ai/analyze-warehouse', {
         method: 'POST',
         body: JSON.stringify({ lang: prefs.language }),
       });
       setAnalysis(res.analysis);
       setMetrics(res.metrics);
-      setKeyRequired(false);
+      if (res.engine === 'mistral' || res.engine === 'local') {
+        setActiveEngine(res.engine);
+      }
+      if (res.model) {
+        setActiveModel(res.model);
+      }
     } catch (err) {
       if (err instanceof ApiError) {
         const m = extractMetricsFromError(err);
         if (m) setMetrics(m);
-        if (err.code === 'AI_KEY_REQUIRED' || err.status === 503) {
-          setKeyRequired(true);
-        }
         setAnalysisNotice(err.message);
       } else {
+        setAnalysisNotice(
+          isFa ? 'خطای غیرمنتظره در اجرای تحلیل هوشمند انبار.' : 'Unexpected error while running warehouse analysis.',
+        );
         notify('error', isFa ? 'خطا در اجرای تحلیل هوشمند' : 'AI analysis failed');
       }
     } finally {
@@ -123,15 +134,10 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
     }
   };
 
-  const handleSendQuestion = async (rawQuestion?: string) => {
+  const handleSendQuestion = async (rawQuestion?: string, retryErrorId?: string) => {
     const text = (rawQuestion ?? prompt).trim();
     if (!text || sending) return;
 
-    const userMsg: ChatMessage = {
-      id: `${Date.now()}-u`,
-      role: 'user',
-      text,
-    };
     const nextHistory = [
       ...messages
         .filter((m) => m.role === 'user' || m.role === 'assistant')
@@ -142,14 +148,25 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
         })),
     ];
 
-    setMessages((prev) => [...prev, userMsg]);
-    if (!rawQuestion) setPrompt('');
+    if (retryErrorId) {
+      setMessages((prev) => prev.filter((m) => m.id !== retryErrorId));
+    } else {
+      const userMsg: ChatMessage = {
+        id: `${Date.now()}-u`,
+        role: 'user',
+        text,
+      };
+      setMessages((prev) => [...prev, userMsg]);
+      if (!rawQuestion) setPrompt('');
+    }
     setSending(true);
 
     try {
       const res = await apiRequest<{
         answer: string;
         metrics?: WarehouseAiMetrics;
+        engine?: AiEngineMode;
+        model?: string;
       }>('/api/ai/assistant', {
         method: 'POST',
         body: JSON.stringify({
@@ -159,7 +176,12 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
         }),
       });
       if (res.metrics) setMetrics(res.metrics);
-      setKeyRequired(false);
+      if (res.engine === 'mistral' || res.engine === 'local') {
+        setActiveEngine(res.engine);
+      }
+      if (res.model) {
+        setActiveModel(res.model);
+      }
       setMessages((prev) => [
         ...prev,
         {
@@ -172,15 +194,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
       if (err instanceof ApiError) {
         const m = extractMetricsFromError(err);
         if (m) setMetrics(m);
-        if (err.code === 'AI_KEY_REQUIRED' || err.status === 503) {
-          setKeyRequired(true);
-        }
         setMessages((prev) => [
           ...prev,
           {
             id: `${Date.now()}-e`,
             role: 'error',
             text: err.message,
+            retryPrompt: text,
           },
         ]);
       } else {
@@ -190,6 +210,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
             id: `${Date.now()}-e`,
             role: 'error',
             text: isFa ? 'خطای غیرمنتظره در ارتباط با سرویس هوش مصنوعی.' : 'Unexpected AI service error.',
+            retryPrompt: text,
           },
         ]);
       }
@@ -269,9 +290,28 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
               <Sparkles className="w-4 h-4" />
             </div>
             <div className="min-w-0">
-              <h2 className="text-sm font-bold text-[var(--text-primary)] truncate">
-                {isFa ? 'دستیار و تحلیل‌گر هوشمند انبار' : 'Warehouse AI Assistant & Analyst'}
-              </h2>
+              <div className="flex flex-wrap items-center gap-2">
+                <h2 className="text-sm font-bold text-[var(--text-primary)] truncate">
+                  {isFa ? 'دستیار و تحلیل‌گر هوشمند انبار' : 'Warehouse AI Assistant & Analyst'}
+                </h2>
+                {activeEngine && (
+                  <span
+                    data-testid="ai-engine-badge"
+                    title={activeModel || undefined}
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold shrink-0 ${
+                      activeEngine === 'mistral'
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {activeEngine === 'mistral'
+                      ? 'Mistral AI'
+                      : isFa
+                        ? 'موتور محلی'
+                        : 'Local Engine'}
+                  </span>
+                )}
+              </div>
               <p className="text-[11px] text-[var(--text-muted)] truncate">
                 {isFa
                   ? 'پرسش‌وپاسخ دقیق با جستجوی زنده در موجودی، سایزها، پکینگ‌ها و اسناد انبار'
@@ -331,28 +371,32 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
               </button>
             </div>
 
-            {keyRequired && (
-              <div className="rounded-lg border border-[var(--status-warning)]/40 bg-[var(--status-warning-bg)] px-3 py-2.5 text-xs text-[var(--status-warning)] flex items-start gap-2">
-                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <div className="font-semibold">
-                    {isFa
-                      ? 'کلید هوش مصنوعی جمنای (GEMINI_API_KEY) در سرور تنظیم نشده است'
-                      : 'Gemini API Key (GEMINI_API_KEY) Not Configured'}
-                  </div>
-                  <p className="text-[11px] opacity-90">
-                    {analysisNotice ||
-                      (isFa
-                        ? 'برای فعال‌سازی کامل دستیار هوشمند جمنای، متغیر GEMINI_API_KEY را در بخش تنظیمات پروژه (Settings > Secrets) ثبت کنید. آمار زنده زیر مستقیماً از پایگاه داده محاسبه شده است.'
-                        : 'To enable live Gemini AI answers, configure GEMINI_API_KEY in project Settings > Secrets. Live operational metrics below are computed directly from the database.')}
-                  </p>
-                </div>
+            {activeEngine === 'local' && (
+              <div
+                data-testid="ai-local-mode-notice"
+                className="rounded-lg border border-[var(--status-warning)]/35 bg-[var(--status-warning-bg)] px-3 py-2 text-[11px] text-[var(--status-warning)] flex items-start gap-2"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  {isFa
+                    ? 'دستیار اکنون با «موتور محلی» مستقیم روی پایگاه داده پاسخ می‌دهد. برای فعال‌سازی تحلیل زبانی زنده Mistral AI، متغیر MISTRAL_API_KEY را در تنظیمات سرور ثبت کنید.'
+                    : 'Assistant is currently answering via the Local Deterministic Engine directly from the live database. Configure MISTRAL_API_KEY on the server to enable live Mistral AI reasoning.'}
+                </span>
               </div>
             )}
 
-            {!keyRequired && analysisNotice && (
-              <div className="rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3 py-2 text-xs text-[var(--status-danger)]">
-                {analysisNotice}
+            {analysisNotice && (
+              <div className="rounded-lg border border-[var(--status-danger)]/40 bg-[var(--status-danger-bg)] px-3 py-2 text-xs text-[var(--status-danger)] flex flex-wrap items-center justify-between gap-2">
+                <span>{analysisNotice}</span>
+                <button
+                  type="button"
+                  onClick={() => void handleAnalyzeWarehouse()}
+                  disabled={analyzing}
+                  className="px-2.5 py-1 rounded-md border border-[var(--status-danger)]/40 hover:bg-[var(--status-danger)]/10 text-[11px] font-semibold flex items-center gap-1 transition-colors disabled:opacity-50"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                </button>
               </div>
             )}
 
@@ -487,6 +531,23 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
                   )}
                   {m.role === 'assistant' ? (
                     <MarkdownMessage text={m.text} />
+                  ) : m.role === 'error' ? (
+                    <div className="flex-1 min-w-0 space-y-2">
+                      <div dir="auto" className="whitespace-pre-wrap break-words">
+                        {m.text}
+                      </div>
+                      {m.retryPrompt && (
+                        <button
+                          type="button"
+                          disabled={sending}
+                          onClick={() => void handleSendQuestion(m.retryPrompt, m.id)}
+                          className="px-2.5 py-1 rounded-md border border-[var(--status-danger)]/40 hover:bg-[var(--status-danger)]/10 text-[11px] font-semibold inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                        >
+                          <RefreshCw className="w-3 h-3" />
+                          <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                        </button>
+                      )}
+                    </div>
                   ) : (
                     <div dir="auto" className="whitespace-pre-wrap break-words flex-1 min-w-0">
                       {m.text}

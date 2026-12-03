@@ -224,6 +224,8 @@ function notifyIfMutated(url: string, options: RequestInit): void {
   if (
     url.startsWith('/api/auth/') ||
     url.startsWith('/api/ai/') ||
+    url.startsWith('/api/admin/ai/') ||
+    url.startsWith('/api/admin/email/') ||
     url.startsWith('/api/history/') ||
     url.startsWith('/api/sync/')
   ) {
@@ -277,7 +279,7 @@ function getTimeoutMs(url: string): number {
   ) {
     return 180000;
   }
-  if (url.startsWith('/api/ai/')) {
+  if (url.startsWith('/api/ai/') || url.startsWith('/api/admin/ai/')) {
     return 60000;
   }
   return 20000;
@@ -287,7 +289,7 @@ export async function apiRequest<T>(
   url: string,
   options: RequestInit = {},
 ): Promise<T> {
-  const isAiRoute = url.startsWith('/api/ai/');
+  const isAiRoute = url.startsWith('/api/ai/') || url.startsWith('/api/admin/ai/');
   const isSyncRoute = url.startsWith('/api/sync/');
   const method = (options.method || 'GET').toUpperCase();
   const isBulkCategoryMutation =
@@ -561,5 +563,42 @@ export async function hydrateOperationalRefs(
       includeDetailedForPackings: Boolean(params.includeDetailedForPackings),
     }),
     signal,
+  });
+}
+
+export interface AdminAiStatusResponse {
+  configured: boolean;
+  mode: 'mistral' | 'local_fallback';
+  baseUrl: string;
+  baseUrlInvalid?: boolean;
+  chatModel: string;
+  visionModel: string;
+  audioModel: string;
+  ocrModel?: string;
+}
+
+export interface AdminAiTestResponse {
+  ok: boolean;
+  configured: boolean;
+  mode: 'mistral' | 'local_fallback';
+  latencyMs: number;
+  baseUrl: string;
+  chatModel: string;
+  visionModel: string;
+  audioModel: string;
+  availableModelsCount?: number;
+  code?: string;
+  messageFa: string;
+  messageEn: string;
+}
+
+export async function fetchAdminAiStatus(): Promise<AdminAiStatusResponse> {
+  return apiRequest<AdminAiStatusResponse>('/api/admin/ai/status');
+}
+
+export async function testAdminAiConnection(): Promise<AdminAiTestResponse> {
+  return apiRequest<AdminAiTestResponse>('/api/admin/ai/test', {
+    method: 'POST',
+    body: JSON.stringify({}),
   });
 }

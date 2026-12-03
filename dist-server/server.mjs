@@ -10,7 +10,713 @@ import dotenv from "dotenv";
 import express from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
-import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
+
+// src/server/mistralService.ts
+var DEFAULT_MISTRAL_BASE_URL = "https://api.mistral.ai";
+var DEFAULT_MISTRAL_CHAT_MODEL = "mistral-large-latest";
+var DEFAULT_MISTRAL_VISION_MODEL = "pixtral-large-latest";
+var DEFAULT_MISTRAL_AUDIO_MODEL = "voxtral-mini-latest";
+var DEFAULT_MISTRAL_OCR_MODEL = "mistral-ocr-latest";
+var MAX_TOOL_CALL_ITERATIONS = 4;
+var MistralServiceError = class extends Error {
+  constructor(opts) {
+    super(opts.messageEn);
+    this.name = "MistralServiceError";
+    this.status = opts.status;
+    this.code = opts.code;
+    this.messageFa = opts.messageFa;
+    this.messageEn = opts.messageEn;
+    this.transient = Boolean(opts.transient);
+  }
+};
+function validateMistralBaseUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) {
+    return { url: DEFAULT_MISTRAL_BASE_URL, invalid: false };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return { url: DEFAULT_MISTRAL_BASE_URL, invalid: true };
+    }
+    if (!parsed.hostname) {
+      return { url: DEFAULT_MISTRAL_BASE_URL, invalid: true };
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return {
+      url: `${parsed.origin}${cleanPath}`,
+      invalid: false
+    };
+  } catch {
+    return { url: DEFAULT_MISTRAL_BASE_URL, invalid: true };
+  }
+}
+function getMistralConfig(env = process.env) {
+  const apiKey = String(env.MISTRAL_API_KEY || "").trim();
+  const baseCheck = validateMistralBaseUrl(env.MISTRAL_BASE_URL);
+  return {
+    apiKey,
+    configured: apiKey.length > 0,
+    baseUrl: baseCheck.url,
+    baseUrlInvalid: baseCheck.invalid,
+    chatModel: String(env.MISTRAL_CHAT_MODEL || "").trim() || DEFAULT_MISTRAL_CHAT_MODEL,
+    visionModel: String(env.MISTRAL_VISION_MODEL || "").trim() || DEFAULT_MISTRAL_VISION_MODEL,
+    audioModel: String(env.MISTRAL_AUDIO_MODEL || "").trim() || DEFAULT_MISTRAL_AUDIO_MODEL,
+    ocrModel: String(env.MISTRAL_OCR_MODEL || "").trim() || DEFAULT_MISTRAL_OCR_MODEL
+  };
+}
+function getMistralPublicStatus(env = process.env) {
+  const cfg = getMistralConfig(env);
+  return {
+    configured: cfg.configured,
+    mode: cfg.configured ? "mistral" : "local_fallback",
+    baseUrl: cfg.baseUrl,
+    baseUrlInvalid: cfg.baseUrlInvalid,
+    chatModel: cfg.chatModel,
+    visionModel: cfg.visionModel,
+    audioModel: cfg.audioModel,
+    ocrModel: cfg.ocrModel
+  };
+}
+function stripHtmlAndSecrets(raw) {
+  const text = String(raw || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [REDACTED]").replace(/\s+/g, " ").trim();
+  return text.slice(0, 220);
+}
+function isLikelyHtmlPayload(raw) {
+  return /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<title[\s>]/i.test(raw);
+}
+function sanitizeMistralError(status, rawBody) {
+  const body = String(rawBody || "");
+  let providerMsg = "";
+  if (body && !isLikelyHtmlPayload(body)) {
+    try {
+      const parsed = JSON.parse(body);
+      if (typeof parsed.message === "string") {
+        providerMsg = parsed.message;
+      } else if (typeof parsed.error === "string") {
+        providerMsg = parsed.error;
+      } else if (parsed.error && typeof parsed.error.message === "string") {
+        providerMsg = parsed.error.message;
+      } else if (typeof parsed.detail === "string") {
+        providerMsg = parsed.detail;
+      } else if (Array.isArray(parsed.detail) && parsed.detail[0]?.msg) {
+        providerMsg = parsed.detail[0].msg;
+      }
+    } catch {
+      providerMsg = "";
+    }
+  }
+  const safeDetail = providerMsg ? stripHtmlAndSecrets(providerMsg) : "";
+  if (status === 401) {
+    return new MistralServiceError({
+      status: 401,
+      code: "MISTRAL_UNAUTHORIZED",
+      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0645\u0642\u062F\u0627\u0631 \u06A9\u0644\u06CC\u062F \u0631\u0627 \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0633\u0631\u0648\u0631 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Invalid or expired MISTRAL_API_KEY. Please verify the API key in server environment settings.",
+      transient: false
+    });
+  }
+  if (status === 403) {
+    return new MistralServiceError({
+      status: 403,
+      code: "MISTRAL_FORBIDDEN",
+      messageFa: "\u062F\u0633\u062A\u0631\u0633\u06CC \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0645\u0633\u062F\u0648\u062F \u0634\u062F (\u06A9\u062F \u06F4\u06F0\u06F3). \u062F\u0631 \u0635\u0648\u0631\u062A \u0645\u062D\u062F\u0648\u062F\u06CC\u062A \u0645\u0646\u0637\u0642\u0647\u200C\u0627\u06CC \u06CC\u0627 \u0641\u0627\u06CC\u0631\u0648\u0627\u0644\u060C \u0646\u0634\u0627\u0646\u06CC MISTRAL_BASE_URL \u06CC\u0627 \u062F\u0633\u062A\u0631\u0633\u06CC \u06A9\u0644\u06CC\u062F \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Access to Mistral AI was denied (HTTP 403). Verify API key permissions or MISTRAL_BASE_URL proxy settings.",
+      transient: false
+    });
+  }
+  if (status === 404) {
+    return new MistralServiceError({
+      status: 404,
+      code: "MISTRAL_NOT_FOUND",
+      messageFa: "\u0645\u062F\u0644 \u06CC\u0627 \u0645\u0633\u06CC\u0631 \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC \u062F\u0631 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u06CC\u0627\u0641\u062A \u0646\u0634\u062F (\u06A9\u062F \u06F4\u06F0\u06F4). \u0646\u0627\u0645 \u0645\u062F\u0644\u200C\u0647\u0627 \u0648 MISTRAL_BASE_URL \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Requested Mistral AI model or endpoint was not found (HTTP 404). Verify model names and MISTRAL_BASE_URL.",
+      transient: false
+    });
+  }
+  if (status === 413) {
+    return new MistralServiceError({
+      status: 413,
+      code: "MISTRAL_PAYLOAD_TOO_LARGE",
+      messageFa: "\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u06CC\u0627 \u062F\u0627\u062F\u0647 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 \u0627\u0633\u062A (\u06A9\u062F \u06F4\u06F1\u06F3).",
+      messageEn: "The uploaded payload exceeds the Mistral AI size limit (HTTP 413).",
+      transient: false
+    });
+  }
+  if (status === 429) {
+    return new MistralServiceError({
+      status: 429,
+      code: "MISTRAL_RATE_LIMITED",
+      messageFa: "\u0633\u0647\u0645\u06CC\u0647 \u06CC\u0627 \u0633\u0642\u0641 \u0646\u0631\u062E \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC Mistral AI \u0645\u0648\u0642\u062A\u0627\u064B \u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A (\u06A9\u062F \u06F4\u06F2\u06F9). \u0644\u0637\u0641\u0627\u064B \u0686\u0646\u062F \u0644\u062D\u0638\u0647 \u062F\u06CC\u06AF\u0631 \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Mistral AI rate limit or quota reached (HTTP 429). Please retry shortly.",
+      transient: true
+    });
+  }
+  if (status >= 500) {
+    return new MistralServiceError({
+      status: 502,
+      code: "MISTRAL_UPSTREAM_ERROR",
+      messageFa: `\u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u06CC\u0633\u062A (\u06A9\u062F ${status}). \u0644\u0637\u0641\u0627\u064B \u0686\u0646\u062F \u0644\u062D\u0638\u0647 \u062F\u06CC\u06AF\u0631 \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.`,
+      messageEn: `Mistral AI service is temporarily unavailable (HTTP ${status}). Please try again shortly.`,
+      transient: true
+    });
+  }
+  return new MistralServiceError({
+    status: status || 502,
+    code: "MISTRAL_REQUEST_FAILED",
+    messageFa: safeDetail ? `\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F (\u06A9\u062F ${status}): ${safeDetail}` : `\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F (\u06A9\u062F ${status}). \u0644\u0637\u0641\u0627\u064B \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.`,
+    messageEn: safeDetail ? `Mistral AI request failed (HTTP ${status}): ${safeDetail}` : `Mistral AI request failed (HTTP ${status}). Please try again.`,
+    transient: status === 408 || status >= 500
+  });
+}
+function normalizeThrownMistralError(err) {
+  if (err instanceof MistralServiceError) {
+    return err;
+  }
+  const isAbort = Boolean(
+    err && typeof err === "object" && "name" in err && String(err.name) === "AbortError"
+  );
+  if (isAbort) {
+    return new MistralServiceError({
+      status: 504,
+      code: "MISTRAL_TIMEOUT",
+      messageFa: "\u0632\u0645\u0627\u0646 \u067E\u0627\u0633\u062E\u200C\u06AF\u0648\u06CC\u06CC \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0647 \u067E\u0627\u06CC\u0627\u0646 \u0631\u0633\u06CC\u062F. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Mistral AI request timed out. Please try again.",
+      transient: true
+    });
+  }
+  return new MistralServiceError({
+    status: 502,
+    code: "MISTRAL_NETWORK_ERROR",
+    messageFa: "\u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u0631 Mistral AI \u0628\u0631\u0642\u0631\u0627\u0631 \u0646\u0634\u062F. \u0648\u0636\u0639\u06CC\u062A \u0627\u062A\u0635\u0627\u0644 \u0627\u06CC\u0646\u062A\u0631\u0646\u062A \u0633\u0631\u0648\u0631 \u06CC\u0627 \u0646\u0634\u0627\u0646\u06CC MISTRAL_BASE_URL \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+    messageEn: "Could not connect to the Mistral AI endpoint. Verify server network connectivity and MISTRAL_BASE_URL.",
+    transient: true
+  });
+}
+function resolveAudioUploadMeta(mimeType, filename) {
+  const cleanMime = String(mimeType || "").split(";")[0].trim().toLowerCase();
+  const mimeToExt = {
+    "audio/webm": { ext: "webm", normalizedMime: "audio/webm" },
+    "video/webm": { ext: "webm", normalizedMime: "audio/webm" },
+    "audio/mp4": { ext: "m4a", normalizedMime: "audio/mp4" },
+    "video/mp4": { ext: "mp4", normalizedMime: "audio/mp4" },
+    "audio/x-m4a": { ext: "m4a", normalizedMime: "audio/mp4" },
+    "audio/m4a": { ext: "m4a", normalizedMime: "audio/mp4" },
+    "audio/aac": { ext: "aac", normalizedMime: "audio/aac" },
+    "audio/mpeg": { ext: "mp3", normalizedMime: "audio/mpeg" },
+    "audio/mp3": { ext: "mp3", normalizedMime: "audio/mpeg" },
+    "audio/wav": { ext: "wav", normalizedMime: "audio/wav" },
+    "audio/x-wav": { ext: "wav", normalizedMime: "audio/wav" },
+    "audio/wave": { ext: "wav", normalizedMime: "audio/wav" },
+    "audio/ogg": { ext: "ogg", normalizedMime: "audio/ogg" },
+    "audio/opus": { ext: "ogg", normalizedMime: "audio/ogg" },
+    "audio/flac": { ext: "flac", normalizedMime: "audio/flac" }
+  };
+  const mapped = mimeToExt[cleanMime];
+  if (mapped) {
+    const cleanName = String(filename || "").trim().replace(/[^A-Za-z0-9._-]/g, "");
+    const finalName = cleanName && cleanName.includes(".") ? cleanName : `recording.${mapped.ext}`;
+    return {
+      mimeType: mapped.normalizedMime,
+      filename: finalName,
+      ext: mapped.ext
+    };
+  }
+  const extMatch = String(filename || "").trim().toLowerCase().match(/\.([a-z0-9]{2,5})$/);
+  const extFromName = extMatch?.[1];
+  if (extFromName === "mp4" || extFromName === "m4a") {
+    return { mimeType: "audio/mp4", filename: `recording.${extFromName}`, ext: extFromName };
+  }
+  if (extFromName === "mp3") {
+    return { mimeType: "audio/mpeg", filename: "recording.mp3", ext: "mp3" };
+  }
+  if (extFromName === "wav") {
+    return { mimeType: "audio/wav", filename: "recording.wav", ext: "wav" };
+  }
+  if (extFromName === "ogg") {
+    return { mimeType: "audio/ogg", filename: "recording.ogg", ext: "ogg" };
+  }
+  return { mimeType: "audio/webm", filename: "recording.webm", ext: "webm" };
+}
+async function fetchWithTimeout(url, init, timeoutMs, fetchImpl = fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(1e3, timeoutMs));
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      signal: controller.signal
+    });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function extractMistralMessageText(content) {
+  if (typeof content === "string") {
+    return content.trim();
+  }
+  if (Array.isArray(content)) {
+    const parts = [];
+    for (const part of content) {
+      if (part && typeof part === "object" && "text" in part && typeof part.text === "string") {
+        parts.push(part.text);
+      }
+    }
+    return parts.join("\n").trim();
+  }
+  return "";
+}
+function extractJsonFromMistralText(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) {
+    return {};
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+    if (fenced && fenced[1]) {
+      return JSON.parse(fenced[1].trim());
+    }
+    const firstBrace = trimmed.indexOf("{");
+    const lastBrace = trimmed.lastIndexOf("}");
+    if (firstBrace >= 0 && lastBrace > firstBrace) {
+      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+    }
+    throw new Error("Malformed JSON output from Mistral AI");
+  }
+}
+async function callMistralChat(options) {
+  const cfg = getMistralConfig(options.env);
+  if (!cfg.configured) {
+    throw new MistralServiceError({
+      status: 503,
+      code: "AI_KEY_REQUIRED",
+      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+      messageEn: "MISTRAL_API_KEY is not configured in the server environment.",
+      transient: false
+    });
+  }
+  const fetchImpl = options.fetchImpl || fetch;
+  const model = options.model || cfg.chatModel;
+  const timeoutMs = options.timeoutMs ?? 45e3;
+  const maxRetries = Math.max(1, Math.min(3, options.maxRetries ?? 2));
+  const payload = {
+    model,
+    messages: options.messages
+  };
+  if (typeof options.temperature === "number") {
+    payload.temperature = options.temperature;
+  }
+  if (typeof options.maxTokens === "number") {
+    payload.max_tokens = options.maxTokens;
+  }
+  if (options.responseFormat === "json_object") {
+    payload.response_format = { type: "json_object" };
+  }
+  if (options.tools && options.tools.length > 0) {
+    payload.tools = options.tools;
+    payload.tool_choice = options.toolChoice || "auto";
+  }
+  let lastErr = null;
+  for (let attempt = 1; attempt <= maxRetries; attempt++) {
+    try {
+      const res = await fetchWithTimeout(
+        `${cfg.baseUrl}/v1/chat/completions`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/json",
+            Authorization: `Bearer ${cfg.apiKey}`
+          },
+          body: JSON.stringify(payload)
+        },
+        timeoutMs,
+        fetchImpl
+      );
+      const rawText = await res.text();
+      if (!res.ok) {
+        const mappedErr = sanitizeMistralError(res.status, rawText);
+        if (mappedErr.transient && attempt < maxRetries) {
+          lastErr = mappedErr;
+          await new Promise((resolve) => setTimeout(resolve, attempt * 650));
+          continue;
+        }
+        throw mappedErr;
+      }
+      if (isLikelyHtmlPayload(rawText)) {
+        throw sanitizeMistralError(502, rawText);
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        throw new MistralServiceError({
+          status: 502,
+          code: "MISTRAL_INVALID_JSON",
+          messageFa: "\u067E\u0627\u0633\u062E \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0632 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u062F\u0631\u06CC\u0627\u0641\u062A \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+          messageEn: "Received malformed JSON response from Mistral AI. Please retry.",
+          transient: true
+        });
+      }
+      const choice = parsed.choices?.[0];
+      const msg = choice?.message;
+      const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls.filter((tc) => Boolean(tc?.function?.name)) : [];
+      return {
+        content: extractMistralMessageText(msg?.content),
+        toolCalls,
+        finishReason: String(choice?.finish_reason || ""),
+        model: String(parsed.model || model),
+        usage: parsed.usage ? {
+          promptTokens: parsed.usage.prompt_tokens,
+          completionTokens: parsed.usage.completion_tokens,
+          totalTokens: parsed.usage.total_tokens
+        } : void 0
+      };
+    } catch (err) {
+      const normalized = normalizeThrownMistralError(err);
+      if (normalized.transient && attempt < maxRetries) {
+        lastErr = normalized;
+        await new Promise((resolve) => setTimeout(resolve, attempt * 650));
+        continue;
+      }
+      throw normalized;
+    }
+  }
+  throw lastErr || new MistralServiceError({
+    status: 502,
+    code: "MISTRAL_UNKNOWN_ERROR",
+    messageFa: "\u062E\u0637\u0627\u06CC \u0646\u0627\u0645\u0634\u062E\u0635 \u062F\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 Mistral AI.",
+    messageEn: "Unknown Mistral AI error.",
+    transient: true
+  });
+}
+async function runMistralToolLoop(options) {
+  const maxIter = Math.max(1, Math.min(MAX_TOOL_CALL_ITERATIONS, options.maxIterations ?? MAX_TOOL_CALL_ITERATIONS));
+  const workingMessages = [...options.messages];
+  const toolsUsed = [];
+  let iterations = 0;
+  let finalAnswer = "";
+  let lastModel = options.model || getMistralConfig(options.env).chatModel;
+  for (let round = 0; round < maxIter; round++) {
+    iterations += 1;
+    const result = await callMistralChat({
+      messages: workingMessages,
+      tools: options.tools,
+      toolChoice: "auto",
+      model: options.model,
+      temperature: options.temperature ?? 0.2,
+      timeoutMs: options.timeoutMs ?? 45e3,
+      env: options.env,
+      fetchImpl: options.fetchImpl
+    });
+    lastModel = result.model;
+    if (result.toolCalls.length > 0) {
+      workingMessages.push({
+        role: "assistant",
+        content: result.content || "",
+        tool_calls: result.toolCalls
+      });
+      for (const call of result.toolCalls) {
+        const toolName = call.function?.name || "";
+        toolsUsed.push(toolName);
+        let parsedArgs = {};
+        if (call.function?.arguments) {
+          try {
+            const candidate = JSON.parse(call.function.arguments);
+            if (candidate && typeof candidate === "object") {
+              parsedArgs = candidate;
+            }
+          } catch {
+            parsedArgs = {};
+          }
+        }
+        const toolOutput = await options.executeTool(toolName, parsedArgs);
+        workingMessages.push({
+          role: "tool",
+          tool_call_id: call.id,
+          name: toolName,
+          content: JSON.stringify(toolOutput)
+        });
+      }
+      continue;
+    }
+    finalAnswer = result.content;
+    break;
+  }
+  if (!finalAnswer) {
+    const synthesis = await callMistralChat({
+      messages: workingMessages,
+      model: options.model,
+      temperature: options.temperature ?? 0.2,
+      timeoutMs: options.timeoutMs ?? 45e3,
+      env: options.env,
+      fetchImpl: options.fetchImpl
+    });
+    lastModel = synthesis.model;
+    finalAnswer = synthesis.content;
+  }
+  return {
+    answer: finalAnswer,
+    toolsUsed: Array.from(new Set(toolsUsed)),
+    iterations,
+    model: lastModel
+  };
+}
+async function callMistralVision(options) {
+  const cfg = getMistralConfig(options.env);
+  const parts = [];
+  for (const img of options.images) {
+    const cleanMime = String(img.mimeType || "image/jpeg").split(";")[0].trim().toLowerCase();
+    const raw = String(img.base64Data || "").trim();
+    if (!raw) continue;
+    const dataUrl = raw.startsWith("data:") ? raw : `data:${cleanMime};base64,${raw}`;
+    parts.push({
+      type: "image_url",
+      image_url: dataUrl
+    });
+  }
+  parts.push({
+    type: "text",
+    text: options.prompt
+  });
+  const messages = [];
+  if (options.systemInstruction) {
+    messages.push({ role: "system", content: options.systemInstruction });
+  }
+  messages.push({ role: "user", content: parts });
+  return callMistralChat({
+    messages,
+    model: options.model || cfg.visionModel,
+    responseFormat: options.responseFormat,
+    temperature: options.temperature ?? 0.1,
+    maxTokens: options.maxTokens,
+    timeoutMs: options.timeoutMs ?? 55e3,
+    env: options.env,
+    fetchImpl: options.fetchImpl
+  });
+}
+async function transcribeAudioWithMistral(options) {
+  const cfg = getMistralConfig(options.env);
+  if (!cfg.configured) {
+    throw new MistralServiceError({
+      status: 503,
+      code: "AI_KEY_REQUIRED",
+      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+      messageEn: "MISTRAL_API_KEY is not configured in the server environment.",
+      transient: false
+    });
+  }
+  const fetchImpl = options.fetchImpl || fetch;
+  const model = options.model || cfg.audioModel;
+  const timeoutMs = options.timeoutMs ?? 45e3;
+  const meta = resolveAudioUploadMeta(options.mimeType, options.filename);
+  const form = new FormData();
+  form.append("model", model);
+  if (options.language) {
+    form.append("language", options.language);
+  }
+  const audioBytes = new Uint8Array(options.audioBuffer);
+  const blob = new Blob([audioBytes], { type: meta.mimeType });
+  form.append("file", blob, meta.filename);
+  try {
+    const res = await fetchWithTimeout(
+      `${cfg.baseUrl}/v1/audio/transcriptions`,
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: form
+      },
+      timeoutMs,
+      fetchImpl
+    );
+    const rawText = await res.text();
+    if (!res.ok) {
+      throw sanitizeMistralError(res.status, rawText);
+    }
+    if (isLikelyHtmlPayload(rawText)) {
+      throw sanitizeMistralError(502, rawText);
+    }
+    const parsed = JSON.parse(rawText);
+    return {
+      text: String(parsed.text || "").trim(),
+      model: String(parsed.model || model),
+      mimeType: meta.mimeType,
+      filename: meta.filename
+    };
+  } catch (err) {
+    throw normalizeThrownMistralError(err);
+  }
+}
+async function callMistralOcr(options) {
+  const cfg = getMistralConfig(options.env);
+  if (!cfg.configured) {
+    throw new MistralServiceError({
+      status: 503,
+      code: "AI_KEY_REQUIRED",
+      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+      messageEn: "MISTRAL_API_KEY is not configured in the server environment.",
+      transient: false
+    });
+  }
+  const fetchImpl = options.fetchImpl || fetch;
+  const model = options.model || cfg.ocrModel;
+  const timeoutMs = options.timeoutMs ?? 55e3;
+  const cleanMime = String(options.mimeType || "application/pdf").split(";")[0].trim().toLowerCase();
+  const raw = String(options.base64Data || "").trim();
+  const dataUrl = raw.startsWith("data:") ? raw : `data:${cleanMime};base64,${raw}`;
+  const isPdf = cleanMime === "application/pdf";
+  const document = isPdf ? { type: "document_url", document_url: dataUrl } : { type: "image_url", image_url: dataUrl };
+  try {
+    const res = await fetchWithTimeout(
+      `${cfg.baseUrl}/v1/ocr`,
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          Authorization: `Bearer ${cfg.apiKey}`
+        },
+        body: JSON.stringify({
+          model,
+          document,
+          include_image_base64: Boolean(options.includeImageBase64)
+        })
+      },
+      timeoutMs,
+      fetchImpl
+    );
+    const rawText = await res.text();
+    if (!res.ok) {
+      throw sanitizeMistralError(res.status, rawText);
+    }
+    if (isLikelyHtmlPayload(rawText)) {
+      throw sanitizeMistralError(502, rawText);
+    }
+    const parsed = JSON.parse(rawText);
+    const pages = Array.isArray(parsed.pages) ? parsed.pages.map((p, idx) => ({
+      index: typeof p.index === "number" ? p.index : idx,
+      markdown: String(p.markdown || "").trim()
+    })) : [];
+    return {
+      pages,
+      fullMarkdown: pages.map((p) => p.markdown).filter(Boolean).join("\n\n"),
+      model: String(parsed.model || model)
+    };
+  } catch (err) {
+    throw normalizeThrownMistralError(err);
+  }
+}
+async function testMistralConnection(options) {
+  const cfg = getMistralConfig(options?.env);
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      configured: false,
+      mode: "local_fallback",
+      latencyMs: 0,
+      baseUrl: cfg.baseUrl,
+      chatModel: cfg.chatModel,
+      visionModel: cfg.visionModel,
+      audioModel: cfg.audioModel,
+      code: "AI_KEY_REQUIRED",
+      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 (.env) \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u0633\u0627\u0645\u0627\u0646\u0647 \u0627\u06A9\u0646\u0648\u0646 \u0631\u0648\u06CC \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u06A9\u0627\u0631 \u0645\u06CC\u200C\u06A9\u0646\u062F.",
+      messageEn: "MISTRAL_API_KEY is not configured in server environment (.env). System is currently running in local deterministic fallback mode."
+    };
+  }
+  const fetchImpl = options?.fetchImpl || fetch;
+  const timeoutMs = options?.timeoutMs ?? 12e3;
+  const startedAt = Date.now();
+  try {
+    const res = await fetchWithTimeout(
+      `${cfg.baseUrl}/v1/models`,
+      {
+        method: "GET",
+        headers: {
+          Accept: "application/json",
+          Authorization: `Bearer ${cfg.apiKey}`
+        }
+      },
+      timeoutMs,
+      fetchImpl
+    );
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const rawText = await res.text();
+    if (!res.ok) {
+      const mapped = sanitizeMistralError(res.status, rawText);
+      return {
+        ok: false,
+        configured: true,
+        mode: "mistral",
+        latencyMs,
+        baseUrl: cfg.baseUrl,
+        chatModel: cfg.chatModel,
+        visionModel: cfg.visionModel,
+        audioModel: cfg.audioModel,
+        code: mapped.code,
+        messageFa: mapped.messageFa,
+        messageEn: mapped.messageEn
+      };
+    }
+    if (isLikelyHtmlPayload(rawText)) {
+      const mapped = sanitizeMistralError(502, rawText);
+      return {
+        ok: false,
+        configured: true,
+        mode: "mistral",
+        latencyMs,
+        baseUrl: cfg.baseUrl,
+        chatModel: cfg.chatModel,
+        visionModel: cfg.visionModel,
+        audioModel: cfg.audioModel,
+        code: mapped.code,
+        messageFa: mapped.messageFa,
+        messageEn: mapped.messageEn
+      };
+    }
+    let availableModelsCount;
+    try {
+      const parsed = JSON.parse(rawText);
+      if (Array.isArray(parsed.data)) {
+        availableModelsCount = parsed.data.length;
+      }
+    } catch {
+      availableModelsCount = void 0;
+    }
+    return {
+      ok: true,
+      configured: true,
+      mode: "mistral",
+      latencyMs,
+      baseUrl: cfg.baseUrl,
+      chatModel: cfg.chatModel,
+      visionModel: cfg.visionModel,
+      audioModel: cfg.audioModel,
+      availableModelsCount,
+      messageFa: availableModelsCount !== void 0 ? `\u0627\u062A\u0635\u0627\u0644 \u0632\u0646\u062F\u0647 \u0628\u0647 Mistral AI \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0634\u062F (${latencyMs} \u0645\u06CC\u0644\u06CC\u200C\u062B\u0627\u0646\u06CC\u0647 \xB7 ${availableModelsCount} \u0645\u062F\u0644 \u062F\u0631 \u062F\u0633\u062A\u0631\u0633).` : `\u0627\u062A\u0635\u0627\u0644 \u0632\u0646\u062F\u0647 \u0628\u0647 Mistral AI \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0634\u062F (${latencyMs} \u0645\u06CC\u0644\u06CC\u200C\u062B\u0627\u0646\u06CC\u0647).`,
+      messageEn: availableModelsCount !== void 0 ? `Connected to Mistral AI successfully (${latencyMs} ms \xB7 ${availableModelsCount} models available).` : `Connected to Mistral AI successfully (${latencyMs} ms).`
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const normalized = normalizeThrownMistralError(err);
+    return {
+      ok: false,
+      configured: true,
+      mode: "mistral",
+      latencyMs,
+      baseUrl: cfg.baseUrl,
+      chatModel: cfg.chatModel,
+      visionModel: cfg.visionModel,
+      audioModel: cfg.audioModel,
+      code: normalized.code,
+      messageFa: normalized.messageFa,
+      messageEn: normalized.messageEn
+    };
+  }
+}
 
 // src/server/auth.ts
 import crypto2 from "node:crypto";
@@ -218,6 +924,10 @@ function formatIsoDate(isoOrRaw, calendar, shortJalali = false) {
     return sorted.map(formatSingleIso).join("\n");
   }
   return lines.map((line) => isIsoDateString(line) ? formatSingleIso(line) : convertDotDatesToSlash(line)).join("\n");
+}
+function formatDisplayNumber(value, lang, options) {
+  if (!Number.isFinite(value)) return "0";
+  return value.toLocaleString(lang === "fa" ? "fa-IR" : "en-US", options).replace(/\u066B/g, ".");
 }
 function getMonthKeyFromIso(isoOrRaw, calendar) {
   const trimmed = (isoOrRaw || "").trim();
@@ -19064,8 +19774,44 @@ function searchWarehouseDocuments(db, params) {
     documents: results.slice(0, limit)
   };
 }
+function formatDetailedItemsMarkdownTable(items, lang) {
+  if (items.length === 0) return "";
+  const isFa = lang !== "en";
+  const f = (n) => formatDisplayNumber(n, lang);
+  const header = isFa ? "| \u067E\u06A9\u06CC\u0646\u06AF / \u0646\u06AF\u0644\u0647 | \u0634\u0631\u062D \u06A9\u0627\u0644\u0627 | \u0633\u0627\u06CC\u0632 | \u0645\u0648\u062C\u0648\u062F\u06CC \u06A9\u0627\u0631\u0641\u0631\u0645\u0627 | \u0645\u0648\u062C\u0648\u062F\u06CC \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631 | \u06A9\u0633\u0631\u06CC | \u0645\u062D\u0644 \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC |" : "| Packing / Pkg | Description | Size | Main Stock | Contractor Stock | Shortage | Location |";
+  const sep = "|---|---|---|---|---|---|---|";
+  const rows = items.map((it) => {
+    const u = it.countingUnit ? ` ${it.countingUnit}` : "";
+    const pkg = `${it.shipmentNo || "-"}${it.packageNo ? ` / ${it.packageNo}` : ""}`;
+    const desc = (it.description || it.generalDescription || "-").replace(/\|/g, "/").slice(0, 65);
+    const sz = (it.size || "-").replace(/\|/g, "/");
+    const loc = (it.storageLocation || it.island || "-").replace(/\|/g, "/");
+    return `| ${pkg} | ${desc} | ${sz} | ${f(it.mainWarehouseStock)}${u} | ${f(it.contractorStock)}${u} | ${f(it.shortage)}${u} | ${loc} |`;
+  });
+  return [header, sep, ...rows].join("\n");
+}
 
 // src/shared/localAiEngine.ts
+function toCompactMetrics(ov) {
+  return {
+    generalRows: ov.generalRows,
+    detailedRows: ov.detailedRows,
+    transitRows: ov.transitRows,
+    uniquePackings: ov.uniquePackings,
+    grossWeightTons: ov.grossWeightTons,
+    netWeightTons: ov.netWeightTons,
+    shortageItemsCount: ov.shortageItemsCount,
+    shortageQtySum: ov.shortageQtySum,
+    damagedItemsCount: ov.damagedItemsCount,
+    openMerCount: ov.openMerCount,
+    openRepCount: ov.openRepCount,
+    opiPendingCount: ov.opiPendingCount,
+    expiringChemicalsCount: ov.expiringChemicalsCount,
+    transitArrivedPackingsCount: ov.transitArrivedPackingsCount,
+    transitShippingPackingsCount: ov.transitShippingPackingsCount,
+    transitInspectionPackingsCount: ov.transitInspectionPackingsCount
+  };
+}
 var SUBJECT_STOP_PHRASES_FA = [
   "\u0645\u0648\u062C\u0648\u062F\u06CC \u0627\u0646\u0628\u0627\u0631 \u0627\u0635\u0644\u06CC",
   "\u0645\u0648\u062C\u0648\u062F\u06CC \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631",
@@ -19596,6 +20342,460 @@ function extractEntitySubjectFromQuestion(prompt) {
     kept.push(clean);
   }
   return kept.join(" ").trim();
+}
+function extractExplicitPackingNo(prompt) {
+  const norm = normalizeSearchText(prompt);
+  const m = /(?:پکینگ(?:\s*لیست)?|محموله|packing(?:\s*list)?|shipment|pl)\s*(?:شماره|no\.?|#|:)?\s*([a-z0-9][a-z0-9._/-]{2,})/i.exec(
+    norm
+  );
+  if (m && m[1] && !SUBJECT_STOP_WORDS.has(m[1])) {
+    return m[1].trim();
+  }
+  return null;
+}
+function runLocalWarehouseAnalysis(db, lang = "fa") {
+  const ov = getWarehouseOverview(db);
+  const m = toCompactMetrics(ov);
+  const isFa = lang !== "en";
+  const f = (n) => formatDisplayNumber(n, lang);
+  const riskScore = (m.expiringChemicalsCount > 0 ? 3 : 0) + (m.shortageItemsCount >= 10 ? 2 : m.shortageItemsCount > 0 ? 1 : 0) + (m.damagedItemsCount >= 5 ? 2 : m.damagedItemsCount > 0 ? 1 : 0) + (m.openMerCount + m.openRepCount >= 10 ? 2 : m.openMerCount + m.openRepCount > 0 ? 1 : 0);
+  const riskLevel = riskScore >= 5 ? "high" : riskScore >= 2 ? "medium" : "low";
+  const summary = isFa ? `\u062F\u0631 \u0627\u0646\u0628\u0627\u0631 \u0641\u0639\u0644\u06CC ${f(m.uniquePackings)} \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A \u06CC\u06A9\u062A\u0627 (${f(m.generalRows)} \u0631\u062F\u06CC\u0641 \u06A9\u0644\u06CC \u0648 ${f(m.detailedRows)} \u0631\u062F\u06CC\u0641 \u062C\u0632\u0626\u06CC\u0627\u062A) \u0628\u0627 \u0645\u062C\u0645\u0648\u0639 \u0648\u0632\u0646 \u062E\u0627\u0644\u0635 ${f(m.netWeightTons)} \u062A\u0646 \u0648 \u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635 ${f(m.grossWeightTons)} \u062A\u0646 \u062B\u0628\u062A \u0634\u062F\u0647 \u0627\u0633\u062A. \u062F\u0631 \u062D\u0627\u0644 \u062D\u0627\u0636\u0631 ${f(m.shortageItemsCount)} \u0642\u0644\u0645 \u062F\u0627\u0631\u0627\u06CC \u06A9\u0633\u0631\u06CC\u060C ${f(m.damagedItemsCount)} \u0642\u0644\u0645 \u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u0647\u060C ${f(m.openMerCount)} \u0645\u0648\u0631\u062F MER \u0628\u0627\u0632\u060C ${f(m.openRepCount)} \u0645\u0648\u0631\u062F REP \u0628\u0627\u0632 \u0648 ${f(m.expiringChemicalsCount)} \u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u0628\u0627 \u0627\u0646\u0642\u0636\u0627\u06CC \u0632\u06CC\u0631 \u06F3\u06F0 \u0631\u0648\u0632 \u0641\u0639\u0627\u0644 \u0627\u0633\u062A.` : `Current warehouse inventory tracks ${f(m.uniquePackings)} unique packing lists (${f(m.generalRows)} general rows and ${f(m.detailedRows)} detailed rows) totaling ${f(m.netWeightTons)} t net / ${f(m.grossWeightTons)} t gross. Active alerts: ${f(m.shortageItemsCount)} shortage items, ${f(m.damagedItemsCount)} damaged items, ${f(m.openMerCount)} open MER, ${f(m.openRepCount)} open REP, and ${f(m.expiringChemicalsCount)} chemicals expiring within 30 days.`;
+  const priorityActions = [];
+  if (m.expiringChemicalsCount > 0) {
+    priorityActions.push(
+      isFa ? `\u0631\u0633\u06CC\u062F\u06AF\u06CC \u0641\u0648\u0631\u06CC \u0628\u0647 ${f(m.expiringChemicalsCount)} \u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u062F\u0631 \u0622\u0633\u062A\u0627\u0646\u0647 \u0627\u0646\u0642\u0636\u0627 (\u0632\u06CC\u0631 \u06F3\u06F0 \u0631\u0648\u0632) \u0648 \u0647\u0645\u0627\u0647\u0646\u06AF\u06CC \u0645\u0635\u0631\u0641 \u06CC\u0627 \u062A\u0645\u062F\u06CC\u062F \u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627.` : `Prioritize ${f(m.expiringChemicalsCount)} chemical item(s) expiring within 30 days for immediate issuance or shelf-life review.`
+    );
+  }
+  if (m.shortageItemsCount > 0) {
+    priorityActions.push(
+      isFa ? `\u067E\u06CC\u06AF\u06CC\u0631\u06CC \u062C\u0628\u0631\u0627\u0646 \u06A9\u0633\u0631\u06CC \u0628\u0631\u0627\u06CC ${f(m.shortageItemsCount)} \u0642\u0644\u0645 (\u0645\u062C\u0645\u0648\u0639 \u06A9\u0633\u0631\u06CC: ${f(m.shortageQtySum)}) \u0627\u0632 \u0637\u0631\u06CC\u0642 \u062A\u0623\u0645\u06CC\u0646\u200C\u06A9\u0646\u0646\u062F\u06AF\u0627\u0646 \u0648 \u062B\u0628\u062A \u0645\u062D\u0645\u0648\u0644\u0647 \u062A\u06A9\u0645\u06CC\u0644\u06CC.` : `Follow up on ${f(m.shortageItemsCount)} shortage item(s) (total shortage qty: ${f(m.shortageQtySum)}) with suppliers and record backfill deliveries.`
+    );
+  }
+  if (m.openMerCount > 0 || m.openRepCount > 0) {
+    priorityActions.push(
+      isFa ? `\u0628\u0633\u062A\u0646 \u067E\u0631\u0648\u0646\u062F\u0647\u200C\u0647\u0627\u06CC \u0628\u0627\u0632 \u0645\u063A\u0627\u06CC\u0631\u062A \u0648 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC (${f(m.openMerCount)} MER \u0628\u0627\u0632 \u0648 ${f(m.openRepCount)} REP \u0628\u0627\u0632) \u067E\u06CC\u0634 \u0627\u0632 \u0646\u06CC\u0627\u0632 \u0646\u0635\u0628.` : `Resolve open discrepancy/replacement cases (${f(m.openMerCount)} open MER, ${f(m.openRepCount)} open REP) ahead of erection schedule.`
+    );
+  }
+  if (m.opiPendingCount > 0) {
+    priorityActions.push(
+      isFa ? `\u0628\u0631\u0646\u0627\u0645\u0647\u200C\u0631\u06CC\u0632\u06CC \u06AF\u0634\u0627\u06CC\u0634 \u0648 \u0628\u0627\u0632\u0631\u0633\u06CC (OPI) \u0628\u0631\u0627\u06CC ${f(m.opiPendingCount)} \u0642\u0644\u0645 \u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u0628\u0627\u0632\u0631\u0633\u06CC \u062C\u0647\u062A \u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u0645\u0648\u062C\u0648\u062F\u06CC \u0648\u0627\u0642\u0639\u06CC.` : `Schedule OPI inspection for ${f(m.opiPendingCount)} pending item(s) to confirm actual warehouse quantities.`
+    );
+  }
+  if (m.transitShippingPackingsCount > 0 || m.transitInspectionPackingsCount > 0) {
+    priorityActions.push(
+      isFa ? `\u067E\u0627\u06CC\u0634 ${f(m.transitShippingPackingsCount)} \u067E\u06A9\u06CC\u0646\u06AF \u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644 \u0648 ${f(m.transitInspectionPackingsCount)} \u067E\u06A9\u06CC\u0646\u06AF \u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC \u0628\u0631\u0627\u06CC \u0622\u0645\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u062A\u062E\u0644\u06CC\u0647.` : `Monitor ${f(m.transitShippingPackingsCount)} shipping and ${f(m.transitInspectionPackingsCount)} under-inspection packing lists for site offloading readiness.`
+    );
+  }
+  if (priorityActions.length === 0) {
+    priorityActions.push(
+      isFa ? "\u0648\u0636\u0639\u06CC\u062A \u0639\u0645\u0644\u06CC\u0627\u062A\u06CC \u0627\u0646\u0628\u0627\u0631 \u067E\u0627\u06CC\u062F\u0627\u0631 \u0627\u0633\u062A \u0648 \u0647\u06CC\u0686 \u0631\u06CC\u0633\u06A9 \u0628\u062D\u0631\u0627\u0646\u06CC \u0641\u0639\u0627\u0644 (\u06A9\u0633\u0631\u06CC\u060C \u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u06AF\u06CC \u06CC\u0627 \u0627\u0646\u0642\u0636\u0627\u06CC \u0646\u0632\u062F\u06CC\u06A9) \u062B\u0628\u062A \u0646\u0634\u062F\u0647 \u0627\u0633\u062A." : "Warehouse operations are healthy with no active critical shortages, damages, or imminent expirations."
+    );
+  }
+  const followUpSuggestions = isFa ? [
+    "\u0644\u06CC\u0633\u062A \u0627\u0642\u0644\u0627\u0645 \u062F\u0627\u0631\u0627\u06CC \u06A9\u0633\u0631\u06CC \u0648 \u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u06AF\u06CC \u06A9\u062F\u0627\u0645\u200C\u0647\u0627 \u0647\u0633\u062A\u0646\u062F\u061F",
+    "\u062A\u0641\u06A9\u06CC\u06A9 \u0645\u0648\u062C\u0648\u062F\u06CC \u0648 \u0627\u0642\u0644\u0627\u0645 \u0628\u0631 \u0627\u0633\u0627\u0633 \u062C\u0632\u06CC\u0631\u0647 \u0686\u06AF\u0648\u0646\u0647 \u0627\u0633\u062A\u061F",
+    "\u062E\u0644\u0627\u0635\u0647 \u0645\u062D\u0645\u0648\u0644\u0647\u200C\u0647\u0627\u06CC \u062F\u0631 \u0631\u0627\u0647 \u0648 \u0648\u0632\u0646 \u06A9\u0644 \u0627\u0646\u0628\u0627\u0631 \u0631\u0627 \u0646\u0634\u0627\u0646 \u0628\u062F\u0647."
+  ] : [
+    "List the top active shortage and damaged items.",
+    "Show item breakdown and stock counts by island.",
+    "Summarize in-transit packing lists and total tonnage."
+  ];
+  return {
+    analysis: {
+      summary,
+      riskLevel,
+      priorityActions,
+      followUpSuggestions
+    },
+    metrics: m
+  };
+}
+function answerLocalWarehouseQuestion(db, prompt, lang = "fa") {
+  const ov = getWarehouseOverview(db);
+  const m = toCompactMetrics(ov);
+  const isFa = lang !== "en";
+  const f = (n) => formatDisplayNumber(n, lang);
+  const q = normalizeSearchText(prompt);
+  const explicitPacking = extractExplicitPackingNo(prompt);
+  if (explicitPacking) {
+    const pl = getPackingListDetails(db, explicitPacking, lang);
+    if (pl.found) {
+      const lines = [];
+      lines.push(
+        isFa ? `### \u06AF\u0632\u0627\u0631\u0634 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A \xAB${pl.matchedPackings.join("\u060C ") || explicitPacking}\xBB` : `### Packing List Report: "${pl.matchedPackings.join(", ") || explicitPacking}"`
+      );
+      lines.push(
+        isFa ? `- **\u062A\u0639\u062F\u0627\u062F \u0646\u06AF\u0644\u0647 (\u062B\u0628\u062A \u06A9\u0644\u06CC):** ${f(pl.generalCount)} | **\u0631\u062F\u06CC\u0641 \u062C\u0632\u0626\u06CC\u0627\u062A:** ${f(pl.detailedCount)} | **\u0631\u062F\u06CC\u0641 \u062F\u0631 \u0631\u0627\u0647:** ${f(pl.transitCount)}` : `- **General Packages:** ${f(pl.generalCount)} | **Detailed Rows:** ${f(pl.detailedCount)} | **Transit Rows:** ${f(pl.transitCount)}`
+      );
+      if (pl.generalCount > 0) {
+        lines.push(
+          isFa ? `- **\u0648\u0632\u0646 \u062E\u0627\u0644\u0635:** ${f(pl.netWeightTons)} \u062A\u0646 | **\u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635:** ${f(pl.grossWeightTons)} \u062A\u0646` : `- **Net Weight:** ${f(pl.netWeightTons)} t | **Gross Weight:** ${f(pl.grossWeightTons)} t`
+        );
+      }
+      if (pl.suppliers.length > 0 || pl.islands.length > 0) {
+        lines.push(
+          isFa ? `- **\u062A\u0623\u0645\u06CC\u0646\u200C\u06A9\u0646\u0646\u062F\u0647:** ${pl.suppliers.join("\u060C ") || "-"} | **\u062C\u0632\u06CC\u0631\u0647:** ${pl.islands.join("\u060C ") || "-"}` : `- **Supplier:** ${pl.suppliers.join(", ") || "-"} | **Island:** ${pl.islands.join(", ") || "-"}`
+        );
+      }
+      if (pl.storageLocations.length > 0) {
+        lines.push(
+          isFa ? `- **\u0645\u062D\u0644\u200C\u0647\u0627\u06CC \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC:** ${pl.storageLocations.join("\u060C ")}` : `- **Storage Locations:** ${pl.storageLocations.join(", ")}`
+        );
+      }
+      lines.push(
+        isFa ? `- **\u06A9\u0633\u0631\u06CC:** ${f(pl.shortageItemsCount)} \u0631\u062F\u06CC\u0641 | **\u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u0647:** ${f(pl.damagedItemsCount)} \u0631\u062F\u06CC\u0641 | **MER \u0628\u0627\u0632:** ${f(pl.openMerCount)} | **REP \u0628\u0627\u0632:** ${f(pl.openRepCount)} | **\u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 OPI:** ${f(pl.opiPendingCount)}` : `- **Shortages:** ${f(pl.shortageItemsCount)} | **Damaged:** ${f(pl.damagedItemsCount)} | **Open MER:** ${f(pl.openMerCount)} | **Open REP:** ${f(pl.openRepCount)} | **Pending OPI:** ${f(pl.opiPendingCount)}`
+      );
+      if (pl.totalsByUnit.length > 0) {
+        lines.push(isFa ? "\n**\u062C\u0645\u0639 \u0645\u0648\u062C\u0648\u062F\u06CC \u0628\u0647 \u062A\u0641\u06A9\u06CC\u06A9 \u0648\u0627\u062D\u062F \u0634\u0645\u0627\u0631\u0634:**" : "\n**Aggregated Stock by Unit:**");
+        for (const u of pl.totalsByUnit) {
+          lines.push(
+            isFa ? `- **${u.unit}** (${f(u.rowCount)} \u0631\u062F\u06CC\u0641): \u0645\u0648\u062C\u0648\u062F\u06CC \u06A9\u0627\u0631\u0641\u0631\u0645\u0627 **${f(u.mainWarehouseStockSum)}** \xB7 \u0645\u0648\u062C\u0648\u062F\u06CC \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631 **${f(u.contractorStockSum)}** \xB7 \u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF ${f(u.packingQtySum)} \xB7 \u06A9\u0633\u0631\u06CC ${f(u.shortageSum)}` : `- **${u.unit}** (${f(u.rowCount)} rows): Main Stock **${f(u.mainWarehouseStockSum)}** \xB7 Contractor Stock **${f(u.contractorStockSum)}** \xB7 Packing Qty ${f(u.packingQtySum)} \xB7 Shortage ${f(u.shortageSum)}`
+          );
+        }
+      }
+      if (pl.detailedItems.length > 0) {
+        lines.push(`
+${formatDetailedItemsMarkdownTable(pl.detailedItems.slice(0, 10), lang)}`);
+      }
+      return { answer: lines.join("\n"), metrics: m };
+    }
+  }
+  const asksShortage = /کسری|اسیب|آسیب|مغایرت|خراب|mer|rep|shortage|damag|discrep|replace/i.test(q);
+  const asksChemical = /شیمیایی|انقضا|chemical|expir/i.test(q);
+  const asksTransit = /در راه|در دست ارسال|در دست بازرسی|رسیده|ترانزیت|transit|shipping|arrived/i.test(q);
+  const asksWeight = /وزن|(?:^|[\s،,.;])تن(?:$|[\s،,.;؟?!])|کرایه|پکینگ|نگله|\bweight\b|\bton(?:s|nage)?\b|\bfreight\b|\bpacking\b/i.test(q);
+  const asksIsland = /جزیره|جزایر|island/i.test(q);
+  const asksLocation = /سوله|محل نگهداری|انبارها|storage|location/i.test(q);
+  const asksSupplier = /تامین|فروشنده|supplier|vendor/i.test(q);
+  const asksOpi = /opi|بازرسی|گشایش|inspection/i.test(q);
+  const asksToolsOrSpares = /ابزار مخصوص|لوازم یدکی|special tool|spare part/i.test(q);
+  const asksDocs = /gcv|miv|smr|mrv|osdr|bmr|سند|اسناد|حواله|رسید|صورتجلسه|دعوتنامه|برآورد|موازنه|بالانس|جایگزین|document/i.test(q);
+  const hasAnyAnalyticalIntent = asksShortage || asksChemical || asksTransit || asksWeight || asksIsland || asksLocation || asksSupplier || asksOpi || asksToolsOrSpares || asksDocs;
+  const extractedSubject = extractEntitySubjectFromQuestion(prompt);
+  const subjectTerms = parseSearchTerms(extractedSubject);
+  const hasTechnicalCodeOrSize = /(?:\d+(?:[./-]\d+)?\s*(?:"|inch|in\b|اینچ|mm2?|cm|kv|kw|mw|bar|psi)|dn\s*\d+|[a-z]{2,}|[a-z0-9]+[-_/][a-z0-9]+)/i.test(
+    extractedSubject
+  );
+  const shouldRunEntityLookup = Boolean(extractedSubject && subjectTerms.length > 0) && (!hasAnyAnalyticalIntent || hasTechnicalCodeOrSize || !asksChemical && !asksIsland && !asksWeight && !asksTransit && !asksOpi && !asksDocs);
+  if (shouldRunEntityLookup) {
+    const wantsOnlyShortage = /کسری|shortage/i.test(q);
+    const wantsOnlyDamaged = /اسیب|آسیب|خراب|damag/i.test(q);
+    const statusFilter = wantsOnlyShortage ? "shortage" : wantsOnlyDamaged ? "damaged" : "all";
+    const res = searchWarehouseItems(
+      db,
+      {
+        query: extractedSubject,
+        statusFilter,
+        scope: "all",
+        limit: 12
+      },
+      lang
+    );
+    if (res.totalDetailedMatches > 0 || res.totalGeneralMatches > 0 || res.totalTransitMatches > 0) {
+      const lines = [];
+      lines.push(
+        isFa ? `### \u0646\u062A\u06CC\u062C\u0647 \u062C\u0633\u062A\u062C\u0648\u06CC \u0645\u0648\u062C\u0648\u062F\u06CC \u0648 \u0627\u0637\u0644\u0627\u0639\u0627\u062A \xAB${extractedSubject}\xBB` : `### Inventory & Lookup Result for "${extractedSubject}"`
+      );
+      if (res.totalDetailedMatches > 0) {
+        lines.push(
+          isFa ? `\u062A\u0639\u062F\u0627\u062F **${f(res.totalDetailedMatches)} \u0631\u062F\u06CC\u0641** \u0645\u0637\u0627\u0628\u0642 \u062F\u0631 \u0628\u062E\u0634 \u062C\u0632\u0626\u06CC\u0627\u062A \u062A\u062C\u0647\u06CC\u0632\u0627\u062A (\u062F\u0631 **${f(res.uniquePackingsCount)} \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A** \u06CC\u06A9\u062A\u0627) \u06CC\u0627\u0641\u062A \u0634\u062F.` : `Found **${f(res.totalDetailedMatches)} matching row(s)** in Detailed Equipment across **${f(res.uniquePackingsCount)} unique packing list(s)**.`
+        );
+        lines.push(isFa ? "\n**\u062C\u0645\u0639 \u062F\u0642\u06CC\u0642 \u0645\u0648\u062C\u0648\u062F\u06CC \u0628\u0647 \u062A\u0641\u06A9\u06CC\u06A9 \u0648\u0627\u062D\u062F \u0634\u0645\u0627\u0631\u0634:**" : "\n**Exact Stock Totals by Unit:**");
+        for (const u of res.totalsByUnit) {
+          lines.push(
+            isFa ? `- **\u0648\u0627\u062D\u062F ${u.unit}** (${f(u.rowCount)} \u0631\u062F\u06CC\u0641): \u0645\u0648\u062C\u0648\u062F\u06CC \u06A9\u0627\u0631\u0641\u0631\u0645\u0627 **${f(u.mainWarehouseStockSum)} ${u.unit}** | \u0645\u0648\u062C\u0648\u062F\u06CC \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631 **${f(u.contractorStockSum)} ${u.unit}** | \u06A9\u0644 \u0645\u0648\u062C\u0648\u062F\u06CC \u0633\u0627\u06CC\u062A **${f(u.totalSiteStockSum)} ${u.unit}** (\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF: ${f(u.packingQtySum)} \xB7 \u0645\u0642\u062F\u0627\u0631 \u0648\u0627\u0642\u0639\u06CC: ${f(u.actualQtySum)}${u.shortageSum > 0 ? ` \xB7 \u06A9\u0633\u0631\u06CC: ${f(u.shortageSum)}` : ""}${u.damagedQtySum > 0 ? ` \xB7 \u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u0647: ${f(u.damagedQtySum)}` : ""})` : `- **Unit: ${u.unit}** (${f(u.rowCount)} rows): Main Warehouse Stock **${f(u.mainWarehouseStockSum)} ${u.unit}** | Contractor Stock **${f(u.contractorStockSum)} ${u.unit}** | Total Site Stock **${f(u.totalSiteStockSum)} ${u.unit}** (Packing: ${f(u.packingQtySum)} \xB7 Actual: ${f(u.actualQtySum)}${u.shortageSum > 0 ? ` \xB7 Shortage: ${f(u.shortageSum)}` : ""}${u.damagedQtySum > 0 ? ` \xB7 Damaged: ${f(u.damagedQtySum)}` : ""})`
+          );
+        }
+        const metaBullets = [];
+        if (res.storageLocations.length > 0) {
+          metaBullets.push(
+            isFa ? `- **\u0645\u062D\u0644\u200C\u0647\u0627\u06CC \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC:** ${res.storageLocations.join("\u060C ")}` : `- **Storage Locations:** ${res.storageLocations.join(", ")}`
+          );
+        }
+        if (res.suppliers.length > 0) {
+          metaBullets.push(
+            isFa ? `- **\u062A\u0623\u0645\u06CC\u0646\u200C\u06A9\u0646\u0646\u062F\u06AF\u0627\u0646:** ${res.suppliers.join("\u060C ")}` : `- **Suppliers:** ${res.suppliers.join(", ")}`
+          );
+        }
+        if (res.islands.length > 0) {
+          metaBullets.push(
+            isFa ? `- **\u062C\u0632\u0627\u06CC\u0631:** ${res.islands.join("\u060C ")}` : `- **Islands:** ${res.islands.join(", ")}`
+          );
+        }
+        if (res.uniquePackings.length > 0) {
+          metaBullets.push(
+            isFa ? `- **\u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A\u200C\u0647\u0627:** ${res.uniquePackings.slice(0, 10).join("\u060C ")}${res.uniquePackingsCount > 10 ? " ..." : ""}` : `- **Packing Lists:** ${res.uniquePackings.slice(0, 10).join(", ")}${res.uniquePackingsCount > 10 ? " ..." : ""}`
+          );
+        }
+        if (res.opiPendingRowsCount > 0) {
+          metaBullets.push(
+            isFa ? `- **\u062A\u0639\u062F\u0627\u062F \u0631\u062F\u06CC\u0641 \u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u0628\u0627\u0632\u0631\u0633\u06CC OPI:** ${f(res.opiPendingRowsCount)} \u0631\u062F\u06CC\u0641` : `- **Pending OPI Inspection:** ${f(res.opiPendingRowsCount)} row(s)`
+          );
+        }
+        if (metaBullets.length > 0) {
+          lines.push(`
+${metaBullets.join("\n")}`);
+        }
+        lines.push(`
+${formatDetailedItemsMarkdownTable(res.detailedItems.slice(0, 10), lang)}`);
+      }
+      if (res.totalGeneralMatches > 0) {
+        lines.push(
+          isFa ? `
+**\u062B\u0628\u062A \u06A9\u0644\u06CC \u062A\u062C\u0647\u06CC\u0632\u0627\u062A:** ${f(res.totalGeneralMatches)} \u0631\u062F\u06CC\u0641 \u0645\u0637\u0627\u0628\u0642 (\u062C\u0645\u0639 \u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635: ${f(res.generalGrossWeightTons)} \u062A\u0646 \xB7 \u0648\u0632\u0646 \u062E\u0627\u0644\u0635: ${f(res.generalNetWeightTons)} \u062A\u0646)` : `
+**General Equipment:** ${f(res.totalGeneralMatches)} matching row(s) (Gross: ${f(res.generalGrossWeightTons)} t \xB7 Net: ${f(res.generalNetWeightTons)} t)`
+        );
+      }
+      if (res.totalTransitMatches > 0) {
+        lines.push(
+          isFa ? `
+**\u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u062F\u0631 \u0631\u0627\u0647:** ${f(res.totalTransitMatches)} \u0631\u062F\u06CC\u0641 \u0645\u0637\u0627\u0628\u0642 (${res.transitItems.slice(0, 4).map((t) => `\u067E\u06A9\u06CC\u0646\u06AF ${t.packingListNo}: ${t.overallStatus}`).join(" | ")})` : `
+**In-Transit Equipment:** ${f(res.totalTransitMatches)} matching row(s) (${res.transitItems.slice(0, 4).map((t) => `PL ${t.packingListNo}: ${t.overallStatus}`).join(" | ")})`
+        );
+      }
+      return { answer: lines.join("\n"), metrics: m };
+    }
+    const docHits = searchWarehouseDocuments(db, { docType: "all", query: extractedSubject, limit: 8 });
+    if (docHits.totalMatches > 0) {
+      const docLines = docHits.documents.map(
+        (d) => isFa ? `- **[${String(d.type)}]** \u0634\u0645\u0627\u0631\u0647 ${String(d.docNo || d.mtoCode || "-")} (${String(d.date || "-")})` : `- **[${String(d.type)}]** No. ${String(d.docNo || d.mtoCode || "-")} (${String(d.date || "-")})`
+      );
+      return {
+        answer: isFa ? `\u062F\u0631 \u0644\u06CC\u0633\u062A \u0645\u0648\u062C\u0648\u062F\u06CC \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u0631\u062F\u06CC\u0641\u06CC \u0628\u0631\u0627\u06CC **\xAB${extractedSubject}\xBB** \u06CC\u0627\u0641\u062A \u0646\u0634\u062F\u060C \u0627\u0645\u0627 **${f(docHits.totalMatches)} \u0633\u0646\u062F \u0645\u0631\u062A\u0628\u0637** \u067E\u06CC\u062F\u0627 \u0634\u062F:
+${docLines.join("\n")}` : `No inventory rows matched **"${extractedSubject}"**, but **${f(docHits.totalMatches)} related document(s)** were found:
+${docLines.join("\n")}`,
+        metrics: m
+      };
+    }
+    const notFoundLines = [];
+    notFoundLines.push(
+      isFa ? `\u0647\u06CC\u0686 \u0631\u062F\u06CC\u0641\u06CC \u0628\u0627 \u0645\u0634\u062E\u0635\u0627\u062A \u062F\u0642\u06CC\u0642 **\xAB${extractedSubject}\xBB** \u062F\u0631 \u067E\u0627\u06CC\u06AF\u0627\u0647 \u062F\u0627\u062F\u0647 \u0641\u0639\u0644\u06CC \u0627\u0646\u0628\u0627\u0631 (\u0627\u0632 \u0645\u062C\u0645\u0648\u0639 ${f(m.detailedRows)} \u0631\u062F\u06CC\u0641 \u062C\u0632\u0626\u06CC\u0627\u062A \u0648 ${f(m.generalRows)} \u0631\u062F\u06CC\u0641 \u06A9\u0644\u06CC) \u06CC\u0627\u0641\u062A \u0646\u0634\u062F.` : `No exact records matching **"${extractedSubject}"** were found in the current warehouse database (${f(m.detailedRows)} detailed rows and ${f(m.generalRows)} general rows searched).`
+    );
+    if (res.closestSuggestions.length > 0) {
+      notFoundLines.push(
+        isFa ? "\n**\u0627\u0642\u0644\u0627\u0645 \u0645\u0634\u0627\u0628\u0647 \u06CC\u0627\u0641\u062A\u200C\u0634\u062F\u0647 \u062F\u0631 \u0627\u0646\u0628\u0627\u0631 (\u0633\u0627\u06CC\u0631 \u0633\u0627\u06CC\u0632\u0647\u0627 \u06CC\u0627 \u0634\u0631\u062D\u200C\u0647\u0627\u06CC \u0646\u0632\u062F\u06CC\u06A9):**" : "\n**Closest Related Items Found in Warehouse (Other Sizes / Similar Descriptions):**"
+      );
+      notFoundLines.push(formatDetailedItemsMarkdownTable(res.closestSuggestions.slice(0, 8), lang));
+    } else {
+      notFoundLines.push(
+        isFa ? '\u067E\u06CC\u0634\u0646\u0647\u0627\u062F: \u0627\u0645\u0644\u0627\u06CC \u0627\u0646\u06AF\u0644\u06CC\u0633\u06CC/\u0641\u0627\u0631\u0633\u06CC \u0634\u0631\u062D \u06A9\u0627\u0644\u0627\u060C \u0633\u0627\u06CC\u0632 (\u0645\u062B\u0644\u0627\u064B `8"` \u06CC\u0627 `DN200`) \u06CC\u0627 \u06A9\u062F \u06A9\u0627\u0644\u0627 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.' : 'Tip: Check the item description spelling, size notation (e.g. `8"` or `DN200`), or item code.'
+      );
+    }
+    return { answer: notFoundLines.join("\n"), metrics: m };
+  }
+  const sections = [];
+  if (asksShortage) {
+    const shortages = queryOperationalAlerts(db, { alertType: "shortages", limit: 8 }, lang);
+    const header = isFa ? `### \u0648\u0636\u0639\u06CC\u062A \u06A9\u0633\u0631\u06CC\u060C \u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u06AF\u06CC \u0648 \u067E\u0631\u0648\u0646\u062F\u0647\u200C\u0647\u0627\u06CC MER/REP
+- **\u0627\u0642\u0644\u0627\u0645 \u062F\u0627\u0631\u0627\u06CC \u06A9\u0633\u0631\u06CC:** ${f(m.shortageItemsCount)} \u0631\u062F\u06CC\u0641 (\u062C\u0645\u0639 \u06A9\u0633\u0631\u06CC: ${f(m.shortageQtySum)})
+- **\u0627\u0642\u0644\u0627\u0645 \u0622\u0633\u06CC\u0628\u200C\u062F\u06CC\u062F\u0647:** ${f(m.damagedItemsCount)} \u0631\u062F\u06CC\u0641
+- **\u067E\u0631\u0648\u0646\u062F\u0647\u200C\u0647\u0627\u06CC MER \u0628\u0627\u0632:** ${f(m.openMerCount)} \u0645\u0648\u0631\u062F
+- **\u067E\u0631\u0648\u0646\u062F\u0647\u200C\u0647\u0627\u06CC REP \u0628\u0627\u0632:** ${f(m.openRepCount)} \u0645\u0648\u0631\u062F` : `### Shortages, Damages & Open MER/REP
+- **Shortage items:** ${f(m.shortageItemsCount)} rows (total qty: ${f(m.shortageQtySum)})
+- **Damaged items:** ${f(m.damagedItemsCount)} rows
+- **Open MER:** ${f(m.openMerCount)}
+- **Open REP:** ${f(m.openRepCount)}`;
+    const topItems = "items" in shortages && Array.isArray(shortages.items) ? shortages.items : [];
+    const topLines = topItems.slice(0, 6).map((it) => {
+      const d = it;
+      return isFa ? `- \u067E\u06A9\u06CC\u0646\u06AF **${d.shipmentNo}** / \u0646\u06AF\u0644\u0647 ${d.packageNo || "-"}: ${d.description || d.generalDescription} \u2014 \u06A9\u0633\u0631\u06CC: **${f(d.shortage)}${d.countingUnit ? ` ${d.countingUnit}` : ""}**` : `- PL **${d.shipmentNo}** / Pkg ${d.packageNo || "-"}: ${d.description || d.generalDescription} \u2014 Shortage: **${f(d.shortage)}${d.countingUnit ? ` ${d.countingUnit}` : ""}**`;
+    });
+    sections.push(topLines.length > 0 ? `${header}
+
+${isFa ? "**\u0645\u0647\u0645\u200C\u062A\u0631\u06CC\u0646 \u0645\u0648\u0627\u0631\u062F \u06A9\u0633\u0631\u06CC:**" : "**Top Shortages:**"}
+${topLines.join("\n")}` : header);
+  }
+  if (asksChemical) {
+    const exp = queryOperationalAlerts(db, { alertType: "expiring_chemicals", days: 30, limit: 15 }, lang);
+    const items = exp.items || [];
+    if (items.length === 0) {
+      sections.push(
+        isFa ? `### \u0645\u0648\u0627\u062F \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u062F\u0631 \u0622\u0633\u062A\u0627\u0646\u0647 \u0627\u0646\u0642\u0636\u0627 \u0648 \u0645\u0646\u0642\u0636\u06CC\u200C\u0634\u062F\u0647
+\u062F\u0631 \u062D\u0627\u0644 \u062D\u0627\u0636\u0631 \u0647\u06CC\u0686 \u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC **\u062F\u0627\u0631\u0627\u06CC \u0645\u0648\u062C\u0648\u062F\u06CC** \u0628\u0627 \u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627\u06CC \u0632\u06CC\u0631 \u06F3\u06F0 \u0631\u0648\u0632 \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC\u200C\u0634\u062F\u0647 \u062F\u0631 \u067E\u0627\u06CC\u06AF\u0627\u0647 \u062F\u0627\u062F\u0647 \u0627\u0646\u0628\u0627\u0631 \u0648\u062C\u0648\u062F \u0646\u062F\u0627\u0631\u062F (\u06A9\u0644 \u0627\u0642\u0644\u0627\u0645 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u062B\u0628\u062A\u200C\u0634\u062F\u0647: **${f(ov.chemicalsCount)} \u0631\u062F\u06CC\u0641**).
+
+**\u0627\u0642\u062F\u0627\u0645 \u067E\u06CC\u0634\u0646\u0647\u0627\u062F\u06CC:**
+- \u0627\u062F\u0627\u0645\u0647 \u067E\u0627\u06CC\u0634 \u062F\u0648\u0631\u0647\u200C\u0627\u06CC \u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627 \u0648 \u0634\u0631\u0627\u06CC\u0637 \u062F\u0645\u0627\u06CC\u06CC/\u062A\u0647\u0648\u06CC\u0647 \u0627\u0646\u0628\u0627\u0631 \u0645\u0648\u0627\u062F \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u062F\u0631 \u0628\u0627\u0632\u062F\u06CC\u062F\u0647\u0627\u06CC \u0645\u0627\u0647\u0627\u0646\u0647.` : `### Expiring & Expired Chemicals (<30 Days)
+No in-stock chemicals are currently expired or expiring within 30 days (total chemical rows: **${f(ov.chemicalsCount)}**).
+
+**Recommended Action:**
+- Continue routine monthly shelf-life and chemical storage temperature/ventilation checks.`
+      );
+    } else {
+      const expiredCount = items.filter((c) => c.daysRemaining < 0).length;
+      const nearExpiryCount = items.length - expiredCount;
+      const lines = items.map(
+        (c) => isFa ? `- \u067E\u06A9\u06CC\u0646\u06AF **${c.shipmentNo}**: ${c.description} (${c.chemicalType || "\u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC"}) \u2014 ${c.daysRemaining < 0 ? `**\u0645\u0646\u0642\u0636\u06CC\u200C\u0634\u062F\u0647** (${f(Math.abs(c.daysRemaining))} \u0631\u0648\u0632 \u06AF\u0630\u0634\u062A\u0647)` : `**${f(c.daysRemaining)} \u0631\u0648\u0632 \u0628\u0627\u0642\u06CC\u0645\u0627\u0646\u062F\u0647**`}` : `- PL **${c.shipmentNo}**: ${c.description} (${c.chemicalType || "Chemical"}) \u2014 ${c.daysRemaining < 0 ? `**Expired** (${f(Math.abs(c.daysRemaining))}d ago)` : `**${f(c.daysRemaining)}d remaining**`}`
+      );
+      const actionBullets = isFa ? [
+        ...expiredCount > 0 ? [`\u062C\u062F\u0627\u0633\u0627\u0632\u06CC \u0641\u0648\u0631\u06CC (\u0642\u0631\u0646\u0637\u06CC\u0646\u0647) **${f(expiredCount)} \u0642\u0644\u0645 \u0645\u0646\u0642\u0636\u06CC\u200C\u0634\u062F\u0647**\u060C \u062A\u0648\u0642\u0641 \u062A\u062D\u0648\u06CC\u0644 \u0622\u0646\u200C\u0647\u0627 \u0648 \u0647\u0645\u0627\u0647\u0646\u06AF\u06CC \u0628\u0627 \u0648\u0627\u062D\u062F \u06A9\u0646\u062A\u0631\u0644 \u06A9\u06CC\u0641\u06CC\u062A \u0628\u0631\u0627\u06CC \u062A\u0633\u062A \u0645\u062C\u062F\u062F \u0622\u0632\u0645\u0627\u06CC\u0634\u06AF\u0627\u0647\u06CC \u06CC\u0627 \u062A\u0639\u06CC\u06CC\u0646 \u062A\u06A9\u0644\u06CC\u0641 \u0627\u0645\u062D\u0627/\u062A\u0623\u0645\u06CC\u0646 \u0645\u062C\u062F\u062F.`] : [],
+        ...nearExpiryCount > 0 ? [`\u0627\u0648\u0644\u0648\u06CC\u062A\u200C\u062F\u0647\u06CC \u0645\u0635\u0631\u0641 (FEFO) \u0628\u0631\u0627\u06CC **${f(nearExpiryCount)} \u0642\u0644\u0645 \u062F\u0631 \u0622\u0633\u062A\u0627\u0646\u0647 \u0627\u0646\u0642\u0636\u0627 (\u0632\u06CC\u0631 \u06F3\u06F0 \u0631\u0648\u0632)** \u0648 \u0627\u0637\u0644\u0627\u0639\u200C\u0631\u0633\u0627\u0646\u06CC \u0628\u0647 \u0648\u0627\u062D\u062F \u0646\u0635\u0628/\u0628\u0647\u0631\u0647\u200C\u0628\u0631\u062F\u0627\u0631\u06CC \u062C\u0647\u062A \u0635\u062F\u0648\u0631 \u062D\u0648\u0627\u0644\u0647 \u0641\u0648\u0631\u06CC.`] : [],
+        "\u0628\u0631\u0631\u0633\u06CC \u0634\u0631\u0627\u06CC\u0637 \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC (\u062F\u0645\u0627\u060C \u0631\u0637\u0648\u0628\u062A\u060C \u062A\u0647\u0648\u06CC\u0647) \u0648 \u062B\u0628\u062A \u0646\u062A\u06CC\u062C\u0647 \u0628\u0631\u0631\u0633\u06CC \u062F\u0631 \u06AF\u0632\u0627\u0631\u0634 \u0628\u0627\u0632\u062F\u06CC\u062F \u0627\u062F\u0648\u0627\u0631\u06CC \u0627\u0646\u0628\u0627\u0631."
+      ] : [
+        ...expiredCount > 0 ? [`Immediately quarantine **${f(expiredCount)} expired item(s)**, halt issuance, and coordinate with QC for lab re-certification or disposal/re-procurement.`] : [],
+        ...nearExpiryCount > 0 ? [`Prioritize FEFO issuance for **${f(nearExpiryCount)} item(s) expiring within 30 days** and notify erection/commissioning teams.`] : [],
+        "Verify storage temperature/ventilation conditions and log findings in the periodic warehouse inspection checklist."
+      ];
+      sections.push(
+        `${isFa ? `### \u0645\u0648\u0627\u062F \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u0645\u0646\u0642\u0636\u06CC\u200C\u0634\u062F\u0647 \u0648 \u062F\u0631 \u0622\u0633\u062A\u0627\u0646\u0647 \u0627\u0646\u0642\u0636\u0627 (\u0632\u06CC\u0631 \u06F3\u06F0 \u0631\u0648\u0632) \u2014 ${f(items.length)} \u0645\u0648\u0631\u062F` : `### Expired & Expiring Chemicals (<30 Days) \u2014 ${f(items.length)} item(s)`}
+${lines.join("\n")}
+
+${isFa ? "**\u0627\u0642\u062F\u0627\u0645\u0627\u062A \u0644\u0627\u0632\u0645 \u0648 \u067E\u06CC\u0634\u0646\u0647\u0627\u062F\u06CC:**" : "**Recommended Actions:**"}
+${actionBullets.map((b) => `- ${b}`).join("\n")}`
+      );
+    }
+  }
+  if (asksTransit) {
+    sections.push(
+      isFa ? `### \u062E\u0644\u0627\u0635\u0647 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u062F\u0631 \u0631\u0627\u0647 (${f(m.transitRows)} \u0631\u062F\u06CC\u0641)
+- **\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644:** ${f(m.transitShippingPackingsCount)} \u067E\u06A9\u06CC\u0646\u06AF
+- **\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC:** ${f(m.transitInspectionPackingsCount)} \u067E\u06A9\u06CC\u0646\u06AF
+- **\u0631\u0633\u06CC\u062F\u0647:** ${f(m.transitArrivedPackingsCount)} \u067E\u06A9\u06CC\u0646\u06AF` : `### In-Transit Summary (${f(m.transitRows)} rows)
+- **Shipping:** ${f(m.transitShippingPackingsCount)} packings
+- **Under Inspection:** ${f(m.transitInspectionPackingsCount)} packings
+- **Arrived:** ${f(m.transitArrivedPackingsCount)} packings`
+    );
+  }
+  if (asksWeight) {
+    sections.push(
+      isFa ? `### \u06AF\u0632\u0627\u0631\u0634 \u0648\u0632\u0646 \u0648 \u067E\u06A9\u06CC\u0646\u06AF\u200C\u0647\u0627\u06CC \u0627\u0646\u0628\u0627\u0631
+- **\u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A\u200C\u0647\u0627\u06CC \u06CC\u06A9\u062A\u0627:** ${f(m.uniquePackings)}
+- **\u0646\u06AF\u0644\u0647\u200C\u0647\u0627\u06CC \u06CC\u06A9\u062A\u0627:** ${f(ov.uniquePackages)}
+- **\u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u062B\u0628\u062A \u06A9\u0644\u06CC:** ${f(m.generalRows)} | **\u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u062C\u0632\u0626\u06CC\u0627\u062A:** ${f(m.detailedRows)}
+- **\u062C\u0645\u0639 \u0648\u0632\u0646 \u062E\u0627\u0644\u0635:** ${f(m.netWeightTons)} \u062A\u0646
+- **\u062C\u0645\u0639 \u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635:** ${f(m.grossWeightTons)} \u062A\u0646
+- **\u06A9\u0644 \u0645\u0628\u0644\u063A \u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644:** ${f(ov.freightCostSum)} \u0631\u06CC\u0627\u0644` : `### Weight & Packing Totals
+- **Unique Packing Lists:** ${f(m.uniquePackings)}
+- **Unique Packages:** ${f(ov.uniquePackages)}
+- **General Rows:** ${f(m.generalRows)} | **Detailed Rows:** ${f(m.detailedRows)}
+- **Total Net Weight:** ${f(m.netWeightTons)} t
+- **Total Gross Weight:** ${f(m.grossWeightTons)} t
+- **Total Freight Cost:** ${f(ov.freightCostSum)} IRR`
+    );
+  }
+  if (asksIsland) {
+    const agg = aggregateWarehouseByField(db, { groupBy: "island", scope: "detailed", limit: 10 }, lang);
+    const lines = agg.groups.map((g) => {
+      const row = g;
+      return isFa ? `- **${row.group}:** ${f(row.rows)} \u0631\u062F\u06CC\u0641 (\u062F\u0627\u0631\u0627\u06CC \u0645\u0648\u062C\u0648\u062F\u06CC \u06A9\u0627\u0631\u0641\u0631\u0645\u0627: **${f(row.mainStockRows)}** \u0631\u062F\u06CC\u0641 \xB7 \u0645\u0648\u062C\u0648\u062F\u06CC \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631: **${f(row.contractorStockRows)}** \u0631\u062F\u06CC\u0641)` : `- **${row.group}:** ${f(row.rows)} rows (Main Stock: **${f(row.mainStockRows)}** rows \xB7 Contractor Stock: **${f(row.contractorStockRows)}** rows)`;
+    });
+    if (lines.length > 0) {
+      sections.push(`${isFa ? "### \u062A\u0641\u06A9\u06CC\u06A9 \u0627\u0642\u0644\u0627\u0645 \u0648 \u0645\u0648\u062C\u0648\u062F\u06CC \u0628\u0631 \u0627\u0633\u0627\u0633 \u062C\u0632\u06CC\u0631\u0647" : "### Breakdown by Island"}
+${lines.join("\n")}`);
+    }
+  }
+  if (asksLocation) {
+    const agg = aggregateWarehouseByField(db, { groupBy: "storageLocation", scope: "detailed", limit: 12 }, lang);
+    const lines = agg.groups.map((g) => {
+      const row = g;
+      return isFa ? `- **${row.group}:** ${f(row.rows)} \u0631\u062F\u06CC\u0641 (\u0645\u0648\u062C\u0648\u062F\u06CC \u06A9\u0627\u0631\u0641\u0631\u0645\u0627: ${f(row.mainStockRows)} \u0631\u062F\u06CC\u0641 \xB7 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631: ${f(row.contractorStockRows)} \u0631\u062F\u06CC\u0641)` : `- **${row.group}:** ${f(row.rows)} rows (Main Stock: ${f(row.mainStockRows)} \xB7 Contractor: ${f(row.contractorStockRows)})`;
+    });
+    if (lines.length > 0) {
+      sections.push(`${isFa ? "### \u062A\u0641\u06A9\u06CC\u06A9 \u0627\u0642\u0644\u0627\u0645 \u0628\u0631 \u0627\u0633\u0627\u0633 \u0645\u062D\u0644 \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC" : "### Breakdown by Storage Location"}
+${lines.join("\n")}`);
+    }
+  }
+  if (asksSupplier) {
+    const agg = aggregateWarehouseByField(db, { groupBy: "supplier", scope: "general", sortBy: "rows", limit: 10 }, lang);
+    const lines = agg.groups.map((g) => {
+      const row = g;
+      return isFa ? `- **${row.group}:** ${f(row.uniquePackings)} \u067E\u06A9\u06CC\u0646\u06AF (${f(row.rows)} \u0646\u06AF\u0644\u0647 \xB7 \u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635: ${f(row.grossWeightTons)} \u062A\u0646)` : `- **${row.group}:** ${f(row.uniquePackings)} packings (${f(row.rows)} packages \xB7 Gross: ${f(row.grossWeightTons)} t)`;
+    });
+    if (lines.length > 0) {
+      sections.push(`${isFa ? "### \u067E\u0631\u062A\u06A9\u0631\u0627\u0631\u062A\u0631\u06CC\u0646 \u062A\u0623\u0645\u06CC\u0646\u200C\u06A9\u0646\u0646\u062F\u06AF\u0627\u0646" : "### Top Suppliers"}
+${lines.join("\n")}`);
+    }
+  }
+  if (asksOpi) {
+    sections.push(
+      isFa ? `### \u0648\u0636\u0639\u06CC\u062A \u0628\u0627\u0632\u0631\u0633\u06CC OPI
+- **\u0627\u0642\u0644\u0627\u0645 \u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 OPI (\u0628\u062F\u0648\u0646 \u0645\u0642\u062F\u0627\u0631 \u0648\u0627\u0642\u0639\u06CC):** ${f(m.opiPendingCount)} \u0631\u062F\u06CC\u0641 \u0627\u0632 ${f(m.detailedRows)} \u0631\u062F\u06CC\u0641 \u062C\u0632\u0626\u06CC\u0627\u062A
+- **\u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647\u200C\u0647\u0627\u06CC OPI \u062B\u0628\u062A\u200C\u0634\u062F\u0647:** ${f(ov.documents.opiInvitations)} | **\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0627\u062A OPI:** ${f(ov.documents.opiMinutes)}` : `### OPI Inspection Status
+- **Pending OPI items:** ${f(m.opiPendingCount)} of ${f(m.detailedRows)} detailed rows
+- **OPI Invitations:** ${f(ov.documents.opiInvitations)} | **OPI Minutes:** ${f(ov.documents.opiMinutes)}`
+    );
+  }
+  if (asksToolsOrSpares) {
+    sections.push(
+      isFa ? `### \u0627\u0642\u0644\u0627\u0645 \u062A\u062E\u0635\u0635\u06CC \u0627\u0646\u0628\u0627\u0631
+- **\u0627\u0628\u0632\u0627\u0631 \u0645\u062E\u0635\u0648\u0635:** ${f(ov.specialToolsCount)} \u0631\u062F\u06CC\u0641
+- **\u0644\u0648\u0627\u0632\u0645 \u06CC\u062F\u06A9\u06CC:** ${f(ov.sparePartsCount)} \u0631\u062F\u06CC\u0641
+- **\u0645\u0648\u0627\u062F \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC:** ${f(ov.chemicalsCount)} \u0631\u062F\u06CC\u0641` : `### Specialized Categories
+- **Special Tools:** ${f(ov.specialToolsCount)} rows
+- **Spare Parts:** ${f(ov.sparePartsCount)} rows
+- **Chemicals:** ${f(ov.chemicalsCount)} rows`
+    );
+  }
+  if (asksDocs) {
+    const d = ov.documents;
+    sections.push(
+      isFa ? `### \u0622\u0645\u0627\u0631 \u0627\u0633\u0646\u0627\u062F \u0648 \u0641\u0631\u0645\u200C\u0647\u0627\u06CC \u0631\u0633\u0645\u06CC \u0627\u0646\u0628\u0627\u0631
+- \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0627\u062A \u0648\u0631\u0648\u062F \u0628\u0647 \u0633\u0627\u06CC\u062A: ${f(d.siteEntryMinutes)}
+- \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647\u200C\u0647\u0627\u06CC OPI: ${f(d.opiInvitations)} | \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0627\u062A OPI: ${f(d.opiMinutes)}
+- \u06AF\u0632\u0627\u0631\u0634\u200C\u0647\u0627\u06CC \u0645\u063A\u0627\u06CC\u0631\u062A OSDR: ${f(d.osdrReports)}
+- \u0627\u0633\u0646\u0627\u062F \u0631\u0633\u06CC\u062F GCV: ${f(d.gcvDocuments)} | \u062D\u0648\u0627\u0644\u0647\u200C\u0647\u0627\u06CC MIV/SMR: ${f(d.mivDocuments)}
+- \u0641\u0631\u0645\u200C\u0647\u0627\u06CC \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC: ${f(d.substitutions)} | \u0628\u0631\u0622\u0648\u0631\u062F \u0645\u062A\u0631\u06CC\u0627\u0644 (MTO): ${f(d.materialEstimates)}` : `### Official Warehouse Documents Summary
+- Site Entry Minutes: ${f(d.siteEntryMinutes)}
+- OPI Invitations: ${f(d.opiInvitations)} | OPI Minutes: ${f(d.opiMinutes)}
+- OSDR Reports: ${f(d.osdrReports)}
+- GCV Receipts: ${f(d.gcvDocuments)} | MIV/SMR Issues: ${f(d.mivDocuments)}
+- Substitutions: ${f(d.substitutions)} | Material Estimates: ${f(d.materialEstimates)}`
+    );
+  }
+  if (sections.length === 0) {
+    const { analysis } = runLocalWarehouseAnalysis(db, lang);
+    sections.push(
+      `${analysis.summary}
+
+${isFa ? "**\u0627\u0642\u062F\u0627\u0645\u0627\u062A \u067E\u06CC\u0634\u0646\u0647\u0627\u062F\u06CC:**" : "**Recommended Actions:**"}
+${analysis.priorityActions.map((a) => `- ${a}`).join("\n")}`
+    );
+  }
+  return {
+    answer: sections.join("\n\n"),
+    metrics: m
+  };
+}
+function classifyItemLocally(description, size = "", itemCode = "", lang = "fa") {
+  const cleanDesc = normKey4(description);
+  const generalDescription = inferGeneralDescription(cleanDesc);
+  const { itemCategory, chemicalType } = inferItemClassification(cleanDesc, "", generalDescription);
+  let rawUnit = "PC";
+  if (itemCategory === "chemicals") {
+    if (/\b(oil|liquid|coolant|thinner|acid|solvent|paint|primer|glycol)\b|روغن|مایع|رنگ|تینر|اسید|حلال/i.test(cleanDesc)) {
+      rawUnit = "L";
+    } else if (/\b(grease|powder|resin|grout|salt|silica)\b|گریس|پودر|رزین|گروت|سیلیکاژل/i.test(cleanDesc)) {
+      rawUnit = "KG";
+    } else if (/\b(gas|sf6|argon|nitrogen|oxygen)\b|گاز|آرگون|نیتروژن/i.test(cleanDesc)) {
+      rawUnit = "CYL";
+    }
+  } else if (/\b(cable|wire|pipe|hose|tubing|tape|strip|conduit)\b|کابل|سیم|لوله|شلنگ|نوار/i.test(cleanDesc)) {
+    rawUnit = "M";
+  } else if (/\b(kit|set|tool\s*set|spare\s*kit|seal\s*kit|gasket\s*kit)\b|ست|کیت/i.test(cleanDesc)) {
+    rawUnit = "SET";
+  } else if (/\b(sheet|plate|grating|insulation\s+board)\b|ورق|گریتینگ/i.test(cleanDesc)) {
+    rawUnit = "SHEET";
+  } else if (/\b(electrode|welding\s+rod)\b|الکترود/i.test(cleanDesc)) {
+    rawUnit = "KG";
+  }
+  const countingUnit = lang === "fa" ? normalizeCountingUnitToFa(rawUnit) : rawUnit;
+  let notes = "";
+  if (itemCategory === "chemicals") {
+    notes = lang === "fa" ? "\u0646\u06AF\u0647\u062F\u0627\u0631\u06CC \u062F\u0631 \u0627\u0646\u0628\u0627\u0631 \u0633\u0631\u067E\u0648\u0634\u06CC\u062F\u0647 \u0628\u0627 \u062A\u0647\u0648\u06CC\u0647 \u0645\u0646\u0627\u0633\u0628 \u0648 \u06A9\u0646\u062A\u0631\u0644 \u062F\u0648\u0631\u0647\u200C\u0627\u06CC \u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627\u0621 \u0648 MSDS." : "Store in ventilated covered chemical storage; monitor shelf life and MSDS.";
+  } else if (itemCategory === "special_tools") {
+    notes = lang === "fa" ? "\u062B\u0628\u062A \u062F\u0631 \u0641\u0647\u0631\u0633\u062A \u0627\u0628\u0632\u0627\u0631 \u0645\u062E\u0635\u0648\u0635\u061B \u062A\u062D\u0648\u06CC\u0644 \u0628\u0627 \u0631\u0633\u06CC\u062F \u06A9\u0646\u062A\u0631\u0644 \u06A9\u0627\u0644\u06CC\u0628\u0631\u0627\u0633\u06CC\u0648\u0646 \u0648 \u0628\u0631\u06AF\u0634\u062A \u067E\u0633 \u0627\u0632 \u0627\u062A\u0645\u0627\u0645 \u0639\u0645\u0644\u06CC\u0627\u062A." : "Track as special tool; verify calibration status upon issuance and return.";
+  } else if (itemCategory === "spare_parts") {
+    notes = lang === "fa" ? "\u0642\u0644\u0645 \u06CC\u062F\u06A9\u06CC\u061B \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC \u062F\u0631 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0636\u062F \u0631\u0637\u0648\u0628\u062A \u0648 \u0628\u0631\u0686\u0633\u0628\u200C\u06AF\u0630\u0627\u0631\u06CC \u06A9\u062F \u06A9\u0627\u0644\u0627 \u062C\u0647\u062A \u062F\u0633\u062A\u0631\u0633\u06CC \u0633\u0631\u06CC\u0639." : "Spare part; keep in moisture-protected packaging with clear item code labeling.";
+  } else if (size || itemCode) {
+    notes = lang === "fa" ? "\u0628\u0627\u0632\u0631\u0633\u06CC \u0638\u0627\u0647\u0631\u06CC \u0648 \u0627\u0646\u0637\u0628\u0627\u0642 \u0633\u0627\u06CC\u0632 \u0648 \u06A9\u062F \u06A9\u0627\u0644\u0627 \u0647\u0646\u06AF\u0627\u0645 \u06AF\u0634\u0627\u06CC\u0634 (OPI) \u0627\u0646\u062C\u0627\u0645 \u0634\u0648\u062F." : "Verify visual condition, size, and item code during OPI inspection.";
+  }
+  return {
+    generalDescription,
+    itemCategory,
+    chemicalType,
+    countingUnit,
+    notes
+  };
 }
 
 // src/shared/validation.ts
@@ -22368,6 +23568,39 @@ ${record.description}` : ""
           "\u0627\u062A\u0635\u0627\u0644 \u0628\u0647 \u0633\u0631\u0648\u0631 SMTP \u06CC\u0627 \u0627\u0631\u0633\u0627\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u0622\u0632\u0645\u0627\u06CC\u0634\u06CC \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0647\u0627\u0633\u062A\u060C \u067E\u0648\u0631\u062A \u0648 \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
           "Failed to connect to SMTP server or deliver test email. Verify host, port, and credentials."
         )
+      });
+    }
+  });
+  app.get("/api/admin/ai/status", requireSuperuser, (_req, res) => {
+    res.json(getMistralPublicStatus());
+  });
+  app.post("/api/admin/ai/test", requireSuperuser, otpIpLimiter, async (req, res) => {
+    try {
+      const result = await testMistralConnection({ timeoutMs: 12e3 });
+      store2.addAudit({
+        user: sanitizeUser(req.currentUser),
+        action: "ADMIN_AI_CONNECTION_TEST",
+        scope: "auth",
+        targetId: req.user.id,
+        summary: result.ok ? `\u0622\u0632\u0645\u0648\u0646 \u0645\u0648\u0641\u0642 \u0627\u062A\u0635\u0627\u0644 Mistral AI (${result.latencyMs}ms \xB7 \u0645\u062F\u0644 \u0686\u062A: ${result.chatModel})` : `\u0622\u0632\u0645\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 Mistral AI \u0646\u0627\u0645\u0648\u0641\u0642 (${result.code || "ERROR"})`
+      });
+      store2.saveImmediate();
+      res.json(result);
+    } catch (err) {
+      const statusInfo = getMistralPublicStatus();
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.json({
+        ok: false,
+        configured: statusInfo.configured,
+        mode: statusInfo.mode,
+        latencyMs: 0,
+        baseUrl: statusInfo.baseUrl,
+        chatModel: statusInfo.chatModel,
+        visionModel: statusInfo.visionModel,
+        audioModel: statusInfo.audioModel,
+        code: mapped?.code || "MISTRAL_TEST_FAILED",
+        messageFa: mapped?.messageFa || "\u0622\u0632\u0645\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0633\u0631\u0648\u0631 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+        messageEn: mapped?.messageEn || "Mistral AI connectivity test failed. Please verify server environment settings."
       });
     }
   });
@@ -29020,8 +30253,18 @@ ${record.description}` : ""
       res.status(400).json({ error: errMsg(req, "\u062F\u0627\u062F\u0647\u200C\u0627\u06CC \u0628\u0631\u0627\u06CC \u062A\u062D\u0644\u06CC\u0644 \u0627\u0631\u0633\u0627\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A", "No input data provided for extraction") });
       return;
     }
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
+    if (base64Data && base64Data.length > 22e6) {
+      res.status(413).json({
+        error: errMsg(
+          req,
+          "\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 (\u06F1\u06F5 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A) \u0627\u0633\u062A.",
+          "Uploaded file payload exceeds the 15MB limit."
+        )
+      });
+      return;
+    }
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
@@ -29029,118 +30272,84 @@ ${record.description}` : ""
         base64Data,
         mimeType
       });
-      res.json({ result: offlineResult });
+      res.json({ result: offlineResult, engine: "local" });
       return;
     }
     try {
-      const ai = new GoogleGenAI({
-        apiKey,
-        httpOptions: {
-          headers: {
-            "User-Agent": "aistudio-build"
-          }
-        }
-      });
       const outLang = lang === "en" ? "en" : "fa";
-      const systemInstruction = target === "general" ? `You are a warehouse data-entry extraction assistant for an industrial power-plant warehouse system (SAMAAN). Extract general shipment header fields and package line items accurately from the provided ${mode || "input"}. Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions must be numeric in meters. Vehicle license plate should follow Iranian plate text like "60 \u0627\u06CC\u0631\u0627\u0646 985 \u0639 14" when recognizable. For packageType, use ${outLang === "fa" ? "strictly Persian terms (e.g. \u0635\u0646\u062F\u0648\u0642 \u0686\u0648\u0628\u06CC, \u062C\u0639\u0628\u0647 \u0645\u0634\u0628\u06A9, \u067E\u0627\u0644\u062A, \u0628\u0627\u0646\u062F\u0644, \u06A9\u0627\u0631\u062A\u0646)" : "strictly English terms (e.g. Wooden Box, Crate, Pallet, Bundle, Carton)"}.` : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Extract equipment items (itemNo, description, generalDescription, size, itemCode, mtoRef, packingQty, countingUnit, remarks/notes, shipmentNo, packageNo) accurately from the provided ${mode || "input"}. Omit fields not present rather than guessing fake IDs.`;
-      const generalSchema = {
-        type: Type.OBJECT,
-        properties: {
-          header: {
-            type: Type.OBJECT,
-            properties: {
-              packingListNo: { type: Type.STRING },
-              arrivalDate: { type: Type.STRING },
-              supplier: { type: Type.STRING },
-              dispatchLocation: { type: Type.STRING },
-              employerEntryMinutesNo: { type: Type.STRING },
-              mapnaEntryMinutesNo: { type: Type.STRING },
-              releaseNo: { type: Type.STRING },
-              releaseDate: { type: Type.STRING },
-              billOfLadingNo: { type: Type.STRING },
-              vehicleNo: { type: Type.STRING },
-              weighbridgeWeight: { type: Type.NUMBER },
-              freightCost: { type: Type.NUMBER },
-              driverName: { type: Type.STRING },
-              opiInvitationNo: { type: Type.STRING },
-              opiInvitationDate: { type: Type.STRING },
-              island: { type: Type.STRING },
-              system: { type: Type.STRING },
-              subSystem: { type: Type.STRING },
-              unit: { type: Type.STRING }
-            }
-          },
-          packages: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                packageNo: { type: Type.STRING },
-                packageType: { type: Type.STRING },
-                itemCount: { type: Type.INTEGER },
-                itemDescription: { type: Type.STRING },
-                grossWeight: { type: Type.NUMBER },
-                netWeight: { type: Type.NUMBER },
-                lengthCm: { type: Type.NUMBER },
-                widthCm: { type: Type.NUMBER },
-                heightCm: { type: Type.NUMBER }
-              }
-            }
-          },
-          transcript: { type: Type.STRING }
-        }
-      };
-      const detailedSchema = {
-        type: Type.OBJECT,
-        properties: {
-          shipmentNo: { type: Type.STRING },
-          packageNo: { type: Type.STRING },
-          transcript: { type: Type.STRING },
-          items: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                itemNo: { type: Type.STRING },
-                generalDescription: { type: Type.STRING },
-                description: { type: Type.STRING },
-                size: { type: Type.STRING },
-                itemCode: { type: Type.STRING },
-                mtoRef: { type: Type.STRING },
-                packingQty: { type: Type.NUMBER },
-                actualQty: { type: Type.NUMBER },
-                damagedQty: { type: Type.NUMBER },
-                countingUnit: { type: Type.STRING },
-                notes: { type: Type.STRING }
-              }
-            }
-          }
-        }
-      };
-      const parts = [];
-      if (base64Data && mimeType) {
-        parts.push({
-          inlineData: {
-            mimeType,
-            data: base64Data
-          }
+      const systemInstruction = target === "general" ? `You are a warehouse data-entry extraction assistant for an industrial power-plant warehouse system (SAMAAN). Return ONLY a valid JSON object matching { "header": { "packingListNo", "arrivalDate", "supplier", "dispatchLocation", "employerEntryMinutesNo", "mapnaEntryMinutesNo", "releaseNo", "releaseDate", "billOfLadingNo", "vehicleNo", "weighbridgeWeight", "freightCost", "driverName", "opiInvitationNo", "opiInvitationDate", "island", "system", "subSystem", "unit" }, "packages": [{ "packageNo", "packageType", "itemCount", "itemDescription", "grossWeight", "netWeight", "lengthCm", "widthCm", "heightCm" }], "transcript": "" }. Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions must be numeric in meters. Vehicle license plate should follow Iranian plate text like "60 \u0627\u06CC\u0631\u0627\u0646 985 \u0639 14" when recognizable. For packageType, use ${outLang === "fa" ? "strictly Persian terms (e.g. \u0635\u0646\u062F\u0648\u0642 \u0686\u0648\u0628\u06CC, \u062C\u0639\u0628\u0647 \u0645\u0634\u0628\u06A9, \u067E\u0627\u0644\u062A, \u0628\u0627\u0646\u062F\u0644, \u06A9\u0627\u0631\u062A\u0646)" : "strictly English terms (e.g. Wooden Box, Crate, Pallet, Bundle, Carton)"}.` : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Return ONLY a valid JSON object matching { "shipmentNo": "", "packageNo": "", "transcript": "", "items": [{ "itemNo", "generalDescription", "description", "size", "itemCode", "mtoRef", "packingQty", "actualQty", "damagedQty", "countingUnit", "notes" }] }. Omit or leave empty fields not present rather than guessing fake IDs.`;
+      const cleanMime = String(mimeType || "").split(";")[0].trim().toLowerCase();
+      let rawModelText = "";
+      let transcriptText = "";
+      if (base64Data && (mode === "voice" || cleanMime.startsWith("audio/"))) {
+        const audioBuffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ""), "base64");
+        const transcription = await transcribeAudioWithMistral({
+          audioBuffer,
+          mimeType: cleanMime || "audio/webm",
+          language: outLang
         });
-      }
-      parts.push({
-        text: textData ? `Extract structured ${target} warehouse equipment data from this content:
-${textData}` : `Analyze the attached ${mode === "voice" ? "voice command audio (Persian or English)" : "document/image"} and extract structured ${target} warehouse equipment fields in JSON format.`
-      });
-      const response = await ai.models.generateContent({
-        model: "gemini-4-hydrogen",
-        contents: { parts },
-        config: {
+        transcriptText = transcription.text;
+        const chatRes = await callMistralChat({
+          messages: [
+            { role: "system", content: systemInstruction },
+            {
+              role: "user",
+              content: `Extract structured ${target} warehouse equipment data in JSON from this transcribed voice command:
+${transcriptText}`
+            }
+          ],
+          responseFormat: "json_object",
+          temperature: 0.1
+        });
+        rawModelText = chatRes.content;
+      } else if (base64Data && cleanMime.startsWith("image/")) {
+        const visionRes = await callMistralVision({
           systemInstruction,
-          responseMimeType: "application/json",
-          responseSchema: target === "general" ? generalSchema : detailedSchema
-        }
-      });
-      const rawJson = (response.text || "{}").trim();
-      const parsed = JSON.parse(rawJson);
+          images: [{ mimeType: cleanMime, base64Data }],
+          prompt: `Analyze the attached warehouse packing list / equipment document image and return structured ${target} fields strictly as JSON.`,
+          responseFormat: "json_object",
+          temperature: 0.1
+        });
+        rawModelText = visionRes.content;
+      } else if (base64Data && cleanMime === "application/pdf") {
+        const ocrRes = await callMistralOcr({
+          mimeType: "application/pdf",
+          base64Data
+        });
+        const extractedDocText = (ocrRes.fullMarkdown || textData || "").slice(0, 48e3);
+        const chatRes = await callMistralChat({
+          messages: [
+            { role: "system", content: systemInstruction },
+            {
+              role: "user",
+              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this OCR document text:
+${extractedDocText}`
+            }
+          ],
+          responseFormat: "json_object",
+          temperature: 0.1
+        });
+        rawModelText = chatRes.content;
+      } else {
+        const boundedText = String(textData || "").slice(0, 48e3);
+        const chatRes = await callMistralChat({
+          messages: [
+            { role: "system", content: systemInstruction },
+            {
+              role: "user",
+              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this content:
+${boundedText}`
+            }
+          ],
+          responseFormat: "json_object",
+          temperature: 0.1
+        });
+        rawModelText = chatRes.content;
+      }
+      const parsed = extractJsonFromMistralText(rawModelText);
+      if (transcriptText && !parsed.transcript) {
+        parsed.transcript = transcriptText;
+      }
       if (target === "detailed" && Array.isArray(parsed.items)) {
         parsed.items = parsed.items.map((it) => {
           const inferred = !it.itemCategory ? inferItemClassification(it.description, it.notes, it.generalDescription) : { itemCategory: it.itemCategory, chemicalType: "" };
@@ -29153,7 +30362,7 @@ ${textData}` : `Analyze the attached ${mode === "voice" ? "voice command audio (
           };
         });
       }
-      res.json({ result: parsed });
+      res.json({ result: parsed, engine: "mistral" });
     } catch {
       const offlineResult = extractEquipmentOffline({
         target,
@@ -29162,7 +30371,7 @@ ${textData}` : `Analyze the attached ${mode === "voice" ? "voice command audio (
         base64Data,
         mimeType
       });
-      res.json({ result: offlineResult });
+      res.json({ result: offlineResult, engine: "local" });
     }
   });
   function getLiveWarehouseQueryDb() {
@@ -29203,208 +30412,198 @@ ${textData}` : `Analyze the attached ${mode === "voice" ? "voice command audio (
       transitInspectionPackingsCount: ov.transitInspectionPackingsCount
     };
   }
-  function createGeminiClient(apiKey) {
-    return new GoogleGenAI({
-      apiKey,
-      httpOptions: {
-        headers: {
-          "User-Agent": "aistudio-build"
-        }
-      }
-    });
-  }
-  async function callGeminiWithRetry(fn, maxAttempts = 3) {
-    let lastErr;
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      try {
-        return await fn();
-      } catch (err) {
-        lastErr = err;
-        const msg = err instanceof Error ? err.message : String(err);
-        const isTransient = /503|429|UNAVAILABLE|RESOURCE_EXHAUSTED|high demand|overloaded|DEADLINE_EXCEEDED|timeout/i.test(msg);
-        if (!isTransient || attempt === maxAttempts) {
-          throw err;
-        }
-        const delayMs = attempt === 1 ? 650 : 1500;
-        await new Promise((resolve) => setTimeout(resolve, delayMs));
-      }
-    }
-    throw lastErr;
-  }
   const WAREHOUSE_AI_TOOLS = [
     {
-      name: "search_warehouse_items",
-      description: 'Search power-plant warehouse items across Detailed Equipment, General Equipment, and In-Transit records. Supports bilingual Persian/English queries, pipe/valve sizes (e.g., 8", 8 inch, DN200, 1/2"), item codes, packing lists, suppliers, islands, systems, storage locations, categories, and stock/alert status filters. Returns EXACT aggregated stock totals grouped by counting unit across ALL matching rows (mainWarehouseStock, contractorStock, totalSiteStock, packingQty, actualQty, shortage, damagedQty) plus top matching rows and closestSuggestions when 0 exact rows match.',
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          query: {
-            type: Type.STRING,
-            description: 'Free-text item search query such as "Pipe 8\\"", "Gate Valve DN100", "Cable 3x120", "\u0644\u0648\u0644\u0647 \u06F8 \u0627\u06CC\u0646\u0686", or item description keywords.'
-          },
-          size: {
-            type: Type.STRING,
-            description: 'Optional explicit size filter such as "8\\"", "DN200", "4 inch", "1/2\\"".'
-          },
-          itemCode: {
-            type: Type.STRING,
-            description: "Optional item code / tag / part number filter."
-          },
-          packingListNo: {
-            type: Type.STRING,
-            description: "Optional packing list / shipment number filter."
-          },
-          supplier: {
-            type: Type.STRING,
-            description: "Optional supplier/vendor name filter."
-          },
-          island: {
-            type: Type.STRING,
-            description: "Optional plant island filter (e.g., GT, ST, HRSG, BOP, Electrical)."
-          },
-          system: {
-            type: Type.STRING,
-            description: "Optional system or sub-system filter."
-          },
-          storageLocation: {
-            type: Type.STRING,
-            description: "Optional warehouse shed / storage location filter."
-          },
-          itemCategory: {
-            type: Type.STRING,
-            enum: ["special_tools", "chemicals", "spare_parts"],
-            description: "Optional specialized item category filter. Omit if not filtering by category."
-          },
-          statusFilter: {
-            type: Type.STRING,
-            enum: ["all", "in_stock", "main_stock", "contractor_stock", "shortage", "damaged", "open_mer", "open_rep", "opi_pending"],
-            description: "Optional operational status filter."
-          },
-          scope: {
-            type: Type.STRING,
-            enum: ["all", "detailed", "general", "transit"],
-            description: 'Which warehouse section(s) to search. Defaults to "all".'
-          },
-          limit: {
-            type: Type.NUMBER,
-            description: "Max sample item rows to return (1-50, default 20). Totals are always computed across ALL matching rows."
+      type: "function",
+      function: {
+        name: "search_warehouse_items",
+        description: 'Search power-plant warehouse items across Detailed Equipment, General Equipment, and In-Transit records. Supports bilingual Persian/English queries, pipe/valve sizes (e.g., 8", 8 inch, DN200, 1/2"), item codes, packing lists, suppliers, islands, systems, storage locations, categories, and stock/alert status filters. Returns EXACT aggregated stock totals grouped by counting unit across ALL matching rows (mainWarehouseStock, contractorStock, totalSiteStock, packingQty, actualQty, shortage, damagedQty) plus top matching rows and closestSuggestions when 0 exact rows match.',
+        parameters: {
+          type: "object",
+          properties: {
+            query: {
+              type: "string",
+              description: 'Free-text item search query such as "Pipe 8\\"", "Gate Valve DN100", "Cable 3x120", "\u0644\u0648\u0644\u0647 \u06F8 \u0627\u06CC\u0646\u0686", or item description keywords.'
+            },
+            size: {
+              type: "string",
+              description: 'Optional explicit size filter such as "8\\"", "DN200", "4 inch", "1/2\\"".'
+            },
+            itemCode: {
+              type: "string",
+              description: "Optional item code / tag / part number filter."
+            },
+            packingListNo: {
+              type: "string",
+              description: "Optional packing list / shipment number filter."
+            },
+            supplier: {
+              type: "string",
+              description: "Optional supplier/vendor name filter."
+            },
+            island: {
+              type: "string",
+              description: "Optional plant island filter (e.g., GT, ST, HRSG, BOP, Electrical)."
+            },
+            system: {
+              type: "string",
+              description: "Optional system or sub-system filter."
+            },
+            storageLocation: {
+              type: "string",
+              description: "Optional warehouse shed / storage location filter."
+            },
+            itemCategory: {
+              type: "string",
+              enum: ["special_tools", "chemicals", "spare_parts"],
+              description: "Optional specialized item category filter. Omit if not filtering by category."
+            },
+            statusFilter: {
+              type: "string",
+              enum: ["all", "in_stock", "main_stock", "contractor_stock", "shortage", "damaged", "open_mer", "open_rep", "opi_pending"],
+              description: "Optional operational status filter."
+            },
+            scope: {
+              type: "string",
+              enum: ["all", "detailed", "general", "transit"],
+              description: 'Which warehouse section(s) to search. Defaults to "all".'
+            },
+            limit: {
+              type: "number",
+              description: "Max sample item rows to return (1-50, default 20). Totals are always computed across ALL matching rows."
+            }
           }
         }
       }
     },
     {
-      name: "get_warehouse_overview",
-      description: "Get complete live warehouse overview KPIs: unique packings, unique packages, general/detailed/transit row counts, gross/net weight in tons, total freight cost, shortages, damages, open MER/REP, pending OPI, expiring chemicals (<30 days), stock row counts, special categories, and official document counts.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {}
+      type: "function",
+      function: {
+        name: "get_warehouse_overview",
+        description: "Get complete live warehouse overview KPIs: unique packings, unique packages, general/detailed/transit row counts, gross/net weight in tons, total freight cost, shortages, damages, open MER/REP, pending OPI, expiring chemicals (<30 days), stock row counts, special categories, and official document counts.",
+        parameters: {
+          type: "object",
+          properties: {}
+        }
       }
     },
     {
-      name: "get_packing_list_details",
-      description: "Retrieve a complete 360-degree report for a specific packing list number across General packages, Detailed items (with unit-grouped stock totals), In-Transit status, weights, shortages/MER/REP, and all linked official documents (Site Entry, OPI, OSDR, GCV, MIV/SMR, Substitutions).",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          packingListNo: {
-            type: Type.STRING,
-            description: "Exact or partial packing list / shipment number."
+      type: "function",
+      function: {
+        name: "get_packing_list_details",
+        description: "Retrieve a complete 360-degree report for a specific packing list number across General packages, Detailed items (with unit-grouped stock totals), In-Transit status, weights, shortages/MER/REP, and all linked official documents (Site Entry, OPI, OSDR, GCV, MIV/SMR, Substitutions).",
+        parameters: {
+          type: "object",
+          properties: {
+            packingListNo: {
+              type: "string",
+              description: "Exact or partial packing list / shipment number."
+            }
+          },
+          required: ["packingListNo"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "aggregate_warehouse_by_field",
+        description: "Run a GROUP BY analytical breakdown of the warehouse by island, supplier, system, subSystem, unit, storageLocation, generalDescription, itemCategory, countingUnit, overallStatus (for transit), arrivalMonth, or arrivalYear.",
+        parameters: {
+          type: "object",
+          properties: {
+            groupBy: {
+              type: "string",
+              enum: [
+                "island",
+                "supplier",
+                "system",
+                "subSystem",
+                "unit",
+                "storageLocation",
+                "generalDescription",
+                "itemCategory",
+                "countingUnit",
+                "overallStatus",
+                "arrivalMonth",
+                "arrivalYear"
+              ],
+              description: "Field to group records by."
+            },
+            scope: {
+              type: "string",
+              enum: ["detailed", "general", "transit"],
+              description: 'Table to aggregate. Use "general" for weights/freight, "transit" for overallStatus, "detailed" for stock/shortages/locations.'
+            },
+            island: { type: "string", description: "Optional island filter." },
+            supplier: { type: "string", description: "Optional supplier filter." },
+            system: { type: "string", description: "Optional system filter." },
+            year: { type: "string", description: 'Optional arrival year filter (e.g., "1403" or "2024").' },
+            sortBy: {
+              type: "string",
+              enum: ["rows", "mainStockRows", "contractorStockRows", "shortageRows", "damagedRows", "grossWeight", "netWeight", "freightCost"],
+              description: "Metric to sort groups descending by."
+            },
+            limit: { type: "number", description: "Max groups to return (default 15, max 30)." }
+          },
+          required: ["groupBy"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "query_operational_alerts",
+        description: "List active operational alerts or special equipment groups: shortages, damaged items, open MER, open REP, pending OPI, expiring chemicals (within N days), special tools, spare parts, chemicals, or in-transit shipments by status.",
+        parameters: {
+          type: "object",
+          properties: {
+            alertType: {
+              type: "string",
+              enum: [
+                "shortages",
+                "damaged",
+                "open_mer",
+                "open_rep",
+                "opi_pending",
+                "expiring_chemicals",
+                "special_tools",
+                "spare_parts",
+                "chemicals",
+                "transit_shipping",
+                "transit_inspection",
+                "transit_arrived"
+              ],
+              description: "Type of alert or operational list to retrieve."
+            },
+            island: { type: "string", description: "Optional island filter." },
+            supplier: { type: "string", description: "Optional supplier filter." },
+            days: { type: "number", description: "Window in days for expiring_chemicals (default 30)." },
+            limit: { type: "number", description: "Max items to return (default 20, max 40)." }
+          },
+          required: ["alertType"]
+        }
+      }
+    },
+    {
+      type: "function",
+      function: {
+        name: "search_warehouse_documents",
+        description: "Search official warehouse documents: GCV receipts, MIV/SMR issuance/return vouchers, OPI invitations & minutes, Site Entry minutes, OSDR discrepancy reports, Substitution forms, Material Estimates (MTO), and Periodic Inspections.",
+        parameters: {
+          type: "object",
+          properties: {
+            docType: {
+              type: "string",
+              enum: ["all", "gcv", "miv", "opi_invitation", "opi_minutes", "site_entry", "osdr", "substitution", "material_estimate", "periodic_inspection"],
+              description: 'Document type to search. Defaults to "all".'
+            },
+            query: {
+              type: "string",
+              description: "Search keywords (document number, packing list number, item description, receiver, supplier)."
+            },
+            limit: { type: "number", description: "Max documents to return (default 15)." }
           }
-        },
-        required: ["packingListNo"]
-      }
-    },
-    {
-      name: "aggregate_warehouse_by_field",
-      description: "Run a GROUP BY analytical breakdown of the warehouse by island, supplier, system, subSystem, unit, storageLocation, generalDescription, itemCategory, countingUnit, overallStatus (for transit), arrivalMonth, or arrivalYear.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          groupBy: {
-            type: Type.STRING,
-            enum: [
-              "island",
-              "supplier",
-              "system",
-              "subSystem",
-              "unit",
-              "storageLocation",
-              "generalDescription",
-              "itemCategory",
-              "countingUnit",
-              "overallStatus",
-              "arrivalMonth",
-              "arrivalYear"
-            ],
-            description: "Field to group records by."
-          },
-          scope: {
-            type: Type.STRING,
-            enum: ["detailed", "general", "transit"],
-            description: 'Table to aggregate. Use "general" for weights/freight, "transit" for overallStatus, "detailed" for stock/shortages/locations.'
-          },
-          island: { type: Type.STRING, description: "Optional island filter." },
-          supplier: { type: Type.STRING, description: "Optional supplier filter." },
-          system: { type: Type.STRING, description: "Optional system filter." },
-          year: { type: Type.STRING, description: 'Optional arrival year filter (e.g., "1403" or "2024").' },
-          sortBy: {
-            type: Type.STRING,
-            enum: ["rows", "mainStockRows", "contractorStockRows", "shortageRows", "damagedRows", "grossWeight", "netWeight", "freightCost"],
-            description: "Metric to sort groups descending by."
-          },
-          limit: { type: Type.NUMBER, description: "Max groups to return (default 15, max 30)." }
-        },
-        required: ["groupBy"]
-      }
-    },
-    {
-      name: "query_operational_alerts",
-      description: "List active operational alerts or special equipment groups: shortages, damaged items, open MER, open REP, pending OPI, expiring chemicals (within N days), special tools, spare parts, chemicals, or in-transit shipments by status.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          alertType: {
-            type: Type.STRING,
-            enum: [
-              "shortages",
-              "damaged",
-              "open_mer",
-              "open_rep",
-              "opi_pending",
-              "expiring_chemicals",
-              "special_tools",
-              "spare_parts",
-              "chemicals",
-              "transit_shipping",
-              "transit_inspection",
-              "transit_arrived"
-            ],
-            description: "Type of alert or operational list to retrieve."
-          },
-          island: { type: Type.STRING, description: "Optional island filter." },
-          supplier: { type: Type.STRING, description: "Optional supplier filter." },
-          days: { type: Type.NUMBER, description: "Window in days for expiring_chemicals (default 30)." },
-          limit: { type: Type.NUMBER, description: "Max items to return (default 20, max 40)." }
-        },
-        required: ["alertType"]
-      }
-    },
-    {
-      name: "search_warehouse_documents",
-      description: "Search official warehouse documents: GCV receipts, MIV/SMR issuance/return vouchers, OPI invitations & minutes, Site Entry minutes, OSDR discrepancy reports, Substitution forms, Material Estimates (MTO), and Periodic Inspections.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          docType: {
-            type: Type.STRING,
-            enum: ["all", "gcv", "miv", "opi_invitation", "opi_minutes", "site_entry", "osdr", "substitution", "material_estimate", "periodic_inspection"],
-            description: 'Document type to search. Defaults to "all".'
-          },
-          query: {
-            type: Type.STRING,
-            description: "Search keywords (document number, packing list number, item description, receiver, supplier)."
-          },
-          limit: { type: Type.NUMBER, description: "Max documents to return (default 15)." }
         }
       }
     }
@@ -29491,23 +30690,21 @@ ${textData}` : `Analyze the attached ${mode === "voice" ? "voice command audio (
     const activeLang = lang === "en" ? "en" : "fa";
     const dbSlice = getLiveWarehouseQueryDb();
     const metrics = buildCompactWarehouseMetrics(dbSlice);
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        code: "AI_KEY_REQUIRED",
-        error: errMsg(
-          req,
-          "\u06A9\u0644\u06CC\u062F GEMINI_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u067E\u0631\u0648\u0698\u0647 (Settings > Secrets) \u062B\u0628\u062A \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u067E\u0633 \u0627\u0632 \u0627\u0641\u0632\u0648\u062F\u0646 \u06A9\u0644\u06CC\u062F \u062C\u0645\u0646\u0627\u06CC\u060C \u062F\u0633\u062A\u06CC\u0627\u0631 \u0647\u0648\u0634\u0645\u0646\u062F \u0628\u0647 \u0635\u0648\u0631\u062A \u0632\u0646\u062F\u0647 \u0641\u0639\u0627\u0644 \u0645\u06CC\u200C\u0634\u0648\u062F.",
-          "GEMINI_API_KEY is not configured in project Settings > Secrets. Add your Gemini API key there to enable live AI responses."
-        ),
-        metrics
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
+      const localResult = answerLocalWarehouseQuestion(dbSlice, question, activeLang);
+      res.json({
+        answer: localResult.answer,
+        metrics: localResult.metrics,
+        engine: "local",
+        model: "local-deterministic",
+        toolsUsed: []
       });
       return;
     }
     try {
-      const ai = createGeminiClient(apiKey);
       const outLang = activeLang === "en" ? "English" : "Persian (Farsi)";
-      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant.
+      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant powered by Mistral AI.
 You are directly connected to the live warehouse database through function-calling tools.
 
 CRITICAL OPERATING RULES:
@@ -29553,91 +30750,47 @@ CRITICAL OPERATING RULES:
           ...searchWarehouseItems(dbSlice, { query: extractedSubject, scope: "all", limit: 20 }, activeLang)
         };
       }
-      const contents = [];
+      const messages = [{ role: "system", content: systemInstruction }];
       if (Array.isArray(history)) {
         for (const h of history.slice(-10)) {
           const cleanText2 = normKey(h?.text);
           if (!cleanText2) continue;
-          contents.push({
-            role: h.role === "assistant" ? "model" : "user",
-            parts: [{ text: cleanText2 }]
+          messages.push({
+            role: h.role === "assistant" ? "assistant" : "user",
+            content: cleanText2
           });
         }
       }
-      contents.push({
+      messages.push({
         role: "user",
-        parts: [{ text: `User Question:
+        content: `User Question:
 ${question}
 
 LIVE_PREFETCH_DATA:
-${JSON.stringify(prefetch)}` }]
+${JSON.stringify(prefetch)}`
       });
-      const toolsUsed = [];
-      let finalAnswer = "";
-      const MAX_TOOL_ROUNDS = 5;
-      for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-        const response = await callGeminiWithRetry(
-          () => ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-              tools: [{ functionDeclarations: WAREHOUSE_AI_TOOLS }]
-            }
-          })
-        );
-        const modelContent = response.candidates?.[0]?.content;
-        const fnCalls = response.functionCalls;
-        if (fnCalls && fnCalls.length > 0 && modelContent) {
-          contents.push(modelContent);
-          const responseParts = [];
-          for (const call of fnCalls) {
-            const toolName = call.name || "";
-            toolsUsed.push(toolName);
-            const toolArgs = call.args && typeof call.args === "object" ? call.args : {};
-            const toolOutput = executeWarehouseAiTool(dbSlice, toolName, toolArgs, activeLang);
-            responseParts.push({
-              functionResponse: {
-                id: call.id,
-                name: toolName,
-                response: toolOutput
-              }
-            });
-          }
-          contents.push({
-            role: "user",
-            parts: responseParts
-          });
-          continue;
-        }
-        finalAnswer = (response.text || "").trim();
-        break;
-      }
-      if (!finalAnswer) {
-        const synthesis = await callGeminiWithRetry(
-          () => ai.models.generateContent({
-            model: "gemini-4-hydrogen",
-            contents,
-            config: {
-              systemInstruction,
-              thinkingConfig: { thinkingLevel: ThinkingLevel.LOW }
-            }
-          })
-        );
-        finalAnswer = (synthesis.text || "").trim();
-      }
+      const loopResult = await runMistralToolLoop({
+        messages,
+        tools: WAREHOUSE_AI_TOOLS,
+        executeTool: (toolName, args) => executeWarehouseAiTool(dbSlice, toolName, args, activeLang),
+        maxIterations: MAX_TOOL_CALL_ITERATIONS
+      });
       res.json({
-        answer: finalAnswer,
+        answer: loopResult.answer,
         metrics,
-        toolsUsed: Array.from(new Set(toolsUsed))
+        engine: "mistral",
+        model: loopResult.model,
+        toolsUsed: loopResult.toolsUsed
       });
     } catch (err) {
-      res.status(502).json({
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.status(mapped?.status || 502).json({
+        code: mapped?.code || "MISTRAL_ASSISTANT_ERROR",
+        retryable: mapped ? mapped.transient : true,
         error: errMsg(
           req,
-          `\u062E\u0637\u0627 \u062F\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC: ${err instanceof Error ? err.message : "Unknown error"}`,
-          `AI service error: ${err instanceof Error ? err.message : "Unknown error"}`
+          mapped?.messageFa || "\u062E\u0637\u0627 \u062F\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC Mistral AI. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+          mapped?.messageEn || "Error communicating with Mistral AI service. Please retry."
         ),
         metrics
       });
@@ -29649,21 +30802,18 @@ ${JSON.stringify(prefetch)}` }]
     const dbSlice = getLiveWarehouseQueryDb();
     const overview = getWarehouseOverview(dbSlice);
     const metrics = buildCompactWarehouseMetrics(dbSlice);
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        code: "AI_KEY_REQUIRED",
-        error: errMsg(
-          req,
-          "\u06A9\u0644\u06CC\u062F GEMINI_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u067E\u0631\u0648\u0698\u0647 (Settings > Secrets) \u062B\u0628\u062A \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-          "GEMINI_API_KEY is not configured in project Settings > Secrets."
-        ),
-        metrics
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
+      const localResult = runLocalWarehouseAnalysis(dbSlice, activeLang);
+      res.json({
+        analysis: localResult.analysis,
+        metrics: localResult.metrics,
+        engine: "local",
+        model: "local-deterministic"
       });
       return;
     }
     try {
-      const ai = createGeminiClient(apiKey);
       const outLang = activeLang === "en" ? "English" : "Persian (Farsi)";
       const analysisContext = {
         overview,
@@ -29673,36 +30823,43 @@ ${JSON.stringify(prefetch)}` }]
         islandBreakdown: aggregateWarehouseByField(dbSlice, { groupBy: "island", scope: "detailed", limit: 10 }, activeLang).groups,
         topSuppliers: aggregateWarehouseByField(dbSlice, { groupBy: "supplier", scope: "general", sortBy: "grossWeight", limit: 8 }, activeLang).groups
       };
-      const response = await callGeminiWithRetry(
-        () => ai.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: `Analyze this power-plant warehouse operational snapshot and provide an executive risk briefing and priority action items in ${outLang}:
-${JSON.stringify(analysisContext)}`,
-          config: {
-            systemInstruction: `You are an industrial power-plant warehouse operations auditor for SAMAAN. Output structured JSON in ${outLang} strictly grounded in the provided live metrics and breakdowns.`,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                summary: { type: Type.STRING },
-                riskLevel: { type: Type.STRING, enum: ["low", "medium", "high"] },
-                priorityActions: { type: Type.ARRAY, items: { type: Type.STRING } },
-                followUpSuggestions: { type: Type.ARRAY, items: { type: Type.STRING } }
-              },
-              required: ["summary", "riskLevel", "priorityActions", "followUpSuggestions"]
-            }
+      const chatRes = await callMistralChat({
+        messages: [
+          {
+            role: "system",
+            content: `You are an industrial power-plant warehouse operations auditor for SAMAAN. Output ONLY a valid JSON object strictly grounded in the provided live metrics and breakdowns with exact keys: { "summary": string, "riskLevel": "low" | "medium" | "high", "priorityActions": string[], "followUpSuggestions": string[] } written in ${outLang}.`
+          },
+          {
+            role: "user",
+            content: `Analyze this power-plant warehouse operational snapshot and provide an executive risk briefing and priority action items in ${outLang}:
+${JSON.stringify(analysisContext)}`
           }
-        })
-      );
-      const parsed = JSON.parse((response.text || "{}").trim());
-      res.json({ analysis: parsed, metrics });
+        ],
+        responseFormat: "json_object",
+        temperature: 0.15
+      });
+      const parsed = extractJsonFromMistralText(chatRes.content);
+      const normalizedRisk = parsed.riskLevel === "high" || parsed.riskLevel === "medium" || parsed.riskLevel === "low" ? parsed.riskLevel : "medium";
+      res.json({
+        analysis: {
+          summary: String(parsed.summary || "").trim(),
+          riskLevel: normalizedRisk,
+          priorityActions: Array.isArray(parsed.priorityActions) ? parsed.priorityActions.map((x) => String(x || "").trim()).filter(Boolean) : [],
+          followUpSuggestions: Array.isArray(parsed.followUpSuggestions) ? parsed.followUpSuggestions.map((x) => String(x || "").trim()).filter(Boolean) : []
+        },
+        metrics,
+        engine: "mistral",
+        model: chatRes.model
+      });
     } catch (err) {
-      res.status(502).json({
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.status(mapped?.status || 502).json({
+        code: mapped?.code || "MISTRAL_ANALYSIS_ERROR",
+        retryable: mapped ? mapped.transient : true,
         error: errMsg(
           req,
-          `\u062E\u0637\u0627 \u062F\u0631 \u062A\u062D\u0644\u06CC\u0644 \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0646\u0628\u0627\u0631: ${err instanceof Error ? err.message : "Unknown error"}`,
-          `Warehouse AI analysis error: ${err instanceof Error ? err.message : "Unknown error"}`
+          mapped?.messageFa || "\u062E\u0637\u0627 \u062F\u0631 \u0627\u062C\u0631\u0627\u06CC \u062A\u062D\u0644\u06CC\u0644 \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0646\u0628\u0627\u0631 \u0628\u0627 Mistral AI. \u0644\u0637\u0641\u0627\u064B \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+          mapped?.messageEn || "Mistral AI warehouse analysis error. Please retry."
         ),
         metrics
       });
@@ -29715,60 +30872,49 @@ ${JSON.stringify(analysisContext)}`,
       res.status(400).json({ error: errMsg(req, "\u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u0628\u0631\u0627\u06CC \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A", "Item description is required for AI classification") });
       return;
     }
-    const apiKey = process.env.GEMINI_API_KEY;
-    if (!apiKey) {
-      res.status(503).json({
-        code: "AI_KEY_REQUIRED",
-        error: errMsg(
-          req,
-          "\u06A9\u0644\u06CC\u062F GEMINI_API_KEY \u062F\u0631 \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-          "GEMINI_API_KEY is not configured on the server."
-        )
-      });
+    const activeLang = lang === "en" ? "en" : "fa";
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
+      const classification = classifyItemLocally(desc, size || "", itemCode || "", activeLang);
+      res.json({ classification, engine: "local", model: "local-deterministic" });
       return;
     }
     try {
-      const ai = createGeminiClient(apiKey);
-      const outLang = lang === "en" ? "English" : "Persian";
-      const response = await callGeminiWithRetry(
-        () => ai.models.generateContent({
-          model: "gemini-4-hydrogen",
-          contents: `Classify this power-plant warehouse item:
+      const outLang = activeLang === "en" ? "English" : "Persian";
+      const chatRes = await callMistralChat({
+        messages: [
+          {
+            role: "system",
+            content: `You are a power-plant warehouse engineering classifier. Return ONLY a valid JSON object with exact keys: { "generalDescription": string (Title Case English or concise category name), "itemCategory": "special_tools" | "chemicals" | "spare_parts" | "none", "chemicalType": string (only if chemical, else ""), "countingUnit": string (e.g. EA, PC, SET, KG, L, M), "notes": string (brief warehouse handling notes in ${outLang}) }.`
+          },
+          {
+            role: "user",
+            content: `Classify this power-plant warehouse item:
 Description: ${desc}
 Size: ${size || "-"}
-Item Code: ${itemCode || "-"}`,
-          config: {
-            systemInstruction: `You are a power-plant warehouse engineering classifier. Classify the equipment item into standard SAMAAN fields: generalDescription (Title Case English or concise category name), itemCategory ('special_tools' | 'chemicals' | 'spare_parts' | 'none'), chemicalType (only if chemical, else empty), countingUnit (e.g. EA, PC, SET, KG, L, M), and brief warehouse handling notes in ${outLang}.`,
-            thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-            responseMimeType: "application/json",
-            responseSchema: {
-              type: Type.OBJECT,
-              properties: {
-                generalDescription: { type: Type.STRING },
-                itemCategory: { type: Type.STRING, enum: ["special_tools", "chemicals", "spare_parts", "none"] },
-                chemicalType: { type: Type.STRING },
-                countingUnit: { type: Type.STRING },
-                notes: { type: Type.STRING }
-              },
-              required: ["generalDescription", "itemCategory", "chemicalType", "countingUnit", "notes"]
-            }
+Item Code: ${itemCode || "-"}`
           }
-        })
-      );
-      const parsed = JSON.parse((response.text || "{}").trim());
+        ],
+        responseFormat: "json_object",
+        temperature: 0.1
+      });
+      const parsed = extractJsonFromMistralText(chatRes.content);
       if (parsed && parsed.itemCategory === "none") {
         parsed.itemCategory = "";
       }
       if (parsed && typeof parsed.countingUnit === "string") {
         parsed.countingUnit = normalizeCountingUnitToFa(parsed.countingUnit);
       }
-      res.json({ classification: parsed });
+      res.json({ classification: parsed, engine: "mistral", model: chatRes.model });
     } catch (err) {
-      res.status(502).json({
+      const mapped = err instanceof MistralServiceError ? err : null;
+      res.status(mapped?.status || 502).json({
+        code: mapped?.code || "MISTRAL_CLASSIFY_ERROR",
+        retryable: mapped ? mapped.transient : true,
         error: errMsg(
           req,
-          `\u062E\u0637\u0627 \u062F\u0631 \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u06A9\u0627\u0644\u0627: ${err instanceof Error ? err.message : "Unknown error"}`,
-          `AI classification failed: ${err instanceof Error ? err.message : "Unknown error"}`
+          mapped?.messageFa || "\u062E\u0637\u0627 \u062F\u0631 \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u06A9\u0627\u0644\u0627 \u0628\u0627 Mistral AI.",
+          mapped?.messageEn || "Mistral AI item classification failed."
         )
       });
     }

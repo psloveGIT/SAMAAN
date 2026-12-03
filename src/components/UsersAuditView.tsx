@@ -16,13 +16,20 @@ import {
   Shield,
   ShieldCheck,
   ShieldOff,
+  Sparkles,
   Trash2,
   UserCheck,
   UserX,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import {
+  apiRequest,
+  ApiError,
+  fetchAdminAiStatus,
+  testAdminAiConnection,
+  type AdminAiStatusResponse,
+} from '../lib/api.ts';
 import {
   MAPNA_CORPORATE_BADGE_EN,
   MAPNA_CORPORATE_BADGE_FA,
@@ -97,6 +104,16 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
   const [testEmailTarget, setTestEmailTarget] = useState('');
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [testEmailResult, setTestEmailResult] = useState<{ ok: boolean; text: string } | null>(null);
+
+  // Superuser Mistral AI status & connection test state
+  const [aiStatus, setAiStatus] = useState<AdminAiStatusResponse | null>(null);
+  const [loadingAiStatus, setLoadingAiStatus] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestResult, setAiTestResult] = useState<{
+    ok: boolean;
+    text: string;
+    latencyMs?: number;
+  } | null>(null);
 
   // Audit Log state
   const [auditQuery, setAuditQuery] = useState('');
@@ -175,6 +192,19 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
     }
   }, [isSuperuser]);
 
+  const loadAiStatus = useCallback(async () => {
+    if (!isSuperuser) return;
+    setLoadingAiStatus(true);
+    try {
+      const res = await fetchAdminAiStatus();
+      setAiStatus(res);
+    } catch {
+      // Ignore if endpoint is unavailable
+    } finally {
+      setLoadingAiStatus(false);
+    }
+  }, [isSuperuser]);
+
   const handleSaveOwnEmail = async (e: React.FormEvent) => {
     e.preventDefault();
     const check = validateEmailAddress(draftEmail);
@@ -242,6 +272,41 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
     }
   };
 
+  const handleTestAiConnection = async () => {
+    if (!isSuperuser || testingAi) return;
+    setTestingAi(true);
+    setAiTestResult(null);
+    try {
+      const res = await testAdminAiConnection();
+      setAiStatus({
+        configured: res.configured,
+        mode: res.mode,
+        baseUrl: res.baseUrl,
+        chatModel: res.chatModel,
+        visionModel: res.visionModel,
+        audioModel: res.audioModel,
+      });
+      const text = isFa ? res.messageFa : res.messageEn;
+      setAiTestResult({
+        ok: res.ok,
+        text,
+        latencyMs: res.latencyMs > 0 ? res.latencyMs : undefined,
+      });
+      notify(res.ok ? 'success' : 'error', text);
+    } catch (err) {
+      const text =
+        err instanceof ApiError
+          ? err.message
+          : isFa
+            ? 'آزمون اتصال به سرویس Mistral AI با خطا مواجه شد.'
+            : 'Mistral AI connectivity test failed.';
+      setAiTestResult({ ok: false, text });
+      notify('error', text);
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
   useEffect(() => {
     void loadAudit();
   }, [loadAudit, refreshSignal]);
@@ -249,7 +314,8 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
   useEffect(() => {
     void loadAdminUsers();
     void loadSmtpStatus();
-  }, [loadAdminUsers, loadSmtpStatus, refreshSignal]);
+    void loadAiStatus();
+  }, [loadAdminUsers, loadSmtpStatus, loadAiStatus, refreshSignal]);
 
   const statusCounts = useMemo(() => {
     let pending = 0;
@@ -675,6 +741,135 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
               }`}
             >
               {testEmailResult.text}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* SUPERUSER ONLY: Mistral AI Service Status & Connection Test Card */}
+      {isSuperuser && (
+        <div
+          data-testid="admin-ai-card"
+          className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-5 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="space-y-1">
+              <div className="flex flex-wrap items-center gap-2 text-sm font-bold text-[var(--text-primary)]">
+                <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
+                <span>
+                  {isFa
+                    ? 'وضعیت و آزمون سرویس هوش مصنوعی (Mistral AI)'
+                    : 'Mistral AI Service Status & Connection Test'}
+                </span>
+                {aiStatus && (
+                  <span
+                    data-testid="admin-ai-status-badge"
+                    className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold ${
+                      aiStatus.configured
+                        ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                        : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                    }`}
+                  >
+                    {aiStatus.configured
+                      ? isFa
+                        ? 'پیکربندی‌شده (Mistral AI)'
+                        : 'Configured (Mistral AI)'
+                      : isFa
+                        ? 'حالت موتور محلی (کلید تنظیم نشده)'
+                        : 'Local Fallback Mode (Key Unset)'}
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[var(--text-muted)]">
+                {isFa
+                  ? 'دستیار هوشمند انبار، تحلیل ریسک و ورود هوشمند اسناد از طریق سرویس سرورمحور Mistral AI پردازش می‌شوند (کلید API هرگز به مرورگر ارسال نمی‌شود).'
+                  : 'Warehouse AI Assistant, risk analysis, and smart document intake run through the server-side Mistral AI service (API key never leaves the server).'}
+              </p>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={loadingAiStatus}
+                onClick={() => void loadAiStatus()}
+                className="h-8 px-3 rounded-lg border border-[var(--border-subtle)] hover:bg-[var(--bg-subtle)] text-xs font-medium flex items-center gap-1.5"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingAiStatus ? 'animate-spin' : ''}`} />
+                <span>{isFa ? 'بررسی وضعیت' : 'Refresh Status'}</span>
+              </button>
+              <button
+                type="button"
+                disabled={testingAi}
+                onClick={() => void handleTestAiConnection()}
+                data-testid="admin-ai-test-btn"
+                className="h-8 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-bold flex items-center gap-1.5 transition-colors disabled:opacity-50"
+              >
+                <Sparkles className={`w-3.5 h-3.5 ${testingAi ? 'animate-pulse' : ''}`} />
+                <span>
+                  {testingAi
+                    ? isFa
+                      ? 'در حال آزمون...'
+                      : 'Testing...'
+                    : isFa
+                      ? 'آزمون اتصال Mistral AI'
+                      : 'Test Mistral AI Connection'}
+                </span>
+              </button>
+            </div>
+          </div>
+
+          {aiStatus && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
+                <div className="text-[10.5px] text-[var(--text-muted)]">
+                  {isFa ? 'نشانی سرویس (Base URL)' : 'API Base URL'}
+                </div>
+                <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                  {aiStatus.baseUrl}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
+                <div className="text-[10.5px] text-[var(--text-muted)]">
+                  {isFa ? 'مدل گفت‌وگو (Chat)' : 'Chat Model'}
+                </div>
+                <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                  {aiStatus.chatModel}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
+                <div className="text-[10.5px] text-[var(--text-muted)]">
+                  {isFa ? 'مدل بینایی (Vision)' : 'Vision Model'}
+                </div>
+                <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                  {aiStatus.visionModel}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
+                <div className="text-[10.5px] text-[var(--text-muted)]">
+                  {isFa ? 'مدل صوتی (Audio)' : 'Audio Model'}
+                </div>
+                <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
+                  {aiStatus.audioModel}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {aiTestResult && (
+            <div
+              data-testid="admin-ai-test-result"
+              className={`p-3 rounded-xl border text-xs font-medium flex flex-wrap items-center justify-between gap-2 ${
+                aiTestResult.ok
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                  : 'border-[var(--status-warning)]/50 bg-[var(--status-warning-bg)] text-[var(--status-warning)]'
+              }`}
+            >
+              <span>{aiTestResult.text}</span>
+              {typeof aiTestResult.latencyMs === 'number' && aiTestResult.latencyMs > 0 && (
+                <span dir="ltr" className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-black/5 dark:bg-white/10">
+                  {aiTestResult.latencyMs} ms
+                </span>
+              )}
             </div>
           )}
         </div>
