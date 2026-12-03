@@ -1,6 +1,7 @@
-import React, { useMemo, useState } from 'react';
-import { CheckSquare, FilterX, Square } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, CheckSquare, FilterX, RefreshCw, Square } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
+import { apiRequest, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import {
   GENERAL_FILTER_FIELDS,
   matchesCustomFilters,
@@ -18,24 +19,51 @@ import { TablePaginationBar, useClientPagination } from './TablePaginationBar.ts
 
 export type OpiPickerHideableColumn = 'packageType' | 'purchasePackageNo' | 'island';
 
+interface GeneralPagedResponse {
+  items: GeneralEntry[];
+  total: number;
+  page: number;
+  pageSize: number;
+}
+
+interface GeneralAllIdsResponse {
+  ids: string[];
+  total: number;
+}
+
 interface OpiGeneralPickerProps {
-  /** Eligible General Equipment rows (already filtered to exclude rows with opiInvitationNo). */
-  rows: GeneralEntry[];
-  /** Loading state from parent OpiView. */
+  /**
+   * Optional preloaded General rows (legacy client-side mode).
+   * When omitted, OpiGeneralPicker operates in lightweight server-paginated mode via GET /api/general.
+   */
+  rows?: GeneralEntry[];
+  /** Loading state from parent (used in client-side mode). */
   loading?: boolean;
+  /** Server-mode filter: only rows without an OPI Invitation No. */
+  noOpiOnly?: boolean;
+  /** Server-mode filter: also include rows matching this OPI Invitation No. (when editing). */
+  allowOpiNo?: string;
+  /** Server-mode filter: only rows without Site Entry Minutes. */
+  noSiteEntryOnly?: boolean;
+  /** Server-mode filter: also include rows matching this Site Entry Minutes No. (when editing). */
+  allowSiteEntryNo?: string;
+  /** Server-mode filter: always include these General row IDs (when editing). */
+  allowGeneralIds?: string[];
   /** Currently selected General rows keyed by id. */
   selectedMap: Record<string, GeneralEntry>;
   /** Toggle one row in or out of selection. */
   onToggleRow: (row: GeneralEntry) => void;
   /** Select or deselect a batch of rows (current page or all filtered). */
   onToggleBatch: (rows: GeneralEntry[], allSelected: boolean) => void;
-  /** Signal for ExcelColumnFilter facets refresh. */
+  /** Optional callback notifying parent of the current matching server total. */
+  onTotalChange?: (total: number) => void;
+  /** Signal for server data & ExcelColumnFilter facets refresh. */
   refreshSignal?: number;
   /** Test id prefix. */
   testIdPrefix?: string;
   /** When true, displays a column indicating whether each row has a Site Entry Minutes No. */
   showSiteEntryStatus?: boolean;
-  /** Custom empty-state message when rows array is empty. */
+  /** Custom empty-state message when no eligible rows exist. */
   emptyMessage?: string;
   /** Default arrivalDate sort direction (newest-to-oldest by default). */
   defaultArrivalSortDir?: 'desc' | 'asc';
@@ -47,10 +75,16 @@ const FA_COLLATOR = new Intl.Collator('fa', { numeric: true, sensitivity: 'base'
 
 export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
   rows,
-  loading = false,
+  loading: parentLoading = false,
+  noOpiOnly = false,
+  allowOpiNo,
+  noSiteEntryOnly = false,
+  allowSiteEntryNo,
+  allowGeneralIds,
   selectedMap,
   onToggleRow,
   onToggleBatch,
+  onTotalChange,
   refreshSignal = 0,
   testIdPrefix = 'opi-picker',
   showSiteEntryStatus = false,
@@ -58,8 +92,9 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
   defaultArrivalSortDir = 'desc',
   hiddenColumns,
 }) => {
-  const { prefs, t, formatDate } = useApp();
+  const { prefs, t, formatDate, notify } = useApp();
   const isFa = prefs.language === 'fa';
+  const serverMode = rows === undefined;
   const hiddenSet = useMemo(() => new Set<OpiPickerHideableColumn>(hiddenColumns || []), [hiddenColumns]);
   const showPackageType = !hiddenSet.has('packageType');
   const showPurchasePackageNo = !hiddenSet.has('purchasePackageNo');
@@ -72,17 +107,130 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
     (showSiteEntryStatus ? 1 : 0);
 
   const [q, setQ] = useState('');
+  const [debouncedQ, setDebouncedQ] = useState('');
   const [selectedPackings, setSelectedPackings] = useState<string[]>([]);
   const [customFilters, setCustomFilters] = useState<CustomFieldFilter[]>([]);
   const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
   const [sortBy, setSortBy] = useState('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('');
 
-  const compiledColFilters = useMemo(() => compileColFilters(colFilters), [colFilters]);
+  // Server-paginated state
+  const [serverPage, setServerPage] = useState(1);
+  const [serverPageSize, setServerPageSize] = useState(25);
+  const [serverItems, setServerItems] = useState<GeneralEntry[]>([]);
+  const [serverTotal, setServerTotal] = useState(0);
+  const [serverLoading, setServerLoading] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [selectingAllFiltered, setSelectingAllFiltered] = useState(false);
 
-  const filteredRows = useMemo(() => {
+  const onTotalChangeRef = useRef(onTotalChange);
+  onTotalChangeRef.current = onTotalChange;
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setDebouncedQ(q.trim()), 220);
+    return () => window.clearTimeout(timer);
+  }, [q]);
+
+  const allowGeneralIdsKey = useMemo(
+    () => (allowGeneralIds && allowGeneralIds.length > 0 ? allowGeneralIds.join(',') : ''),
+    [allowGeneralIds],
+  );
+
+  const buildServerQuery = useCallback(
+    (extra?: { page?: number; pageSize?: number; allIds?: boolean }) => {
+      const params = new URLSearchParams();
+      params.set('stripThumbs', '1');
+      params.set('calendar', prefs.calendar);
+      if (extra?.allIds) {
+        params.set('allIds', 'true');
+      } else {
+        params.set('page', String(extra?.page ?? serverPage));
+        params.set('pageSize', String(extra?.pageSize ?? serverPageSize));
+      }
+      if (debouncedQ) params.set('q', debouncedQ);
+      if (selectedPackings.length > 0) params.set('packings', JSON.stringify(selectedPackings));
+      if (customFilters.length > 0) params.set('customFilters', JSON.stringify(customFilters));
+      if (Object.keys(colFilters).length > 0) params.set('colFilters', JSON.stringify(colFilters));
+      if (sortBy && sortDir) {
+        params.set('sortBy', sortBy);
+        params.set('sortDir', sortDir);
+      } else {
+        params.set('sortBy', 'arrivalDate');
+        params.set('sortDir', defaultArrivalSortDir);
+      }
+      if (noOpiOnly) params.set('noOpiOnly', '1');
+      if (allowOpiNo?.trim()) params.set('allowOpiNo', allowOpiNo.trim());
+      if (noSiteEntryOnly) params.set('noSiteEntryOnly', '1');
+      if (allowSiteEntryNo?.trim()) params.set('allowSiteEntryNo', allowSiteEntryNo.trim());
+      if (allowGeneralIdsKey) params.set('allowGeneralIds', allowGeneralIdsKey);
+      return params.toString();
+    },
+    [
+      prefs.calendar,
+      serverPage,
+      serverPageSize,
+      debouncedQ,
+      selectedPackings,
+      customFilters,
+      colFilters,
+      sortBy,
+      sortDir,
+      defaultArrivalSortDir,
+      noOpiOnly,
+      allowOpiNo,
+      noSiteEntryOnly,
+      allowSiteEntryNo,
+      allowGeneralIdsKey,
+    ],
+  );
+
+  const fetchServerPage = useCallback(
+    async (signal?: AbortSignal) => {
+      if (!serverMode) return;
+      setServerLoading(true);
+      setServerError(null);
+      try {
+        const res = await apiRequest<GeneralPagedResponse>(`/api/general?${buildServerQuery()}`, {
+          signal,
+        });
+        if (signal?.aborted) return;
+        const list = Array.isArray(res.items) ? res.items : [];
+        const total = Number(res.total || 0);
+        setServerItems(list);
+        setServerTotal(total);
+        onTotalChangeRef.current?.(total);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری جدول تجهیزات کلی'
+              : 'Failed to load General Equipment rows';
+        setServerError(msg);
+      } finally {
+        if (!signal?.aborted) {
+          setServerLoading(false);
+        }
+      }
+    },
+    [serverMode, buildServerQuery, isFa],
+  );
+
+  useEffect(() => {
+    if (!serverMode) return;
+    const ctrl = new AbortController();
+    void fetchServerPage(ctrl.signal);
+    return () => ctrl.abort();
+  }, [serverMode, fetchServerPage, refreshSignal]);
+
+  // Client-side fallback mode when `rows` prop is explicitly provided
+  const compiledColFilters = useMemo(() => compileColFilters(colFilters), [colFilters]);
+  const clientFilteredRows = useMemo(() => {
+    if (serverMode) return [];
+    const safeRows = rows || [];
     const needle = q.trim().toLowerCase();
-    const matched = rows.filter((g) => {
+    const matched = safeRows.filter((g) => {
       if (selectedPackings.length > 0 && !matchesMultiPacking(g.packingListNo, selectedPackings)) {
         return false;
       }
@@ -135,13 +283,51 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
     return defaultArrivalSortDir === 'asc'
       ? sortGeneralEntries([...matched])
       : sortGeneralEntriesByArrivalDesc(matched);
-  }, [rows, q, selectedPackings, customFilters, compiledColFilters, prefs.calendar, sortBy, sortDir, defaultArrivalSortDir]);
+  }, [
+    serverMode,
+    rows,
+    q,
+    selectedPackings,
+    customFilters,
+    compiledColFilters,
+    prefs.calendar,
+    sortBy,
+    sortDir,
+    defaultArrivalSortDir,
+  ]);
 
-  const pagination = useClientPagination(filteredRows, 25);
-  const pageRows = pagination.pageItems;
+  const clientPagination = useClientPagination(clientFilteredRows, 25);
+
+  const pageRows = serverMode ? serverItems : clientPagination.pageItems;
+  const totalCount = serverMode ? serverTotal : clientPagination.total;
+  const currentPage = serverMode ? serverPage : clientPagination.page;
+  const currentPageSize = serverMode ? serverPageSize : clientPagination.pageSize;
+  const totalPages = serverMode
+    ? Math.max(1, Math.ceil(serverTotal / Math.max(1, serverPageSize)))
+    : clientPagination.totalPages;
+  const isLoading = serverMode ? serverLoading : parentLoading;
+
+  const setPageBoth = (nextPage: number) => {
+    if (serverMode) setServerPage(nextPage);
+    else clientPagination.setPage(nextPage);
+  };
+
+  const setPageSizeBoth = (nextSize: number) => {
+    if (serverMode) {
+      setServerPageSize(nextSize);
+      setServerPage(1);
+    } else {
+      clientPagination.setPageSize(nextSize);
+    }
+  };
+
   const allPageSelected = pageRows.length > 0 && pageRows.every((r) => Boolean(selectedMap[r.id]));
-  const allFilteredSelected =
-    filteredRows.length > 0 && filteredRows.every((r) => Boolean(selectedMap[r.id]));
+  const allFilteredSelected = serverMode
+    ? totalCount > 0 &&
+      pageRows.length > 0 &&
+      pageRows.every((r) => Boolean(selectedMap[r.id])) &&
+      Object.keys(selectedMap).length >= totalCount
+    : clientFilteredRows.length > 0 && clientFilteredRows.every((r) => Boolean(selectedMap[r.id]));
 
   const hasActiveFilters = Boolean(
     q.trim() ||
@@ -153,12 +339,13 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
 
   const clearAllFilters = () => {
     setQ('');
+    setDebouncedQ('');
     setSelectedPackings([]);
     setCustomFilters([]);
     setColFilters({});
     setSortBy('');
     setSortDir('');
-    pagination.setPage(1);
+    setPageBoth(1);
   };
 
   const handleSortChange = (colKey: string, dir: 'asc' | 'desc' | null) => {
@@ -169,7 +356,7 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
       setSortBy(colKey);
       setSortDir(dir);
     }
-    pagination.setPage(1);
+    setPageBoth(1);
   };
 
   const handleApplyColFilter = (colKey: string, allowedValues: string[] | undefined) => {
@@ -179,7 +366,56 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
       else next[colKey] = allowedValues;
       return next;
     });
-    pagination.setPage(1);
+    setPageBoth(1);
+  };
+
+  const handleSelectAllFiltered = async () => {
+    if (!serverMode) {
+      onToggleBatch(clientFilteredRows, allFilteredSelected);
+      return;
+    }
+    setSelectingAllFiltered(true);
+    try {
+      const idRes = await apiRequest<GeneralAllIdsResponse>(
+        `/api/general?${buildServerQuery({ allIds: true })}`,
+      );
+      const ids = Array.isArray(idRes.ids) ? idRes.ids : [];
+      if (ids.length === 0) return;
+
+      const everyIdSelected = ids.every((id) => Boolean(selectedMap[id]));
+      if (everyIdSelected) {
+        const toRemove = ids.map((id) => selectedMap[id]).filter(Boolean);
+        onToggleBatch(toRemove, true);
+        return;
+      }
+
+      const missingIds = ids.filter((id) => !selectedMap[id]);
+      const hydrated: GeneralEntry[] = [];
+      // Hydrate in safe 500-ID chunks with base64 images stripped server-side
+      for (let i = 0; i < missingIds.length; i += 500) {
+        const chunk = missingIds.slice(i, i + 500);
+        const hRes = await hydrateOperationalRefs({ generalIds: chunk });
+        if (Array.isArray(hRes.generalEntries)) {
+          hydrated.push(...hRes.generalEntries);
+        }
+      }
+      if (hydrated.length > 0) {
+        onToggleBatch(hydrated, false);
+      }
+    } catch (err) {
+      if (!isAbortError(err)) {
+        notify(
+          'error',
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در انتخاب همه ردیف‌های فیلترشده'
+              : 'Failed to select all filtered rows',
+        );
+      }
+    } finally {
+      setSelectingAllFiltered(false);
+    }
   };
 
   const renderColHeader = (colKey: string, label: string, isNum = false) => (
@@ -207,7 +443,7 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
             value={q}
             onChange={(val) => {
               setQ(val);
-              pagination.setPage(1);
+              setPageBoth(1);
             }}
             placeholder={
               isFa
@@ -228,12 +464,13 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
           </button>
         )}
 
-        {filteredRows.length > 0 && (
+        {totalCount > 0 && (
           <button
             type="button"
+            disabled={selectingAllFiltered || isLoading}
             data-testid={`${testIdPrefix}-select-all-filtered-btn`}
-            onClick={() => onToggleBatch(filteredRows, allFilteredSelected)}
-            className="h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5"
+            onClick={() => void handleSelectAllFiltered()}
+            className="h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] disabled:opacity-50 text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-1.5"
           >
             {allFilteredSelected ? (
               <CheckSquare className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
@@ -241,13 +478,17 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
               <Square className="w-3.5 h-3.5 text-[var(--text-muted)]" />
             )}
             <span>
-              {allFilteredSelected
+              {selectingAllFiltered
                 ? isFa
-                  ? `لغو انتخاب همه (${filteredRows.length})`
-                  : `Deselect All (${filteredRows.length})`
-                : isFa
-                  ? `انتخاب همه فیلترشده (${filteredRows.length})`
-                  : `Select All Filtered (${filteredRows.length})`}
+                  ? 'در حال انتخاب...'
+                  : 'Selecting...'
+                : allFilteredSelected
+                  ? isFa
+                    ? `لغو انتخاب همه (${totalCount.toLocaleString('fa-IR')})`
+                    : `Deselect All (${totalCount})`
+                  : isFa
+                    ? `انتخاب همه فیلترشده (${totalCount.toLocaleString('fa-IR')})`
+                    : `Select All Filtered (${totalCount})`}
             </span>
           </button>
         )}
@@ -258,12 +499,12 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
         selectedPackings={selectedPackings}
         onChangePackings={(next) => {
           setSelectedPackings(next);
-          pagination.setPage(1);
+          setPageBoth(1);
         }}
         customFilters={customFilters}
         onChangeCustomFilters={(next) => {
           setCustomFilters(next);
-          pagination.setPage(1);
+          setPageBoth(1);
         }}
         compact
       />
@@ -333,7 +574,31 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {loading ? (
+              {serverError ? (
+                <tr>
+                  <td colSpan={totalColSpan} className="py-8 px-4">
+                    <div
+                      data-testid={`${testIdPrefix}-error-card`}
+                      className="max-w-md mx-auto rounded-xl border border-rose-500/35 bg-rose-500/8 p-4 text-center space-y-2.5"
+                    >
+                      <AlertTriangle className="w-6 h-6 mx-auto text-rose-500" />
+                      <div className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                        {isFa ? 'خطا در دریافت فهرست تجهیزات کلی' : 'Could not load General Equipment list'}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-secondary)]">{serverError}</p>
+                      <button
+                        type="button"
+                        data-testid={`${testIdPrefix}-retry-btn`}
+                        onClick={() => void fetchServerPage()}
+                        className="h-8 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ) : isLoading ? (
                 <tr>
                   <td colSpan={totalColSpan} className="py-8 text-center text-[var(--text-muted)]">
                     {t.controls.loading}
@@ -342,7 +607,7 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
               ) : pageRows.length === 0 ? (
                 <tr>
                   <td colSpan={totalColSpan} className="py-10 text-center text-[var(--text-muted)]">
-                    {rows.length === 0
+                    {!hasActiveFilters
                       ? emptyMessage ||
                         (isFa
                           ? 'هیچ ردیف فاقد «شماره دعوتنامه OPI» در جدول ثبت کلی تجهیزات وجود ندارد.'
@@ -435,12 +700,12 @@ export const OpiGeneralPicker: React.FC<OpiGeneralPickerProps> = ({
         </StickyTableWrapper>
 
         <TablePaginationBar
-          page={pagination.page}
-          totalPages={pagination.totalPages}
-          total={pagination.total}
-          pageSize={pagination.pageSize}
-          onPageChange={pagination.setPage}
-          onPageSizeChange={pagination.setPageSize}
+          page={currentPage}
+          totalPages={totalPages}
+          total={totalCount}
+          pageSize={currentPageSize}
+          onPageChange={setPageBoth}
+          onPageSizeChange={setPageSizeBoth}
           lang={prefs.language}
         />
       </div>

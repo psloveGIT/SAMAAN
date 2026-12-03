@@ -532,21 +532,34 @@ export interface OperationalHydrateResponse {
 }
 
 export async function hydrateOperationalRefs(
-  params: { detailedIds?: string[]; packingNos?: string[] },
+  params: {
+    detailedIds?: string[];
+    generalIds?: string[];
+    packingNos?: string[];
+    includeDetailedForPackings?: boolean;
+  },
   signal?: AbortSignal,
 ): Promise<OperationalHydrateResponse> {
   const detailedIds = Array.from(
     new Set((params.detailedIds || []).map((x) => String(x || '').trim()).filter(Boolean)),
   );
+  const generalIds = Array.from(
+    new Set((params.generalIds || []).map((x) => String(x || '').trim()).filter(Boolean)),
+  );
   const packingNos = Array.from(
     new Set((params.packingNos || []).map((x) => String(x || '').trim()).filter(Boolean)),
   );
-  if (detailedIds.length === 0 && packingNos.length === 0) {
+  if (detailedIds.length === 0 && generalIds.length === 0 && packingNos.length === 0) {
     return { detailedItems: [], generalEntries: [] };
   }
   return apiRequest<OperationalHydrateResponse>('/api/operational/hydrate', {
     method: 'POST',
-    body: JSON.stringify({ detailedIds, packingNos }),
+    body: JSON.stringify({
+      detailedIds,
+      generalIds,
+      packingNos,
+      includeDetailedForPackings: Boolean(params.includeDetailedForPackings),
+    }),
     signal,
   });
 }

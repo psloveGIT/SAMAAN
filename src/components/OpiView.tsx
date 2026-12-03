@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CalendarClock,
@@ -9,6 +10,7 @@ import {
   Pencil,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Settings2,
   Trash2,
@@ -16,7 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import { extractPlantDocConfig } from '../shared/docNumbering.ts';
 import { resolveBuiltInFormDesign } from '../shared/employers.ts';
@@ -24,7 +26,6 @@ import { getTodayIso } from '../shared/jalali.ts';
 import {
   buildOpiInvitationHeaderAutoFill,
   buildOpiInvitationLineItems,
-  filterEligibleGeneralForOpi,
   formatHeaderProjectTitle,
   generateOpiInvitationNo,
   MD1_OPI_INVITATION_FORM_CODE,
@@ -799,6 +800,7 @@ interface OpiApiResponse {
   invitations: OpiInvitationRecord[];
   detailedItems: DetailedComputed[];
   generalEntries?: GeneralEntry[];
+  eligibleGeneralCount?: number;
   packings: string[];
 }
 
@@ -830,7 +832,10 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
   const [step, setStep] = useState<1 | 2>(1);
   const [data, setData] = useState<OpiApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [pickerRefresh, setPickerRefresh] = useState(0);
+  const [eligibleTotal, setEligibleTotal] = useState<number | null>(null);
+  const [hydratedGeneralMap, setHydratedGeneralMap] = useState<Record<string, GeneralEntry>>({});
 
   // Step 1 Selection + Selection Undo/Redo stacks
   const [selectedMap, setSelectedMap] = useState<Record<string, GeneralEntry>>({});
@@ -873,42 +878,92 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
     printInvIdRef.current = printInvitation?.id || null;
   }, [printInvitation]);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await apiRequest<OpiApiResponse>('/api/opi');
-      setData(res);
-
-      // Keep open Print Preview synchronized when global Undo/Redo runs
-      const openId = printInvIdRef.current;
-      if (openId) {
-        const matched = (res.invitations || []).find((inv) => inv.id === openId);
-        if (matched) {
-          setPrintInvitation(matched);
-          setPrintInvWasUndone(false);
-        } else {
-          setPrintInvWasUndone(true);
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const res = await apiRequest<OpiApiResponse>('/api/opi', { signal });
+        if (signal?.aborted) return;
+        setData(res);
+        if (typeof res.eligibleGeneralCount === 'number') {
+          setEligibleTotal(res.eligibleGeneralCount);
         }
+
+        // Keep open Print Preview synchronized when global Undo/Redo runs
+        const openId = printInvIdRef.current;
+        if (openId) {
+          const matched = (res.invitations || []).find((inv) => inv.id === openId);
+          if (matched) {
+            setPrintInvitation(matched);
+            setPrintInvWasUndone(false);
+          } else {
+            setPrintInvWasUndone(true);
+          }
+        }
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری اطلاعات دعوتنامه‌های OPI'
+              : 'Failed to load OPI Invitations';
+        setLoadError(msg);
+        if (err instanceof ApiError) notify('error', err.message);
+      } finally {
+        if (!signal?.aborted) setLoading(false);
       }
-    } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+    },
+    [notify, isFa],
+  );
 
   useEffect(() => {
-    void loadData();
+    const ctrl = new AbortController();
+    void loadData(ctrl.signal);
+    return () => ctrl.abort();
   }, [loadData, refreshSignal]);
 
-  const generalEntries = useMemo(() => data?.generalEntries || [], [data]);
-  const invitationsList = useMemo(() => data?.invitations || [], [data]);
+  // On-demand hydration when opening A4 print preview for legacy invitations without embedded items
+  useEffect(() => {
+    if (!printInvitation) return;
+    if (printInvitation.items && printInvitation.items.length > 0) return;
+    const generalIds = printInvitation.generalIds || [];
+    const packingNos = printInvitation.packingNos || [];
+    if (generalIds.length === 0 && packingNos.length === 0) return;
+    const ctrl = new AbortController();
+    void (async () => {
+      try {
+        const res = await hydrateOperationalRefs(
+          { generalIds, packingNos },
+          ctrl.signal,
+        );
+        if (ctrl.signal.aborted) return;
+        if (res.generalEntries?.length) {
+          setHydratedGeneralMap((prev) => {
+            const next = { ...prev };
+            for (const g of res.generalEntries) next[g.id] = g;
+            return next;
+          });
+        }
+      } catch (err) {
+        if (!isAbortError(err)) {
+          notify('error', err instanceof Error ? err.message : 'Failed to hydrate print rows');
+        }
+      }
+    })();
+    return () => ctrl.abort();
+  }, [printInvitation, notify]);
 
-  // Eligible General Equipment rows: ONLY rows without opiInvitationNo (plus currently edited rows)
-  const eligibleGeneralRows = useMemo(
-    () => filterEligibleGeneralForOpi(generalEntries, editingInvitation?.invitationNo),
-    [generalEntries, editingInvitation?.invitationNo],
-  );
+  const generalEntries = useMemo(() => {
+    const map = new Map<string, GeneralEntry>();
+    for (const g of data?.generalEntries || []) map.set(g.id, g);
+    for (const g of Object.values(hydratedGeneralMap)) map.set(g.id, g);
+    return Array.from(map.values());
+  }, [data?.generalEntries, hydratedGeneralMap]);
+
+  const invitationsList = useMemo(() => data?.invitations || [], [data]);
+  const eligibleCountDisplay = eligibleTotal ?? data?.eligibleGeneralCount ?? 0;
 
   const selectedRows = useMemo(() => Object.values(selectedMap), [selectedMap]);
 
@@ -1053,7 +1108,7 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
     setShowHeaderOverrides(false);
   };
 
-  const startEditInvitation = (inv: OpiInvitationRecord) => {
+  const startEditInvitation = async (inv: OpiInvitationRecord) => {
     setInvViewMode('create');
     setEditingInvitation(inv);
     setInvitationNo(inv.invitationNo || '');
@@ -1074,10 +1129,38 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
     setEmployerRep(inv.employerRep || '');
     setNotes(inv.notes || '');
 
-    // Reconstruct linked General Equipment selection & remarks
+    // Hydrate referenced General Equipment rows on demand
+    let hydratedRows: GeneralEntry[] = [];
+    try {
+      const hRes = await hydrateOperationalRefs({
+        generalIds: inv.generalIds || [],
+        packingNos: inv.packingNos || [],
+      });
+      hydratedRows = hRes.generalEntries || [];
+      if (hydratedRows.length > 0) {
+        setHydratedGeneralMap((prev) => {
+          const next = { ...prev };
+          for (const g of hydratedRows) next[g.id] = g;
+          return next;
+        });
+      }
+    } catch (err) {
+      if (!isAbortError(err)) {
+        notify(
+          'error',
+          err instanceof Error
+            ? err.message
+            : isFa
+              ? 'خطا در بازیابی ردیف‌های دعوتنامه'
+              : 'Failed to load invitation rows',
+        );
+      }
+    }
+
+    const pool = hydratedRows.length > 0 ? hydratedRows : generalEntries;
     const matchedRows = inv.generalIds?.length
-      ? generalEntries.filter((g) => inv.generalIds!.includes(g.id))
-      : generalEntries.filter(
+      ? pool.filter((g) => inv.generalIds!.includes(g.id))
+      : pool.filter(
           (g) =>
             (g.opiInvitationNo || '').trim().toUpperCase() === (inv.invitationNo || '').trim().toUpperCase() ||
             (inv.packingNos || []).includes((g.packingListNo || '').trim()),
@@ -1311,6 +1394,26 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
         />
       </div>
 
+      {loadError && (
+        <div
+          data-testid="opi-load-error-card"
+          className="rounded-xl border border-rose-500/35 bg-rose-500/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden"
+        >
+          <div className="flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+          </button>
+        </div>
+      )}
+
       {/* Issue & Manage OPI Invitations (MD1EX-FQP02/02-03) */}
       <div className="space-y-5">
           {canEdit && invViewMode === 'create' && (
@@ -1395,8 +1498,8 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
                         className="text-xs font-bold text-[var(--text-primary)] tabular-nums"
                       >
                         {isFa
-                          ? `ردیف‌های انتخاب‌شده: ${selectedRows.length} ردیف (از ${eligibleGeneralRows.length} ردیف فاقد دعوتنامه)`
-                          : `Selected: ${selectedRows.length} (of ${eligibleGeneralRows.length} eligible)`}
+                          ? `ردیف‌های انتخاب‌شده: ${selectedRows.length.toLocaleString('fa-IR')} ردیف (از ${eligibleCountDisplay.toLocaleString('fa-IR')} ردیف فاقد دعوتنامه)`
+                          : `Selected: ${selectedRows.length} (of ${eligibleCountDisplay} eligible)`}
                       </span>
 
                       <div className="inline-flex items-center gap-1">
@@ -1452,13 +1555,15 @@ export const OpiView: React.FC<OpiViewProps> = ({ refreshSignal, onDataChanged }
                     </button>
                   </div>
 
-                  {/* General Equipment Picker (Eligible rows without opiInvitationNo, newest arrival first) */}
+                  {/* General Equipment Picker (Server-paginated eligible rows without opiInvitationNo) */}
                   <OpiGeneralPicker
-                    rows={eligibleGeneralRows}
-                    loading={loading}
+                    noOpiOnly
+                    allowOpiNo={editingInvitation?.invitationNo}
+                    allowGeneralIds={editingInvitation?.generalIds}
                     selectedMap={selectedMap}
                     onToggleRow={handleToggleRow}
                     onToggleBatch={handleToggleBatch}
+                    onTotalChange={setEligibleTotal}
                     refreshSignal={refreshSignal + pickerRefresh}
                     testIdPrefix="opi-picker"
                     defaultArrivalSortDir="desc"

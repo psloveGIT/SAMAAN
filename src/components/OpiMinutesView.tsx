@@ -10,12 +10,13 @@ import {
   Pencil,
   Printer,
   Redo2,
+  RefreshCw,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import { extractPlantDocConfig } from '../shared/docNumbering.ts';
 import { getEmployerFormCode, resolveBuiltInFormDesign } from '../shared/employers.ts';
@@ -1500,20 +1501,42 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
     signedScan?: OpiMinutesRecord['signedScan'];
   } | null>(null);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await apiRequest<OpiMinutesApiResponse>('/api/opi-minutes');
-      setData(res);
-    } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [hydratedGeneral, setHydratedGeneral] = useState<GeneralEntry[]>([]);
+  const [hydratedDetailed, setHydratedDetailed] = useState<DetailedComputed[]>([]);
+  const [hydratingInvitation, setHydratingInvitation] = useState(false);
+  const [hydrateError, setHydrateError] = useState<string | null>(null);
+  const [hydrateRetryNonce, setHydrateRetryNonce] = useState(0);
+
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const res = await apiRequest<OpiMinutesApiResponse>('/api/opi-minutes', { signal });
+        if (signal?.aborted) return;
+        setData(res);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری اطلاعات صورتجلسه OPI و MER'
+              : 'Failed to load OPI Minutes & MER data';
+        setLoadError(msg);
+        if (err instanceof ApiError) notify('error', err.message);
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [notify, isFa],
+  );
 
   useEffect(() => {
-    void loadData();
+    const ctrl = new AbortController();
+    void loadData(ctrl.signal);
+    return () => ctrl.abort();
   }, [loadData, refreshSignal]);
 
   // Keep Print Preview modal synced with Post-Print Undo/Redo
@@ -1621,20 +1644,87 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
     return null;
   }, [selectedInvId, data?.invitations, editingMinutes]);
 
+  // Hydrate matching General & Detailed rows ONLY for the active selected invitation
+  useEffect(() => {
+    if (!selectedInvitation) {
+      setHydratedGeneral([]);
+      setHydratedDetailed([]);
+      setHydratingInvitation(false);
+      setHydrateError(null);
+      return;
+    }
+    const generalIds = selectedInvitation.generalIds || [];
+    const packingNos = Array.from(
+      new Set([
+        ...(selectedInvitation.packingNos || []),
+        ...(selectedInvitation.items || []).map((it) => (it.packingListNo || '').trim()).filter(Boolean),
+      ]),
+    );
+    if (generalIds.length === 0 && packingNos.length === 0) {
+      setHydratedGeneral([]);
+      setHydratedDetailed([]);
+      setHydratingInvitation(false);
+      setHydrateError(null);
+      return;
+    }
+
+    const ctrl = new AbortController();
+    setHydratingInvitation(true);
+    setHydrateError(null);
+    void (async () => {
+      try {
+        const res = await hydrateOperationalRefs(
+          {
+            generalIds,
+            packingNos,
+            includeDetailedForPackings: true,
+          },
+          ctrl.signal,
+        );
+        if (ctrl.signal.aborted) return;
+        setHydratedGeneral(Array.isArray(res.generalEntries) ? res.generalEntries : []);
+        setHydratedDetailed(Array.isArray(res.detailedItems) ? res.detailedItems : []);
+      } catch (err) {
+        if (isAbortError(err) || ctrl.signal.aborted) return;
+        setHydrateError(
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری اقلام دعوتنامه انتخاب‌شده'
+              : 'Failed to load items for the selected invitation',
+        );
+      } finally {
+        if (!ctrl.signal.aborted) setHydratingInvitation(false);
+      }
+    })();
+
+    return () => ctrl.abort();
+  }, [selectedInvitation, hydrateRetryNonce, isFa]);
+
+  const effectiveGeneralEntries = useMemo(
+    () => (hydratedGeneral.length > 0 ? hydratedGeneral : data?.generalEntries || []),
+    [hydratedGeneral, data?.generalEntries],
+  );
+
+  const effectiveDetailedItems = useMemo(
+    () => (hydratedDetailed.length > 0 ? hydratedDetailed : data?.detailedItems || []),
+    [hydratedDetailed, data?.detailedItems],
+  );
+
   const autoFill = useMemo(() => {
     if (!selectedInvitation) return null;
     return buildOpiMinutesAutoFill(
       selectedInvitation,
-      data?.generalEntries || [],
+      effectiveGeneralEntries,
       activeProject,
       rowRemarks,
     );
-  }, [selectedInvitation, data?.generalEntries, activeProject, rowRemarks]);
+  }, [selectedInvitation, effectiveGeneralEntries, activeProject, rowRemarks]);
 
   const invitationDetailedRows = useMemo(() => {
     if (!selectedInvitation) return [];
-    return findDetailedRowsForInvitation(selectedInvitation, data?.detailedItems || []);
-  }, [selectedInvitation, data?.detailedItems]);
+    return findDetailedRowsForInvitation(selectedInvitation, effectiveDetailedItems);
+  }, [selectedInvitation, effectiveDetailedItems]);
 
   const filteredMerDetailedRows = useMemo(() => {
     const q = merRowSearch.trim().toLowerCase();
@@ -2313,6 +2403,26 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
         />
       </div>
 
+      {loadError && (
+        <div
+          data-testid="opi-minutes-load-error-card"
+          className="rounded-xl border border-rose-500/35 bg-rose-500/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden"
+        >
+          <div className="flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+          </button>
+        </div>
+      )}
+
       {/* CREATE / EDIT WORKFLOW */}
       {canEdit && viewMode === 'create' && (
         <div className="space-y-4 print:hidden">
@@ -2724,7 +2834,27 @@ export const OpiMinutesView: React.FC<OpiMinutesViewProps> = ({
                     </div>
                   </div>
 
-                  {invitationDetailedRows.length === 0 ? (
+                  {hydratingInvitation ? (
+                    <div className="p-6 text-center rounded-xl border border-dashed border-amber-500/40 bg-[var(--bg-surface)] text-xs text-[var(--text-muted)]">
+                      {isFa
+                        ? 'در حال بارگذاری اقلام جزئیات تجهیزات مرتبط با این دعوتنامه...'
+                        : 'Loading Detailed Equipment items for this invitation...'}
+                    </div>
+                  ) : hydrateError ? (
+                    <div className="p-5 text-center rounded-xl border border-rose-500/35 bg-rose-500/8 space-y-2.5">
+                      <div className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                        {hydrateError}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setHydrateRetryNonce((n) => n + 1)}
+                        className="h-8 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                      </button>
+                    </div>
+                  ) : invitationDetailedRows.length === 0 ? (
                     <div className="p-6 text-center rounded-xl border border-dashed border-amber-500/40 bg-[var(--bg-surface)] text-xs text-amber-800 dark:text-amber-300">
                       {isFa
                         ? 'هیچ ردیفی در جدول «جزئیات تجهیزات» برای پکینگ‌های این دعوتنامه ثبت نشده است. برای صدور گزارش MER ابتدا اقلام این پکینگ باید در جزئیات تجهیزات موجود باشند.'

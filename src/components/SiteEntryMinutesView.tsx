@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   CheckCircle2,
@@ -10,13 +11,14 @@ import {
   Pencil,
   Printer,
   Redo2,
+  RefreshCw,
   RotateCcw,
   Trash2,
   Undo2,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import { getEmployerFormCode, resolveBuiltInFormDesign } from '../shared/employers.ts';
 import { getTodayIso } from '../shared/jalali.ts';
@@ -26,7 +28,6 @@ import {
   buildSiteEntryHeaderAutoFill,
   buildSiteEntryLineItems,
   generateSiteEntryMinutesNo,
-  hasSiteEntryMinutes,
   MD1_SITE_ENTRY_COMPANY_NAME,
   MD1_SITE_ENTRY_COPY_TEXT,
   MD1_SITE_ENTRY_FORM_CODE,
@@ -69,6 +70,7 @@ import { TablePaginationBar, useClientPagination } from './TablePaginationBar.ts
 interface SiteEntryApiResponse {
   minutes: SiteEntryMinutesRecord[];
   generalEntries: GeneralEntry[];
+  missingGeneralCount?: number;
   packings: string[];
 }
 
@@ -1130,6 +1132,9 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
   const [step, setStep] = useState<1 | 2>(1);
   const [data, setData] = useState<SiteEntryApiResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pickerTotal, setPickerTotal] = useState<number | null>(null);
+  const [hydratedGeneralMap, setHydratedGeneralMap] = useState<Record<string, GeneralEntry>>({});
 
   // Step 1: General row selection (strictly rows without Site Entry Minutes)
   const [selectedMap, setSelectedMap] = useState<Record<string, GeneralEntry>>({});
@@ -1169,24 +1174,77 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
   const [scanTarget, setScanTarget] = useState<SiteEntryMinutesRecord | null>(null);
   const [printReportOpen, setPrintReportOpen] = useState(false);
 
-  const loadData = useCallback(async () => {
-    setLoading(true);
-    try {
-      const res = await apiRequest<SiteEntryApiResponse>('/api/site-entry');
-      setData(res);
-    } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
-    } finally {
-      setLoading(false);
-    }
-  }, [notify]);
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const res = await apiRequest<SiteEntryApiResponse>('/api/site-entry', { signal });
+        if (signal?.aborted) return;
+        setData(res);
+        if (typeof res.missingGeneralCount === 'number') {
+          setPickerTotal(res.missingGeneralCount);
+        }
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری اطلاعات صورتجلسه ورود به کارگاه'
+              : 'Failed to load Site Entry Minutes';
+        setLoadError(msg);
+        if (err instanceof ApiError) notify('error', err.message);
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [notify, isFa],
+  );
 
   useEffect(() => {
-    void loadData();
+    const ctrl = new AbortController();
+    void loadData(ctrl.signal);
+    return () => ctrl.abort();
   }, [loadData, refreshSignal]);
 
+  // On-demand hydration when opening A4 print preview (for legacy records or Neka employerEntryMinutesNo lookup)
+  useEffect(() => {
+    if (!printSheet) return;
+    const generalIds = printSheet.generalIds || [];
+    const packingNos = printSheet.packingListNos || [];
+    if (generalIds.length === 0 && packingNos.length === 0) return;
+    const ctrl = new AbortController();
+    void (async () => {
+      try {
+        const hRes = await hydrateOperationalRefs(
+          { generalIds, packingNos },
+          ctrl.signal,
+        );
+        if (ctrl.signal.aborted) return;
+        if (hRes.generalEntries?.length) {
+          setHydratedGeneralMap((prev) => {
+            const next = { ...prev };
+            for (const g of hRes.generalEntries) next[g.id] = g;
+            return next;
+          });
+        }
+      } catch (err) {
+        if (!isAbortError(err)) {
+          notify('error', err instanceof Error ? err.message : 'Failed to hydrate print rows');
+        }
+      }
+    })();
+    return () => ctrl.abort();
+  }, [printSheet, notify]);
+
   const minutesList = useMemo(() => data?.minutes || [], [data]);
-  const generalEntries = useMemo(() => data?.generalEntries || [], [data]);
+  const generalEntries = useMemo(() => {
+    const map = new Map<string, GeneralEntry>();
+    for (const g of data?.generalEntries || []) map.set(g.id, g);
+    for (const g of Object.values(hydratedGeneralMap)) map.set(g.id, g);
+    return Array.from(map.values());
+  }, [data?.generalEntries, hydratedGeneralMap]);
 
   const filteredHistory = useMemo(() => {
     const q = historySearch.trim().toLowerCase();
@@ -1211,28 +1269,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
 
   const minutesPagination = useClientPagination(filteredHistory, 25);
 
-  const pickerRows = useMemo(() => {
-    const editingGeneralIds = new Set(editingRecord?.generalIds || []);
-    const editingMinutesNoNorm = (editingRecord?.minutesNo || '').trim().toUpperCase();
-    return generalEntries.filter((g) => {
-      if (!hasSiteEntryMinutes(g)) return true;
-      if (editingRecord) {
-        if (editingGeneralIds.has(g.id)) return true;
-        if (
-          editingMinutesNoNorm &&
-          (g.mapnaEntryMinutesNo || '').trim().toUpperCase() === editingMinutesNoNorm
-        ) {
-          return true;
-        }
-      }
-      return false;
-    });
-  }, [generalEntries, editingRecord]);
-
-  const missingCount = useMemo(
-    () => generalEntries.filter((g) => !hasSiteEntryMinutes(g)).length,
-    [generalEntries],
-  );
+  const missingCount = pickerTotal ?? data?.missingGeneralCount ?? 0;
 
   const selectedList = useMemo(() => Object.values(selectedMap), [selectedMap]);
 
@@ -1320,7 +1357,7 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
     setNotes('');
   };
 
-  const startEdit = (rec: SiteEntryMinutesRecord) => {
+  const startEdit = async (rec: SiteEntryMinutesRecord) => {
     setViewMode('create');
     setEditingRecord(rec);
     setStep(2);
@@ -1345,14 +1382,56 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
     setTrafficLocation(rec.trafficLocation || '');
     setNotes(rec.notes || '');
 
-    // Reconstruct selectedMap & remarksMap from generalIds / items
+    // Hydrate referenced General rows on demand
+    let hydratedRows: GeneralEntry[] = [];
+    try {
+      const refGeneralIds = Array.from(
+        new Set([
+          ...(rec.generalIds || []),
+          ...(rec.items || []).map((it) => it.generalId).filter(Boolean) as string[],
+        ]),
+      );
+      const refPackings = Array.from(
+        new Set([
+          ...(rec.packingListNos || []),
+          ...(rec.items || []).map((it) => it.packingListNo).filter(Boolean),
+        ]),
+      );
+      if (refGeneralIds.length > 0 || refPackings.length > 0) {
+        const hRes = await hydrateOperationalRefs({
+          generalIds: refGeneralIds,
+          packingNos: refPackings,
+        });
+        hydratedRows = hRes.generalEntries || [];
+        if (hydratedRows.length > 0) {
+          setHydratedGeneralMap((prev) => {
+            const next = { ...prev };
+            for (const g of hydratedRows) next[g.id] = g;
+            return next;
+          });
+        }
+      }
+    } catch (err) {
+      if (!isAbortError(err)) {
+        notify(
+          'error',
+          err instanceof Error
+            ? err.message
+            : isFa
+              ? 'خطا در بازیابی ردیف‌های صورتجلسه'
+              : 'Failed to load Site Entry rows',
+        );
+      }
+    }
+
+    const pool = hydratedRows.length > 0 ? hydratedRows : generalEntries;
     const nextSel: Record<string, GeneralEntry> = {};
     const nextRemarks: Record<string, string> = {};
-    const genById = new Map(generalEntries.map((g) => [g.id, g]));
+    const genById = new Map(pool.map((g) => [g.id, g]));
     for (const it of rec.items || []) {
       let matched = it.generalId ? genById.get(it.generalId) : undefined;
       if (!matched) {
-        matched = generalEntries.find(
+        matched = pool.find(
           (g) =>
             (g.packingListNo || '').trim() === (it.packingListNo || '').trim() &&
             (!it.packageNo || (g.packageNo || '').trim() === (it.packageNo || '').trim()),
@@ -1602,6 +1681,26 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
         />
       </div>
 
+      {loadError && (
+        <div
+          data-testid="site-entry-load-error-card"
+          className="rounded-xl border border-rose-500/35 bg-rose-500/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3 print:hidden"
+        >
+          <div className="flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void loadData()}
+            className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+          </button>
+        </div>
+      )}
+
       {/* CREATE / EDIT 2-STEP WIZARD */}
       {canEdit && viewMode === 'create' && (
         <div className="space-y-4">
@@ -1692,11 +1791,13 @@ export const SiteEntryMinutesView: React.FC<SiteEntryMinutesViewProps> = ({
               </div>
 
               <OpiGeneralPicker
-                rows={pickerRows}
-                loading={loading}
+                noSiteEntryOnly
+                allowSiteEntryNo={editingRecord?.minutesNo}
+                allowGeneralIds={editingRecord?.generalIds}
                 selectedMap={selectedMap}
                 onToggleRow={handleToggleRow}
                 onToggleBatch={handleToggleBatch}
+                onTotalChange={setPickerTotal}
                 refreshSignal={refreshSignal}
                 testIdPrefix="site-entry-picker"
                 defaultArrivalSortDir="desc"

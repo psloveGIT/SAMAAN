@@ -5785,17 +5785,101 @@ function computeSelectionFormulaSummary(params) {
   const arrivedPackings = /* @__PURE__ */ new Set();
   const shippingPackings = /* @__PURE__ */ new Set();
   const inspectionPackings = /* @__PURE__ */ new Set();
+  const otherPackings = /* @__PURE__ */ new Set();
+  const allTransitPackings = /* @__PURE__ */ new Set();
+  let arrivedRows = 0;
+  let arrivedMissing = 0;
+  let shippingRows = 0;
+  let shippingMissing = 0;
+  let inspectionRows = 0;
+  let inspectionMissing = 0;
+  let otherRows = 0;
+  let otherMissing = 0;
+  const statusMap = /* @__PURE__ */ new Map();
   for (const t of transit) {
     summary.transitAmountSum = roundQty(summary.transitAmountSum + toNum(t.amount));
-    const pk = (t.packingListNo || "").trim().toLowerCase() || t.id;
-    const bucket = classifyTransitStatusBucket(t.overallStatus);
-    if (bucket === "arrived") arrivedPackings.add(pk);
-    else if (bucket === "shipping") shippingPackings.add(pk);
-    else if (bucket === "inspection") inspectionPackings.add(pk);
+    const pk = (t.packingListNo || "").trim().toLowerCase();
+    const statusLabel = (t.overallStatus || "").replace(/\s+/g, " ").trim() || "\u0646\u0627\u0645\u0634\u062E\u0635";
+    const bucket = classifyTransitStatusBucket(statusLabel);
+    let stEntry = statusMap.get(statusLabel);
+    if (!stEntry) {
+      stEntry = {
+        status: statusLabel,
+        bucket,
+        rowCount: 0,
+        packings: /* @__PURE__ */ new Set(),
+        missingPackingNoCount: 0
+      };
+      statusMap.set(statusLabel, stEntry);
+    }
+    stEntry.rowCount += 1;
+    if (pk) {
+      allTransitPackings.add(pk);
+      stEntry.packings.add(pk);
+    } else {
+      stEntry.missingPackingNoCount += 1;
+    }
+    if (bucket === "arrived") {
+      arrivedRows += 1;
+      if (pk) arrivedPackings.add(pk);
+      else arrivedMissing += 1;
+    } else if (bucket === "shipping") {
+      shippingRows += 1;
+      if (pk) shippingPackings.add(pk);
+      else shippingMissing += 1;
+    } else if (bucket === "inspection") {
+      inspectionRows += 1;
+      if (pk) inspectionPackings.add(pk);
+      else inspectionMissing += 1;
+    } else {
+      otherRows += 1;
+      if (pk) otherPackings.add(pk);
+      else otherMissing += 1;
+    }
   }
   summary.transitArrivedPackingsCount = arrivedPackings.size;
   summary.transitShippingPackingsCount = shippingPackings.size;
   summary.transitInspectionPackingsCount = inspectionPackings.size;
+  summary.transitArrivedRowsCount = arrivedRows;
+  summary.transitArrivedMissingPackingNoCount = arrivedMissing;
+  summary.transitShippingRowsCount = shippingRows;
+  summary.transitShippingMissingPackingNoCount = shippingMissing;
+  summary.transitInspectionRowsCount = inspectionRows;
+  summary.transitInspectionMissingPackingNoCount = inspectionMissing;
+  if (transit.length > 0) {
+    summary.transitMetrics = {
+      totalRows: transit.length,
+      totalUniquePackings: allTransitPackings.size,
+      totalMissingPackingNoCount: arrivedMissing + shippingMissing + inspectionMissing + otherMissing,
+      arrived: {
+        rowCount: arrivedRows,
+        uniquePackingsCount: arrivedPackings.size,
+        missingPackingNoCount: arrivedMissing
+      },
+      shipping: {
+        rowCount: shippingRows,
+        uniquePackingsCount: shippingPackings.size,
+        missingPackingNoCount: shippingMissing
+      },
+      inspection: {
+        rowCount: inspectionRows,
+        uniquePackingsCount: inspectionPackings.size,
+        missingPackingNoCount: inspectionMissing
+      },
+      other: {
+        rowCount: otherRows,
+        uniquePackingsCount: otherPackings.size,
+        missingPackingNoCount: otherMissing
+      },
+      byStatus: Array.from(statusMap.values()).map((s) => ({
+        status: s.status,
+        bucket: s.bucket,
+        rowCount: s.rowCount,
+        uniquePackingsCount: s.packings.size,
+        missingPackingNoCount: s.missingPackingNoCount
+      }))
+    };
+  }
   return summary;
 }
 
@@ -7662,6 +7746,7 @@ var SamaanStore = class {
     this.cachedDetailedComputed = null;
     this.cachedChemicalAlerts = null;
     this.cachedCategoryCounts = null;
+    this.cachedAnalytics = /* @__PURE__ */ new Map();
     this.dbFile = dbFile;
     this.projectId = (options?.projectId || "default").trim().toLowerCase() || "default";
     this.storageMode = options?.storageMode || "json";
@@ -7691,6 +7776,7 @@ var SamaanStore = class {
     this.cachedDetailedComputed = null;
     this.cachedChemicalAlerts = null;
     this.cachedCategoryCounts = null;
+    this.cachedAnalytics.clear();
   }
   setActor(actor) {
     const clean = String(actor || "").trim();
@@ -8388,6 +8474,19 @@ var SamaanStore = class {
     const counts = computeCategoryCounts(this.db);
     this.cachedCategoryCounts = { version: this.dataVersion, counts };
     return counts;
+  }
+  getCachedAnalytics(cacheKey, computeFn) {
+    const dayKey = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+    const existing = this.cachedAnalytics.get(cacheKey);
+    if (existing && existing.version === this.dataVersion && existing.dayKey === dayKey) {
+      return existing.payload;
+    }
+    const payload = computeFn();
+    if (this.cachedAnalytics.size > 24) {
+      this.cachedAnalytics.clear();
+    }
+    this.cachedAnalytics.set(cacheKey, { version: this.dataVersion, dayKey, payload });
+    return payload;
   }
   exportSnapshot() {
     return {
@@ -10434,6 +10533,176 @@ function queryOpsGeneral(list, opts) {
   return out;
 }
 
+// src/shared/stage3b2.ts
+var STOCKTAKE_EQUIVALENCE_GROUPS = [
+  ["\u0634\u0645\u0627\u0631\u0634 \u0634\u062F\u0647 (\u062A\u0637\u0627\u0628\u0642)", "Counted (Matched)"],
+  ["\u0634\u0645\u0627\u0631\u0634 \u0634\u062F\u0647 (\u0645\u063A\u0627\u06CC\u0631\u062A)", "Counted (Discrepancy)"],
+  ["\u0646\u06CC\u0627\u0632 \u0628\u0647 \u0628\u0627\u0632\u0634\u0645\u0627\u0631\u06CC", "Recount Needed"],
+  ["\u0622\u0633\u06CC\u0628 \u062F\u06CC\u062F\u0647 \u062F\u0631 \u0627\u0646\u0628\u0627\u0631", "Damaged in Warehouse"],
+  ["\u0645\u0641\u0642\u0648\u062F / \u06A9\u0633\u0631\u06CC \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "Missing / Stocktake Shortage"]
+];
+function normText(v) {
+  return String(v || "").replace(/\u200c/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/\s+/g, " ").trim();
+}
+function normLower2(v) {
+  return normText(v).toLowerCase();
+}
+function computeReconciledTransitMetrics(entries) {
+  const statusMap = /* @__PURE__ */ new Map();
+  const bucketStats = {
+    arrived: { rowCount: 0, packings: /* @__PURE__ */ new Set(), missingPackingNoCount: 0 },
+    shipping: { rowCount: 0, packings: /* @__PURE__ */ new Set(), missingPackingNoCount: 0 },
+    inspection: { rowCount: 0, packings: /* @__PURE__ */ new Set(), missingPackingNoCount: 0 },
+    other: { rowCount: 0, packings: /* @__PURE__ */ new Set(), missingPackingNoCount: 0 }
+  };
+  const allPackings = /* @__PURE__ */ new Set();
+  let totalMissingPackingNoCount = 0;
+  for (let i = 0; i < entries.length; i += 1) {
+    const t = entries[i];
+    const statusLabel = normText(t.overallStatus) || "\u0646\u0627\u0645\u0634\u062E\u0635";
+    const bucket = classifyTransitStatusBucket(statusLabel);
+    const pkNorm = normLower2(t.packingListNo);
+    let entry = statusMap.get(statusLabel);
+    if (!entry) {
+      entry = {
+        status: statusLabel,
+        bucket,
+        rowCount: 0,
+        packings: /* @__PURE__ */ new Set(),
+        missingPackingNoCount: 0
+      };
+      statusMap.set(statusLabel, entry);
+    }
+    entry.rowCount += 1;
+    bucketStats[bucket].rowCount += 1;
+    if (pkNorm) {
+      entry.packings.add(pkNorm);
+      bucketStats[bucket].packings.add(pkNorm);
+      allPackings.add(pkNorm);
+    } else {
+      entry.missingPackingNoCount += 1;
+      bucketStats[bucket].missingPackingNoCount += 1;
+      totalMissingPackingNoCount += 1;
+    }
+  }
+  const byStatus = Array.from(statusMap.values()).map((s) => ({
+    status: s.status,
+    bucket: s.bucket,
+    rowCount: s.rowCount,
+    uniquePackingsCount: s.packings.size,
+    missingPackingNoCount: s.missingPackingNoCount
+  }));
+  return {
+    totalRows: entries.length,
+    totalUniquePackings: allPackings.size,
+    totalMissingPackingNoCount,
+    arrived: {
+      rowCount: bucketStats.arrived.rowCount,
+      uniquePackingsCount: bucketStats.arrived.packings.size,
+      missingPackingNoCount: bucketStats.arrived.missingPackingNoCount
+    },
+    shipping: {
+      rowCount: bucketStats.shipping.rowCount,
+      uniquePackingsCount: bucketStats.shipping.packings.size,
+      missingPackingNoCount: bucketStats.shipping.missingPackingNoCount
+    },
+    inspection: {
+      rowCount: bucketStats.inspection.rowCount,
+      uniquePackingsCount: bucketStats.inspection.packings.size,
+      missingPackingNoCount: bucketStats.inspection.missingPackingNoCount
+    },
+    other: {
+      rowCount: bucketStats.other.rowCount,
+      uniquePackingsCount: bucketStats.other.packings.size,
+      missingPackingNoCount: bucketStats.other.missingPackingNoCount
+    },
+    byStatus
+  };
+}
+function matchesStocktakeStatusFilter(rawStatus, filterValue) {
+  const filter = normText(filterValue);
+  if (!filter || filter === "all") return true;
+  const st = normText(rawStatus);
+  if (filter === "counted") return Boolean(st);
+  if (filter === "uncounted" || filter === "__EMPTY__") return !st;
+  if (!st) return false;
+  const stLow = st.toLowerCase();
+  const filterLow = filter.toLowerCase();
+  if (stLow === filterLow) return true;
+  for (const grp of STOCKTAKE_EQUIVALENCE_GROUPS) {
+    const lowGrp = grp.map((v) => normLower2(v));
+    if (lowGrp.includes(filterLow) && lowGrp.includes(stLow)) {
+      return true;
+    }
+  }
+  return false;
+}
+function computeStocktakeSummary(allDetailed, matchingDetailed, categoryStatuses) {
+  let countedTotal = 0;
+  const statusSet = /* @__PURE__ */ new Set();
+  for (const s of categoryStatuses || []) {
+    const clean = normText(s);
+    if (clean) statusSet.add(clean);
+  }
+  for (let i = 0; i < allDetailed.length; i += 1) {
+    const clean = normText(allDetailed[i].stocktakeStatus);
+    if (clean) {
+      countedTotal += 1;
+      statusSet.add(clean);
+    }
+  }
+  let matchingCountedTotal = countedTotal;
+  const matchingTotal = matchingDetailed ? matchingDetailed.length : allDetailed.length;
+  if (matchingDetailed) {
+    matchingCountedTotal = 0;
+    for (let i = 0; i < matchingDetailed.length; i += 1) {
+      if (normText(matchingDetailed[i].stocktakeStatus)) {
+        matchingCountedTotal += 1;
+      }
+    }
+  }
+  return {
+    totalItems: allDetailed.length,
+    countedTotal,
+    uncountedTotal: Math.max(0, allDetailed.length - countedTotal),
+    matchingTotal,
+    matchingCountedTotal,
+    knownStatuses: Array.from(statusSet).sort((a, b) => a.localeCompare(b, "fa"))
+  };
+}
+function paginateArraySlice(rows, page, pageSize) {
+  const safePageSize = Math.min(200, Math.max(10, Math.floor(Number(pageSize) || 25)));
+  const total = rows.length;
+  const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+  const safePage = Math.min(totalPages, Math.max(1, Math.floor(Number(page) || 1)));
+  const start = (safePage - 1) * safePageSize;
+  return {
+    items: rows.slice(start, start + safePageSize),
+    pagination: {
+      page: safePage,
+      pageSize: safePageSize,
+      total,
+      totalPages
+    }
+  };
+}
+function stripGeneralEntryImages(g, keepThumbPreview = false) {
+  const { itemImages, itemImageThumbs, ...rest } = g;
+  const thumbs = keepThumbPreview && Array.isArray(itemImageThumbs) ? itemImageThumbs.slice(0, 2) : [];
+  const hasImages = Boolean(
+    Array.isArray(itemImages) && itemImages.length > 0 || Array.isArray(itemImageThumbs) && itemImageThumbs.length > 0
+  );
+  return {
+    ...rest,
+    ...keepThumbPreview ? { itemImageThumbs: thumbs } : {},
+    hasImages
+  };
+}
+function stripDetailedEntryImages(d) {
+  const { itemImage: _img, itemImageThumb: _thumb, ...rest } = d;
+  return rest;
+}
+
 // src/shared/generalDescription.ts
 var UPPERCASE_ACRONYMS = /* @__PURE__ */ new Set([
   "IPE",
@@ -11469,10 +11738,33 @@ function extractEquipmentOffline(params) {
 }
 
 // src/shared/appVersion.ts
-var APP_VERSION = "2.27.0";
-var APP_BUILD_ID = "2026.06.16-1";
-var APP_RELEASED_AT = "2026-06-16";
+var APP_VERSION = "2.27.1";
+var APP_BUILD_ID = "2026.06.17-1";
+var APP_RELEASED_AT = "2026-06-17";
 var APP_CHANGELOG = [
+  {
+    version: "2.27.1",
+    buildId: "2026.06.17-1",
+    releasedAt: "2026-06-17",
+    titleFa: "\u0628\u0647\u06CC\u0646\u0647\u200C\u0633\u0627\u0632\u06CC \u06A9\u0627\u0645\u0644 \u0641\u0631\u0645\u200C\u0647\u0627\u06CC \u0639\u0645\u0644\u06CC\u0627\u062A\u06CC \u0648 \u062C\u0633\u062A\u062C\u0648 (+\u06F2\u06F5\u066C\u06F0\u06F0\u06F0 \u0631\u06A9\u0648\u0631\u062F)\u060C \u0631\u0641\u0639 \u06AF\u06CC\u0631\u06A9\u0631\u062F\u0646 \u0628\u0627\u0631\u06AF\u0630\u0627\u0631\u06CC\u060C \u062D\u0630\u0641 \u0633\u0642\u0641 \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC\u060C \u0645\u062D\u0627\u0641\u0638 \u06F5\u06F0\u06F0 \u0628\u0631\u0686\u0633\u0628 \u0648 \u0647\u0645\u200C\u062A\u0631\u0627\u0632\u06CC \u0622\u0645\u0627\u0631 \u062F\u0627\u0634\u0628\u0648\u0631\u062F/\u062F\u0631 \u0631\u0627\u0647",
+    titleEn: "Operational Forms & Search 25k+ Optimization, Zero Stuck Loading States, Uncapped Stocktake, 500-Label Batch Guard & Reconciled Dashboard/Transit Counters",
+    changesFa: [
+      "\u0631\u0641\u0639 \u06A9\u0627\u0645\u0644 \u06AF\u06CC\u0631\u06A9\u0631\u062F\u0646 \u062D\u0627\u0644\u062A \xAB\u062F\u0631 \u062D\u0627\u0644 \u0628\u0627\u0631\u06AF\u0630\u0627\u0631\u06CC...\xBB \u062F\u0631 \u0628\u0631\u0622\u0648\u0631\u062F \u062A\u062C\u0647\u06CC\u0632\u0627\u062A (MTO)\u060C \u0641\u0631\u0645 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC (\u0645\u0631\u062D\u0644\u0647 \u06F2 / \u0628\u062E\u0634 B) \u0648 \u0633\u0627\u06CC\u0631 \u0641\u0631\u0645\u200C\u0647\u0627\u06CC \u0639\u0645\u0644\u06CC\u0627\u062A\u06CC \u0628\u0627 \u062A\u0631\u06A9\u06CC\u0628 AbortSignal \u0648 \u062A\u0627\u06CC\u0645\u200C\u0627\u0648\u062A \u062F\u0631 \u06A9\u0644\u0627\u06CC\u0646\u062A API\u060C \u0646\u0645\u0627\u06CC\u0634 \u062E\u0637\u0627\u06CC \u0634\u0641\u0627\u0641 \u0628\u0627 \u062F\u06A9\u0645\u0647 \xAB\u062A\u0644\u0627\u0634 \u0645\u062C\u062F\u062F\xBB \u0648 \u062C\u062F\u0627\u0633\u0627\u0632\u06CC \u06A9\u0627\u0645\u0644 \u0686\u0631\u062E\u0647 \u062D\u06CC\u0627\u062A \u0627\u0646\u062A\u062E\u0627\u0628\u06AF\u0631\u0647\u0627",
+      "\u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u0627\u0631\u0633\u0627\u0644 \u06F2\u06F1\u066C\u06F7\u06F7\u06F5 \u0631\u062F\u06CC\u0641 \u062C\u0632\u0626\u06CC\u0627\u062A \u0648 \u062A\u0635\u0627\u0648\u06CC\u0631 Base64 \u062F\u0631 \u0628\u0627\u0631\u06AF\u0630\u0627\u0631\u06CC \u0627\u0648\u0644\u06CC\u0647 \u0641\u0631\u0645\u200C\u0647\u0627\u06CC MTO\u060C \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC\u060C \u0628\u0627\u0644\u0627\u0646\u0633 (BMR)\u060C \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641 (GCV)\u060C \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 (MIV)\u060C \u0627\u0631\u062C\u0627\u0639 \u0645\u0627\u0632\u0627\u062F (SMR)\u060C \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 OPI\u060C \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u0628\u0647 \u06A9\u0627\u0631\u06AF\u0627\u0647 \u0648 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 OPI/MER \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0647\u062F\u0641\u0645\u0646\u062F \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u0645\u0631\u062A\u0628\u0637 \u0647\u0646\u06AF\u0627\u0645 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u0648 \u067E\u06CC\u0634\u200C\u0646\u0645\u0627\u06CC\u0634 \u0686\u0627\u067E A4",
+      "\u0627\u0631\u062A\u0642\u0627\u06CC \u0627\u0646\u062A\u062E\u0627\u0628\u06AF\u0631 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u06A9\u0644\u06CC (OpiGeneralPicker) \u0628\u0647 \u0635\u0641\u062D\u0647\u200C\u0628\u0646\u062F\u06CC \u0648 \u0641\u06CC\u0644\u062A\u0631 \u0648\u0627\u0642\u0639\u06CC \u0633\u0645\u062A \u0633\u0631\u0648\u0631 \u0628\u0627 \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u0627\u0632 \u0641\u06CC\u0644\u062A\u0631\u0647\u0627\u06CC \u0648\u0627\u062C\u062F\u0634\u0631\u0627\u06CC\u0637\u200C\u0628\u0648\u062F\u0646 OPI \u0648 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F\u060C \u0648 \u0627\u0631\u062A\u0642\u0627\u06CC \u062C\u0633\u062A\u062C\u0648\u06CC \u0633\u0631\u0627\u0633\u0631\u06CC \u0628\u0647 \u0635\u0641\u062D\u0647\u200C\u0628\u0646\u062F\u06CC \u0645\u0633\u062A\u0642\u0644 \u0633\u0645\u062A \u0633\u0631\u0648\u0631 \u0628\u0631\u0627\u06CC \u0647\u0631 \u0628\u062E\u0634 (\u06A9\u0644\u06CC\u060C \u062C\u0632\u0626\u06CC\u0627\u062A \u0648 \u062F\u0631 \u0631\u0627\u0647) \u0628\u062F\u0648\u0646 \u0633\u0642\u0641 \u06F2\u06F0\u06F0 \u0631\u062F\u06CC\u0641\u06CC",
+      "\u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u0633\u0642\u0641 \u0645\u0635\u0646\u0648\u0639\u06CC \u06F1\u066C\u06F0\u06F0\u06F0 \u0631\u062F\u06CC\u0641\u06CC \u062F\u0631 \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC (Stocktake): \u0635\u0641\u062D\u0647\u200C\u0628\u0646\u062F\u06CC \u0648 \u0641\u06CC\u0644\u062A\u0631 \u0648\u0636\u0639\u06CC\u062A \u0633\u0645\u062A \u0633\u0631\u0648\u0631 \u0631\u0648\u06CC \u062A\u0645\u0627\u0645 \u06F2\u06F1\u066C\u06F7\u06F7\u06F5+ \u0642\u0644\u0645\u060C \u0646\u0645\u0627\u06CC\u0634 \u062F\u0642\u06CC\u0642 \u067E\u06CC\u0634\u0631\u0641\u062A \u06A9\u0644 \u067E\u0627\u06CC\u06AF\u0627\u0647\u200C\u062F\u0627\u062F\u0647 \u0648 \u062B\u0628\u062A \u06AF\u0631\u0648\u0647\u06CC \u0627\u062A\u0645\u06CC\u06A9 \u0628\u0631 \u0627\u0633\u0627\u0633 \u0641\u06CC\u0644\u062A\u0631 \u0641\u0639\u0627\u0644 \u062F\u0631 \u0633\u0631\u0648\u0631 \u0648 \u0645\u0648\u062A\u0648\u0631 \u0622\u0641\u0644\u0627\u06CC\u0646",
+      "\u0628\u0647\u06CC\u0646\u0647\u200C\u0633\u0627\u0632\u06CC \u0628\u0631\u0686\u0633\u0628 \u0627\u0646\u0628\u0627\u0631\u0634 \u06A9\u0627\u0644\u0627 (Storage Labels): \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC \u062F\u0631\u06CC\u0627\u0641\u062A \u062A\u0645\u0627\u0645 \u0631\u062F\u06CC\u0641\u200C\u0647\u0627 \u0628\u0627 \u0627\u0646\u062A\u062E\u0627\u0628 \u0633\u0628\u06A9 \u0635\u0631\u0641\u0627\u064B \u0634\u0646\u0627\u0633\u0647\u200C\u0647\u0627 (allIds=true) \u0648 \u0627\u0641\u0632\u0648\u062F\u0646 \u0645\u062D\u0627\u0641\u0638 \u0627\u06CC\u0645\u0646\u06CC \u0686\u0627\u067E A4 \u062D\u062F\u0627\u06A9\u062B\u0631 \u06F5\u06F0\u06F0 \u0628\u0631\u0686\u0633\u0628 \u062F\u0631 \u0647\u0631 \u0628\u062E\u0634 \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u0627\u0646\u062A\u062E\u0627\u0628\u06AF\u0631 \u0628\u062E\u0634\u200C\u0647\u0627\u06CC \u0645\u062A\u0648\u0627\u0644\u06CC \u0648 \u0628\u0627\u0632\u06CC\u0627\u0628\u06CC \u0647\u062F\u0641\u0645\u0646\u062F \u0647\u0631 \u0628\u062E\u0634",
+      "\u06A9\u0634 \u0647\u0648\u0634\u0645\u0646\u062F \u0645\u0633\u06CC\u0631 \u062A\u062D\u0644\u06CC\u0644\u06CC /api/analytics \u0628\u0631 \u0627\u0633\u0627\u0633 \u0646\u0633\u062E\u0647 \u062F\u0627\u062F\u0647 \u0648 \u06CC\u06A9\u0633\u0627\u0646\u200C\u0633\u0627\u0632\u06CC \u06A9\u0627\u0645\u0644 \u0634\u0645\u0627\u0631\u0646\u062F\u0647\u200C\u0647\u0627\u06CC \u0645\u062D\u0645\u0648\u0644\u0647\u200C\u0647\u0627\u06CC \u062F\u0631 \u0631\u0627\u0647 \u0628\u06CC\u0646 \u062F\u0627\u0634\u0628\u0648\u0631\u062F \u0648 \u0635\u0641\u062D\u0647 \xAB\u062F\u0631 \u0631\u0627\u0647\xBB \u0628\u0627 \u062A\u0641\u06A9\u06CC\u06A9 \u0634\u0641\u0627\u0641 \xAB\u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u0631\u0633\u06CC\u062F\u0647\xBB\u060C \xAB\u067E\u06A9\u06CC\u0646\u06AF\u200C\u0647\u0627\u06CC \u06CC\u06A9\u062A\u0627\u06CC \u0631\u0633\u06CC\u062F\u0647\xBB \u0648 \u062A\u0639\u062F\u0627\u062F \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u0641\u0627\u0642\u062F \u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF"
+    ],
+    changesEn: [
+      'Eliminated stuck "Loading..." states in Material Estimation (MTO), Substitution (Step 2 / Section B), and all operational views via composed AbortSignal + timeout handling in the API transport, try/catch/finally guarantees, and inline Retry cards',
+      "Stopped embedding 21,775 Detailed rows, full General arrays, and Base64 thumbnails on mount across MTO, Substitution, BMR, GCV, MIV, SMR, OPI Invitation, Site Entry Minutes, and OPI Minutes/MER, backed by on-demand operational hydration for editing and A4 print preview",
+      "Upgraded OpiGeneralPicker to server-paginated GET /api/general with OPI/Site-Entry eligibility filters and upgraded Global Search from a hard 200-row cap to true per-scope server-side pagination with accurate totals",
+      "Removed the artificial 1,000-row Stocktake cap with full-dataset server pagination, server-side status filtering, accurate total progress summary, and atomic filter-based bulk status assignment across server and offline engines",
+      "Upgraded Storage Labels to lightweight allIds=true selection and added a 500-label-per-pass A4 batch print guard with sequential batch range selector and on-demand batch hydration",
+      "Added data-versioned /api/analytics caching and reconciled Dashboard vs. Transit counters transparently across arrived rows, unique non-empty packing lists, and rows missing packing numbers"
+    ]
+  },
   {
     version: "2.27.0",
     buildId: "2026.06.16-1",
@@ -22316,6 +22608,14 @@ ${record.description}` : ""
     const damagedOnly = String(req.query.damagedOnly || "") === "true";
     const discrepancyOnly = String(req.query.discrepancyOnly || "") === "true";
     const replacedOnly = String(req.query.replacedOnly || "") === "true";
+    const noOpiOnly = String(req.query.noOpiOnly || "") === "true";
+    const allowOpiNo = normKey(String(req.query.allowOpiNo || "")).toUpperCase();
+    const noSiteEntryOnly = String(req.query.noSiteEntryOnly || "") === "true";
+    const allowSiteEntryNo = normKey(String(req.query.allowSiteEntryNo || "")).toUpperCase();
+    const allowGeneralIdsSet = new Set(
+      String(req.query.allowGeneralIds || "").split(",").map((x) => x.trim()).filter(Boolean)
+    );
+    const stripThumbs = String(req.query.stripThumbs || "") === "true";
     const fromDate = String(req.query.fromDate || "");
     const toDate = String(req.query.toDate || "");
     const fetchAll = String(req.query.all || "") === "true";
@@ -22328,6 +22628,19 @@ ${record.description}` : ""
     const compiledColFilters = compileColFilters(colFilters);
     const pkFilterNorm = packingListNo ? normDupPart(packingListNo) : "";
     const baseFiltered = store2.db.general.filter((g) => {
+      if (noOpiOnly) {
+        const existingOpi = normKey(g.opiInvitationNo).toUpperCase();
+        if (existingOpi && (!allowOpiNo || existingOpi !== allowOpiNo) && !allowGeneralIdsSet.has(g.id)) {
+          return false;
+        }
+      }
+      if (noSiteEntryOnly) {
+        const existingSe = normKey(g.mapnaEntryMinutesNo).toUpperCase();
+        if (existingSe) {
+          const allowed = allowGeneralIdsSet.has(g.id) || Boolean(allowSiteEntryNo) && existingSe.split(/[\n,،;؛|]+/).map((tok) => normKey(tok).toUpperCase()).includes(allowSiteEntryNo);
+          if (!allowed) return false;
+        }
+      }
       if (island && g.island !== island) return false;
       if (system && g.system !== system) return false;
       if (subSystem && g.subSystem !== subSystem) return false;
@@ -22368,9 +22681,11 @@ ${record.description}` : ""
       );
     });
     const stripGeneralImages = (g) => {
-      const { itemImages, ...rest } = g;
-      const thumbs = Array.isArray(g.itemImageThumbs) ? g.itemImageThumbs.slice(0, 2) : [];
-      const hasImages = Boolean(Array.isArray(itemImages) && itemImages.length > 0 || thumbs.length > 0);
+      const { itemImages, itemImageThumbs, ...rest } = g;
+      const thumbs = !stripThumbs && Array.isArray(itemImageThumbs) ? itemImageThumbs.slice(0, 2) : [];
+      const hasImages = Boolean(
+        Array.isArray(itemImages) && itemImages.length > 0 || Array.isArray(itemImageThumbs) && itemImageThumbs.length > 0
+      );
       return { ...rest, itemImageThumbs: thumbs, hasImages };
     };
     const needsLinkedFilter = shortageOnly || damagedOnly || discrepancyOnly || replacedOnly;
@@ -23029,6 +23344,8 @@ ${record.description}` : ""
     const mivIssuedOnly = String(req.query.mivIssuedOnly || "") === "true";
     const noGcvOnly = String(req.query.noGcvOnly || "") === "true";
     const allowGcvReceiptNo = normKey(String(req.query.allowGcvReceiptNo || "")).toUpperCase();
+    const stocktakeStatus = String(req.query.stocktakeStatus || "").trim();
+    const includeStocktakeSummary = String(req.query.includeStocktakeSummary || "") === "1" || String(req.query.includeStocktakeSummary || "") === "true";
     const chemicalExpiry = String(req.query.chemicalExpiry || "").trim();
     const fromDate = String(req.query.fromDate || "");
     const toDate = String(req.query.toDate || "");
@@ -23125,6 +23442,7 @@ ${record.description}` : ""
           if (!allowed) continue;
         }
       }
+      if (stocktakeStatus && !matchesStocktakeStatusFilter(d.stocktakeStatus, stocktakeStatus)) continue;
       if (chemicalExpiry === "expired" && !expiredChemIds.has(comp.id)) continue;
       if (chemicalExpiry === "expiring_soon" && !expiringSoonChemIds.has(comp.id)) continue;
       if (chemicalExpiry === "all" && !expiredChemIds.has(comp.id) && !expiringSoonChemIds.has(comp.id)) continue;
@@ -23133,12 +23451,14 @@ ${record.description}` : ""
     const computedAll = sortBy ? sortRowsByColumn(computedRaw, sortBy, sortDir) : [...computedRaw].reverse();
     const total = computedAll.length;
     const filteredSummary = computeSelectionFormulaSummary({ detailed: computedAll });
+    const stocktakeSummary = includeStocktakeSummary ? computeStocktakeSummary(cachedComputedList, computedAll, store2.db.categories.stocktakeStatus) : void 0;
     if (allIds) {
       res.json({
         ids: computedAll.map((d) => d.id),
         total,
         filteredSummary,
-        chemicalAlertSummary
+        chemicalAlertSummary,
+        ...stocktakeSummary ? { stocktakeSummary } : {}
       });
       return;
     }
@@ -23174,6 +23494,7 @@ ${record.description}` : ""
       totalPages: fetchAll ? 1 : Math.max(1, Math.ceil(total / pageSize)),
       filteredSummary,
       chemicalAlertSummary,
+      ...stocktakeSummary ? { stocktakeSummary } : {},
       ...generalEntries !== void 0 ? { generalEntries } : {}
     });
   });
@@ -23182,29 +23503,58 @@ ${record.description}` : ""
     const reqDetailedIds = new Set(
       Array.isArray(body.detailedIds) ? body.detailedIds.map((id) => normKey(String(id || ""))).filter(Boolean) : []
     );
+    const reqGeneralIds = new Set(
+      Array.isArray(body.generalIds) ? body.generalIds.map((id) => normKey(String(id || ""))).filter(Boolean) : []
+    );
     const reqPackings = new Set(
       Array.isArray(body.packingNos) ? body.packingNos.map((pk) => normKey(String(pk || "")).toLowerCase()).filter(Boolean) : []
     );
-    const detailedItems = [];
-    if (reqDetailedIds.size > 0) {
-      const allComputed = store2.getDetailedComputedList();
-      for (let i = 0; i < allComputed.length; i += 1) {
-        const d = allComputed[i];
-        if (!reqDetailedIds.has(d.id)) continue;
-        const { itemImage: _img, itemImageThumb: _thumb, ...lite } = d;
-        detailedItems.push(lite);
-        const pk = normKey(d.shipmentNo).toLowerCase();
-        if (pk) reqPackings.add(pk);
-      }
-    }
+    const reqPackingDupKeys = new Set(
+      Array.isArray(body.packingNos) ? body.packingNos.map((pk) => normDupPart(String(pk || ""))).filter(Boolean) : []
+    );
+    const includeDetailedForPackings = Boolean(body.includeDetailedForPackings);
     const generalEntries = [];
-    if (reqPackings.size > 0) {
+    const seenGeneralIds = /* @__PURE__ */ new Set();
+    if (reqGeneralIds.size > 0 || reqPackings.size > 0) {
       for (let i = 0; i < store2.db.general.length; i += 1) {
         const g = store2.db.general[i];
         const pk = normKey(g.packingListNo).toLowerCase();
-        if (pk && reqPackings.has(pk)) {
-          const { itemImages: _imgs, ...genLite } = g;
-          generalEntries.push(genLite);
+        const pkDup = normDupPart(g.packingListNo);
+        if (reqGeneralIds.has(g.id) || pk && reqPackings.has(pk) || pkDup && reqPackingDupKeys.has(pkDup)) {
+          if (!seenGeneralIds.has(g.id)) {
+            seenGeneralIds.add(g.id);
+            generalEntries.push(stripGeneralEntryImages(g, false));
+          }
+          if (pk) reqPackings.add(pk);
+          if (pkDup) reqPackingDupKeys.add(pkDup);
+        }
+      }
+    }
+    const detailedItems = [];
+    if (reqDetailedIds.size > 0 || includeDetailedForPackings && reqPackings.size > 0) {
+      const allComputed = store2.getDetailedComputedList();
+      for (let i = 0; i < allComputed.length; i += 1) {
+        const d = allComputed[i];
+        const pk = normKey(d.shipmentNo).toLowerCase();
+        const pkDup = normDupPart(d.shipmentNo);
+        const matchById = reqDetailedIds.has(d.id);
+        const matchByPk = includeDetailedForPackings && (pk && reqPackings.has(pk) || pkDup && reqPackingDupKeys.has(pkDup));
+        if (!matchById && !matchByPk) continue;
+        detailedItems.push(stripDetailedEntryImages(d));
+        if (matchById && pk && !reqPackings.has(pk)) {
+          reqPackings.add(pk);
+          if (pkDup) reqPackingDupKeys.add(pkDup);
+        }
+      }
+      if (reqDetailedIds.size > 0 && reqPackings.size > 0) {
+        for (let i = 0; i < store2.db.general.length; i += 1) {
+          const g = store2.db.general[i];
+          if (seenGeneralIds.has(g.id)) continue;
+          const pk = normKey(g.packingListNo).toLowerCase();
+          if (pk && reqPackings.has(pk)) {
+            seenGeneralIds.add(g.id);
+            generalEntries.push(stripGeneralEntryImages(g, false));
+          }
         }
       }
     }
@@ -24683,15 +25033,18 @@ ${record.description}` : ""
   };
   app.get("/api/site-entry", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
     const packingsSet = /* @__PURE__ */ new Set();
+    let missingGeneralCount = 0;
     for (const g of store2.db.general) {
       const pk = normKey(g.packingListNo);
       if (pk) packingsSet.add(pk);
+      if (!normKey(g.mapnaEntryMinutesNo)) missingGeneralCount += 1;
     }
     res.json({
       minutes: store2.db.siteEntryMinutes,
-      generalEntries: [...store2.db.general].reverse().map(({ itemImages: _imgs, ...rest }) => rest),
-      transitEntries: [...store2.db.transit].reverse(),
-      detailedItems: [...store2.getDetailedComputedList()].reverse(),
+      generalEntries: [],
+      transitEntries: [],
+      detailedItems: [],
+      missingGeneralCount,
       packings: Array.from(packingsSet).sort((a, b) => a.localeCompare(b, "fa"))
     });
   });
@@ -24931,9 +25284,11 @@ ${record.description}` : ""
   });
   app.get("/api/opi", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
     const packingsSet = /* @__PURE__ */ new Set();
+    let eligibleGeneralCount = 0;
     for (const g of store2.db.general) {
       const pk = normKey(g.packingListNo);
       if (pk) packingsSet.add(pk);
+      if (!normKey(g.opiInvitationNo)) eligibleGeneralCount += 1;
     }
     for (const d of store2.db.detailed) {
       const pk = normKey(d.shipmentNo);
@@ -24941,8 +25296,9 @@ ${record.description}` : ""
     }
     res.json({
       invitations: store2.db.opiInvitations,
-      detailedItems: [...store2.getDetailedComputedList()].reverse(),
-      generalEntries: [...store2.db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
+      eligibleGeneralCount,
       packings: Array.from(packingsSet).sort((a, b) => a.localeCompare(b, "fa"))
     });
   });
@@ -25240,8 +25596,8 @@ ${record.description}` : ""
       minutes: store2.db.opiMinutes,
       osdrReports: store2.db.osdrReports,
       invitations: store2.db.opiInvitations,
-      detailedItems: [...store2.getDetailedComputedList()].reverse(),
-      generalEntries: [...store2.db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
       packings: Array.from(packingsSet).sort((a, b) => a.localeCompare(b, "fa")),
       allUsedDocNos: getAllUsedDocNumbers(store2.db)
     });
@@ -27381,11 +27737,7 @@ ${record.description}` : ""
     res.json({ ok: true, updatedCount });
   });
   app.post("/api/stocktake/assign", requireRole(["admin", "operator"]), (req, res) => {
-    const { detailedIds, stocktakeStatus, stocktakeDate, stocktakeInfo } = req.body;
-    if (!Array.isArray(detailedIds) || detailedIds.length === 0) {
-      res.status(400).json({ error: errMsg(req, "\u062D\u062F\u0627\u0642\u0644 \u06CC\u06A9 \u0622\u06CC\u062A\u0645 \u0627\u0646\u062A\u062E\u0627\u0628 \u06A9\u0646\u06CC\u062F", "Select at least one item") });
-      return;
-    }
+    const { detailedIds, applyToFilter, stocktakeStatus, stocktakeDate, stocktakeInfo } = req.body;
     const cleanStatus = normKey(stocktakeStatus);
     const cleanDate = normKey(stocktakeDate);
     const cleanInfo = normKey(stocktakeInfo);
@@ -27393,16 +27745,67 @@ ${record.description}` : ""
       res.status(400).json({ error: errMsg(req, "\u0648\u0636\u0639\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC \u0648 \u0628\u0627\u0632\u062F\u06CC\u062F \u0627\u062F\u0648\u0627\u0631\u06CC \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A", "Stocktake & periodic inspection status is required") });
       return;
     }
+    const hasExplicitIds = Array.isArray(detailedIds) && detailedIds.length > 0;
+    const hasFilterDescriptor = Boolean(applyToFilter && typeof applyToFilter === "object");
+    if (!hasExplicitIds && !hasFilterDescriptor) {
+      res.status(400).json({ error: errMsg(req, "\u062D\u062F\u0627\u0642\u0644 \u06CC\u06A9 \u0622\u06CC\u062A\u0645 \u0627\u0646\u062A\u062E\u0627\u0628 \u06A9\u0646\u06CC\u062F", "Select at least one item") });
+      return;
+    }
     const now = (/* @__PURE__ */ new Date()).toISOString();
     let updatedCount = 0;
-    for (const id of detailedIds) {
-      const d = store2.db.detailed.find((x) => x.id === id);
-      if (!d) continue;
-      d.stocktakeStatus = cleanStatus;
-      if (cleanDate) d.stocktakeDate = cleanDate;
-      d.stocktakeInfo = cleanInfo || (cleanDate ? `${cleanStatus} (${cleanDate})` : cleanStatus);
-      d.updatedAt = now;
-      updatedCount += 1;
+    if (hasExplicitIds) {
+      const idSet = new Set(detailedIds.map((x) => String(x || "").trim()).filter(Boolean));
+      for (let i = 0; i < store2.db.detailed.length; i += 1) {
+        const d = store2.db.detailed[i];
+        if (!idSet.has(d.id)) continue;
+        d.stocktakeStatus = cleanStatus;
+        if (cleanDate) d.stocktakeDate = cleanDate;
+        d.stocktakeInfo = cleanInfo || (cleanDate ? `${cleanStatus} (${cleanDate})` : cleanStatus);
+        d.updatedAt = now;
+        updatedCount += 1;
+      }
+    } else if (applyToFilter) {
+      const fQ = String(applyToFilter.q || "").trim();
+      const fShipmentNorm = normKey(applyToFilter.shipmentNo || "") ? normDupPart(normKey(applyToFilter.shipmentNo || "")) : "";
+      const fStatus = String(applyToFilter.stocktakeStatus || "").trim();
+      for (let i = 0; i < store2.db.detailed.length; i += 1) {
+        const d = store2.db.detailed[i];
+        if (fShipmentNorm && normDupPart(d.shipmentNo) !== fShipmentNorm) continue;
+        if (fStatus && !matchesStocktakeStatusFilter(d.stocktakeStatus, fStatus)) continue;
+        if (fQ && !matchSearch(
+          [
+            d.rowNo,
+            d.shipmentNo,
+            d.packageNo,
+            d.itemNo,
+            d.generalDescription,
+            d.description,
+            d.itemCode,
+            d.mtoRef,
+            d.supplier,
+            d.origin,
+            d.island,
+            d.system,
+            d.subSystem,
+            d.unit,
+            d.storageLocation,
+            d.notes,
+            d.stocktakeStatus
+          ],
+          fQ
+        )) {
+          continue;
+        }
+        d.stocktakeStatus = cleanStatus;
+        if (cleanDate) d.stocktakeDate = cleanDate;
+        d.stocktakeInfo = cleanInfo || (cleanDate ? `${cleanStatus} (${cleanDate})` : cleanStatus);
+        d.updatedAt = now;
+        updatedCount += 1;
+      }
+    }
+    if (updatedCount === 0) {
+      res.status(400).json({ error: errMsg(req, "\u0647\u06CC\u0686 \u0631\u062F\u06CC\u0641 \u0645\u0637\u0627\u0628\u0642\u06CC \u0628\u0631\u0627\u06CC \u0628\u0647\u200C\u0631\u0648\u0632\u0631\u0633\u0627\u0646\u06CC \u06CC\u0627\u0641\u062A \u0646\u0634\u062F", "No matching items found to update") });
+      return;
     }
     store2.addAudit({
       user: sanitizeUser(req.currentUser),
@@ -27510,15 +27913,30 @@ ${record.description}` : ""
     const q = String(req.query.q || "").trim();
     const packingNos = parsePackingNosParam(String(req.query.packingNos || ""));
     const customFilters = parseCustomFiltersParam(String(req.query.customFilters || ""));
-    const limit = Math.min(200, Number(queryLimit(req.query.limit)));
+    const rawScope = String(req.query.scope || "all").trim();
+    const scope = rawScope === "general" || rawScope === "detailed" || rawScope === "transit" ? rawScope : "all";
+    const page = Math.max(1, Number(req.query.page || 1));
+    const pageSize = Math.min(
+      100,
+      Math.max(10, Number(req.query.pageSize || req.query.limit || 25))
+    );
     if (!q && packingNos.length === 0 && customFilters.length === 0) {
-      res.json({ general: [], detailed: [], transit: [] });
+      const emptyPage = { page: 1, pageSize, total: 0, totalPages: 1 };
+      res.json({
+        general: [],
+        detailed: [],
+        transit: [],
+        totals: { general: 0, detailed: 0, transit: 0 },
+        pagination: { general: emptyPage, detailed: emptyPage, transit: emptyPage }
+      });
       return;
     }
-    const general = store2.db.general.filter((g) => {
-      if (!matchesMultiPacking(g.packingListNo, packingNos)) return false;
-      if (!matchesCustomFilters(g, customFilters)) return false;
-      return matchSearch(
+    const generalMatched = [];
+    for (let i = store2.db.general.length - 1; i >= 0; i -= 1) {
+      const g = store2.db.general[i];
+      if (!matchesMultiPacking(g.packingListNo, packingNos)) continue;
+      if (customFilters.length > 0 && !matchesCustomFilters(g, customFilters)) continue;
+      if (q && !matchSearch(
         [
           g.rowNo,
           g.packingListNo,
@@ -27538,39 +27956,48 @@ ${record.description}` : ""
           g.unit
         ],
         q
-      );
-    }).reverse().slice(0, limit);
-    const detailed = store2.db.detailed.filter((d) => {
-      if (!matchesMultiPacking(d.shipmentNo, packingNos)) return false;
-      if (!matchSearch(
+      )) {
+        continue;
+      }
+      generalMatched.push(g);
+    }
+    const cachedDetailed = store2.getDetailedComputedList();
+    const detailedMatched = [];
+    for (let i = cachedDetailed.length - 1; i >= 0; i -= 1) {
+      const comp = cachedDetailed[i];
+      if (!matchesMultiPacking(comp.shipmentNo, packingNos)) continue;
+      if (q && !matchSearch(
         [
-          d.rowNo,
-          d.shipmentNo,
-          d.packageNo,
-          d.itemNo,
-          d.generalDescription,
-          d.description,
-          d.itemCode,
-          d.mtoRef,
-          d.supplier,
-          d.gcvReceiptNo,
-          d.mivContractorNo,
-          d.smrContractorNo,
-          d.materialBalanceNo,
-          d.balanceStatus,
-          d.storageLocation,
-          d.stocktakeStatus
+          comp.rowNo,
+          comp.shipmentNo,
+          comp.packageNo,
+          comp.itemNo,
+          comp.generalDescription,
+          comp.description,
+          comp.itemCode,
+          comp.mtoRef,
+          comp.supplier,
+          comp.gcvReceiptNo,
+          comp.mivContractorNo,
+          comp.smrContractorNo,
+          comp.materialBalanceNo,
+          comp.balanceStatus,
+          comp.storageLocation,
+          comp.stocktakeStatus
         ],
         q
       )) {
-        return false;
+        continue;
       }
-      return true;
-    }).map(computeDetailedEntry).filter((comp) => matchesCustomFilters(comp, customFilters)).reverse().slice(0, limit);
-    const transit = store2.db.transit.filter((t) => {
-      if (!matchesMultiPacking(t.packingListNo, packingNos)) return false;
-      if (!matchesCustomFilters(t, customFilters)) return false;
-      return matchSearch(
+      if (customFilters.length > 0 && !matchesCustomFilters(comp, customFilters)) continue;
+      detailedMatched.push(comp);
+    }
+    const transitMatched = [];
+    for (let i = store2.db.transit.length - 1; i >= 0; i -= 1) {
+      const t = store2.db.transit[i];
+      if (!matchesMultiPacking(t.packingListNo, packingNos)) continue;
+      if (customFilters.length > 0 && !matchesCustomFilters(t, customFilters)) continue;
+      if (q && !matchSearch(
         [
           t.rowNo,
           t.packingListNo,
@@ -27584,9 +28011,29 @@ ${record.description}` : ""
           t.carrierContractor
         ],
         q
-      );
-    }).reverse().slice(0, limit);
-    res.json({ general, detailed, transit });
+      )) {
+        continue;
+      }
+      transitMatched.push(t);
+    }
+    const generalPaged = paginateArraySlice(generalMatched, scope === "general" || scope === "all" ? page : 1, pageSize);
+    const detailedPaged = paginateArraySlice(detailedMatched, scope === "detailed" || scope === "all" ? page : 1, pageSize);
+    const transitPaged = paginateArraySlice(transitMatched, scope === "transit" || scope === "all" ? page : 1, pageSize);
+    res.json({
+      general: scope === "all" || scope === "general" ? generalPaged.items.map((g) => stripGeneralEntryImages(g, false)) : [],
+      detailed: scope === "all" || scope === "detailed" ? detailedPaged.items.map((d) => stripDetailedEntryImages(d)) : [],
+      transit: scope === "all" || scope === "transit" ? transitPaged.items : [],
+      totals: {
+        general: generalMatched.length,
+        detailed: detailedMatched.length,
+        transit: transitMatched.length
+      },
+      pagination: {
+        general: generalPaged.pagination,
+        detailed: detailedPaged.pagination,
+        transit: transitPaged.pagination
+      }
+    });
   });
   app.get("/api/categories", requireRole(["admin", "operator", "viewer"]), (_req, res) => {
     sanitizeCategoryStore(store2.db.categories);
@@ -27706,183 +28153,199 @@ ${record.description}` : ""
   });
   app.get("/api/analytics", requireRole(["admin", "operator", "viewer"]), (req, res) => {
     const calendar = String(req.query.calendar || "jalali");
-    const uniquePackings = /* @__PURE__ */ new Set();
-    const uniquePackages = /* @__PURE__ */ new Set();
-    let closedPackingsCount = 0;
-    for (const g of store2.db.general) {
-      const pk = normKey(g.packingListNo);
-      if (pk) uniquePackings.add(pk);
-      const ng = normKey(g.packageNo);
-      if (ng) uniquePackages.add(`${pk}::${ng}`);
-    }
-    for (const d of store2.db.detailed) {
-      const pk = normKey(d.shipmentNo);
-      if (pk) uniquePackings.add(pk);
-    }
-    for (const pk of uniquePackings) {
-      if (store2.db.packingMeta[pk]?.isClosed) closedPackingsCount += 1;
-    }
-    const detailedComputed = store2.getDetailedComputedList();
-    const shortageItems = detailedComputed.filter((d) => d.hasShortage);
-    const damagedItems = detailedComputed.filter((d) => d.hasDamaged);
-    const generalSummary = computeSelectionFormulaSummary({ general: store2.db.general });
-    const detailedSummary = computeSelectionFormulaSummary({ detailed: detailedComputed });
-    const transitSummary = computeSelectionFormulaSummary({ transit: store2.db.transit });
-    const transitByStatus = {};
-    for (const t of store2.db.transit) {
-      const st = normKey(t.overallStatus) || "\u0646\u0627\u0645\u0634\u062E\u0635";
-      transitByStatus[st] = (transitByStatus[st] || 0) + 1;
-    }
-    const byIslandMap = {};
-    for (const g of store2.db.general) {
-      const bucket = normalizeIslandBucket(g.island);
-      if (!byIslandMap[bucket.key]) {
-        byIslandMap[bucket.key] = {
-          name: bucket.label,
-          generalCount: 0,
-          detailedCount: 0,
-          shortageRowCount: 0,
-          shortageQty: 0,
-          mapnaStock: 0,
-          contractorStock: 0
-        };
-      }
-      byIslandMap[bucket.key].generalCount += 1;
-    }
-    for (const d of detailedComputed) {
-      const bucket = normalizeIslandBucket(d.island);
-      if (!byIslandMap[bucket.key]) {
-        byIslandMap[bucket.key] = {
-          name: bucket.label,
-          generalCount: 0,
-          detailedCount: 0,
-          shortageRowCount: 0,
-          shortageQty: 0,
-          mapnaStock: 0,
-          contractorStock: 0
-        };
-      }
-      byIslandMap[bucket.key].detailedCount += 1;
-      if (d.hasShortage) {
-        byIslandMap[bucket.key].shortageRowCount += 1;
-      }
-      byIslandMap[bucket.key].shortageQty = roundQty(byIslandMap[bucket.key].shortageQty + d.shortage);
-      if (!d.opiPending && d.mapnaInventory > 0) {
-        byIslandMap[bucket.key].mapnaStock += 1;
-      }
-      if (!d.opiPending && d.contractorInventory > 0) {
-        byIslandMap[bucket.key].contractorStock += 1;
-      }
-    }
-    const monthBuckets = {};
-    for (const g of store2.db.general) {
-      const mk = getMonthKeyFromIso(g.arrivalDate, calendar);
-      if (!mk) continue;
-      if (!monthBuckets[mk]) {
-        monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
-      }
-      monthBuckets[mk].generalRows += 1;
-      monthBuckets[mk].grossWeight += g.grossWeight || 0;
-    }
-    for (const d of store2.db.detailed) {
-      const mk = getMonthKeyFromIso(d.arrivalDate, calendar);
-      if (!mk) continue;
-      if (!monthBuckets[mk]) {
-        monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
-      }
-      monthBuckets[mk].detailedRows += 1;
-    }
-    const allMonthlyBuckets = Object.values(monthBuckets).sort(
-      (a, b) => a.monthKey.localeCompare(b.monthKey)
-    );
-    const availableYears = Array.from(
-      new Set(allMonthlyBuckets.map((m) => m.monthKey.slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))
-    ).sort((a, b) => b.localeCompare(a));
     const requestedYear = normalizeDigits(String(req.query.year || "").trim());
-    const selectedYear = requestedYear && availableYears.includes(requestedYear) ? requestedYear : availableYears[0] || "";
-    const monthlyTrend = selectedYear ? buildYearMonths(selectedYear, calendar).map(
-      (mk) => monthBuckets[mk] || { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 }
-    ) : allMonthlyBuckets.slice(-12);
-    const openMerItems = detailedComputed.filter((d) => isMerOpen(d)).map((d) => ({
-      id: d.id,
-      rowNo: d.rowNo,
-      shipmentNo: d.shipmentNo,
-      packageNo: d.packageNo,
-      itemNo: d.itemNo,
-      description: d.description || d.generalDescription,
-      merNo: d.merNo,
-      merStatus: d.merStatus,
-      packingQty: d.packingQty,
-      actualQty: d.actualQty,
-      effectiveActualQty: d.effectiveActualQty,
-      damagedQty: d.damagedQty,
-      shortage: d.shortage,
-      countingUnit: d.countingUnit
-    }));
-    const openRepItems = detailedComputed.filter((d) => isRepOpen(d)).map((d) => ({
-      id: d.id,
-      rowNo: d.rowNo,
-      shipmentNo: d.shipmentNo,
-      packageNo: d.packageNo,
-      itemNo: d.itemNo,
-      description: d.description || d.generalDescription,
-      repNo: d.repNo,
-      repStatus: d.repStatus,
-      packingQty: d.packingQty,
-      actualQty: d.actualQty,
-      effectiveActualQty: d.effectiveActualQty,
-      damagedQty: d.damagedQty,
-      shortage: d.shortage,
-      countingUnit: d.countingUnit
-    }));
-    const expiringChemicals = getExpiringChemicals(detailedComputed, 30);
-    const openOpiInvitations = computeOpenOpiInvitations(
-      store2.db.general,
-      store2.db.detailed,
-      store2.db.opiInvitations,
-      store2.db.opiMinutes
-    );
-    res.json({
-      counts: {
-        generalRows: store2.db.general.length,
-        detailedRows: store2.db.detailed.length,
-        transitRows: store2.db.transit.length,
-        uniquePackings: uniquePackings.size,
-        uniquePackages: uniquePackages.size,
-        closedPackings: closedPackingsCount,
-        shortageItemsCount: shortageItems.length,
-        damagedItemsCount: damagedItems.length,
-        openMerCount: openMerItems.length,
-        openRepCount: openRepItems.length,
-        expiringChemicalsCount: expiringChemicals.length,
-        openOpiCount: openOpiInvitations.length
-      },
-      totals: {
-        ...detailedSummary,
-        grossWeightSum: generalSummary.grossWeightSum,
-        netWeightSum: generalSummary.netWeightSum,
-        weighbridgeWeightSum: generalSummary.weighbridgeWeightSum,
-        freightCostSum: generalSummary.freightCostSum,
-        packingsByIsland: generalSummary.packingsByIsland,
-        grossWeightTons: roundQty(generalSummary.grossWeightSum / 1e3),
-        netWeightTons: roundQty(generalSummary.netWeightSum / 1e3),
-        transitAmountSum: transitSummary.transitAmountSum
-      },
-      transitByStatus: Object.entries(transitByStatus).map(([status, count]) => ({ status, count })),
-      openOpiInvitations,
-      byIsland: Object.values(byIslandMap).sort(
-        (a, b) => b.generalCount + b.detailedCount - (a.generalCount + a.detailedCount)
-      ),
-      availableYears,
-      selectedYear,
-      allMonthlyBuckets,
-      monthlyTrend,
-      topShortages: [...shortageItems].reverse().slice(0, 12),
-      topDamaged: [...damagedItems].reverse().slice(0, 12),
-      openMerItems: [...openMerItems].reverse().slice(0, 20),
-      openRepItems: [...openRepItems].reverse().slice(0, 20),
-      expiringChemicals
+    const cacheKey = `${calendar}:${requestedYear || "latest"}`;
+    const payload = store2.getCachedAnalytics(cacheKey, () => {
+      const uniquePackings = /* @__PURE__ */ new Set();
+      const uniquePackages = /* @__PURE__ */ new Set();
+      let closedPackingsCount = 0;
+      for (const g of store2.db.general) {
+        const pk = normKey(g.packingListNo);
+        if (pk) uniquePackings.add(pk);
+        const ng = normKey(g.packageNo);
+        if (ng) uniquePackages.add(`${pk}::${ng}`);
+      }
+      for (const d of store2.db.detailed) {
+        const pk = normKey(d.shipmentNo);
+        if (pk) uniquePackings.add(pk);
+      }
+      for (const pk of uniquePackings) {
+        if (store2.db.packingMeta[pk]?.isClosed) closedPackingsCount += 1;
+      }
+      const detailedComputed = store2.getDetailedComputedList();
+      const shortageItems = detailedComputed.filter((d) => d.hasShortage);
+      const damagedItems = detailedComputed.filter((d) => d.hasDamaged);
+      const generalSummary = computeSelectionFormulaSummary({ general: store2.db.general });
+      const detailedSummary = computeSelectionFormulaSummary({ detailed: detailedComputed });
+      const transitSummary = computeSelectionFormulaSummary({ transit: store2.db.transit });
+      const transitMetrics = computeReconciledTransitMetrics(store2.db.transit);
+      const byIslandMap = {};
+      for (const g of store2.db.general) {
+        const bucket = normalizeIslandBucket(g.island);
+        if (!byIslandMap[bucket.key]) {
+          byIslandMap[bucket.key] = {
+            name: bucket.label,
+            generalCount: 0,
+            detailedCount: 0,
+            shortageRowCount: 0,
+            shortageQty: 0,
+            mapnaStock: 0,
+            contractorStock: 0
+          };
+        }
+        byIslandMap[bucket.key].generalCount += 1;
+      }
+      for (const d of detailedComputed) {
+        const bucket = normalizeIslandBucket(d.island);
+        if (!byIslandMap[bucket.key]) {
+          byIslandMap[bucket.key] = {
+            name: bucket.label,
+            generalCount: 0,
+            detailedCount: 0,
+            shortageRowCount: 0,
+            shortageQty: 0,
+            mapnaStock: 0,
+            contractorStock: 0
+          };
+        }
+        byIslandMap[bucket.key].detailedCount += 1;
+        if (d.hasShortage) {
+          byIslandMap[bucket.key].shortageRowCount += 1;
+        }
+        byIslandMap[bucket.key].shortageQty = roundQty(byIslandMap[bucket.key].shortageQty + d.shortage);
+        if (!d.opiPending && d.mapnaInventory > 0) {
+          byIslandMap[bucket.key].mapnaStock += 1;
+        }
+        if (!d.opiPending && d.contractorInventory > 0) {
+          byIslandMap[bucket.key].contractorStock += 1;
+        }
+      }
+      const monthBuckets = {};
+      for (const g of store2.db.general) {
+        const mk = getMonthKeyFromIso(g.arrivalDate, calendar);
+        if (!mk) continue;
+        if (!monthBuckets[mk]) {
+          monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
+        }
+        monthBuckets[mk].generalRows += 1;
+        monthBuckets[mk].grossWeight += g.grossWeight || 0;
+      }
+      for (const d of store2.db.detailed) {
+        const mk = getMonthKeyFromIso(d.arrivalDate, calendar);
+        if (!mk) continue;
+        if (!monthBuckets[mk]) {
+          monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
+        }
+        monthBuckets[mk].detailedRows += 1;
+      }
+      const allMonthlyBuckets = Object.values(monthBuckets).sort(
+        (a, b) => a.monthKey.localeCompare(b.monthKey)
+      );
+      const availableYears = Array.from(
+        new Set(allMonthlyBuckets.map((m) => m.monthKey.slice(0, 4)).filter((y) => /^\d{4}$/.test(y)))
+      ).sort((a, b) => b.localeCompare(a));
+      const selectedYear = requestedYear && availableYears.includes(requestedYear) ? requestedYear : availableYears[0] || "";
+      const monthlyTrend = selectedYear ? buildYearMonths(selectedYear, calendar).map(
+        (mk) => monthBuckets[mk] || { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 }
+      ) : allMonthlyBuckets.slice(-12);
+      const openMerItems = detailedComputed.filter((d) => isMerOpen(d)).map((d) => ({
+        id: d.id,
+        rowNo: d.rowNo,
+        shipmentNo: d.shipmentNo,
+        packageNo: d.packageNo,
+        itemNo: d.itemNo,
+        description: d.description || d.generalDescription,
+        merNo: d.merNo,
+        merStatus: d.merStatus,
+        packingQty: d.packingQty,
+        actualQty: d.actualQty,
+        effectiveActualQty: d.effectiveActualQty,
+        damagedQty: d.damagedQty,
+        shortage: d.shortage,
+        countingUnit: d.countingUnit
+      }));
+      const openRepItems = detailedComputed.filter((d) => isRepOpen(d)).map((d) => ({
+        id: d.id,
+        rowNo: d.rowNo,
+        shipmentNo: d.shipmentNo,
+        packageNo: d.packageNo,
+        itemNo: d.itemNo,
+        description: d.description || d.generalDescription,
+        repNo: d.repNo,
+        repStatus: d.repStatus,
+        packingQty: d.packingQty,
+        actualQty: d.actualQty,
+        effectiveActualQty: d.effectiveActualQty,
+        damagedQty: d.damagedQty,
+        shortage: d.shortage,
+        countingUnit: d.countingUnit
+      }));
+      const expiringChemicals = getExpiringChemicals(detailedComputed, 30);
+      const openOpiInvitations = computeOpenOpiInvitations(
+        store2.db.general,
+        store2.db.detailed,
+        store2.db.opiInvitations,
+        store2.db.opiMinutes
+      );
+      return {
+        counts: {
+          generalRows: store2.db.general.length,
+          detailedRows: store2.db.detailed.length,
+          transitRows: store2.db.transit.length,
+          uniquePackings: uniquePackings.size,
+          uniquePackages: uniquePackages.size,
+          closedPackings: closedPackingsCount,
+          shortageItemsCount: shortageItems.length,
+          damagedItemsCount: damagedItems.length,
+          openMerCount: openMerItems.length,
+          openRepCount: openRepItems.length,
+          expiringChemicalsCount: expiringChemicals.length,
+          openOpiCount: openOpiInvitations.length
+        },
+        totals: {
+          ...detailedSummary,
+          grossWeightSum: generalSummary.grossWeightSum,
+          netWeightSum: generalSummary.netWeightSum,
+          weighbridgeWeightSum: generalSummary.weighbridgeWeightSum,
+          freightCostSum: generalSummary.freightCostSum,
+          packingsByIsland: generalSummary.packingsByIsland,
+          grossWeightTons: roundQty(generalSummary.grossWeightSum / 1e3),
+          netWeightTons: roundQty(generalSummary.netWeightSum / 1e3),
+          transitAmountSum: transitSummary.transitAmountSum,
+          transitArrivedPackingsCount: transitMetrics.arrived.uniquePackingsCount,
+          transitArrivedRowsCount: transitMetrics.arrived.rowCount,
+          transitArrivedMissingPackingNoCount: transitMetrics.arrived.missingPackingNoCount,
+          transitShippingPackingsCount: transitMetrics.shipping.uniquePackingsCount,
+          transitShippingRowsCount: transitMetrics.shipping.rowCount,
+          transitInspectionPackingsCount: transitMetrics.inspection.uniquePackingsCount,
+          transitInspectionRowsCount: transitMetrics.inspection.rowCount,
+          transitMetrics
+        },
+        transitMetrics,
+        transitByStatus: transitMetrics.byStatus.map((s) => ({
+          status: s.status,
+          bucket: s.bucket,
+          count: s.rowCount,
+          rowCount: s.rowCount,
+          uniquePackingsCount: s.uniquePackingsCount,
+          missingPackingNoCount: s.missingPackingNoCount
+        })),
+        openOpiInvitations,
+        byIsland: Object.values(byIslandMap).sort(
+          (a, b) => b.generalCount + b.detailedCount - (a.generalCount + a.detailedCount)
+        ),
+        availableYears,
+        selectedYear,
+        allMonthlyBuckets,
+        monthlyTrend,
+        topShortages: [...shortageItems].reverse().slice(0, 12).map((d) => stripDetailedEntryImages(d)),
+        topDamaged: [...damagedItems].reverse().slice(0, 12).map((d) => stripDetailedEntryImages(d)),
+        openMerItems: [...openMerItems].reverse().slice(0, 20),
+        openRepItems: [...openRepItems].reverse().slice(0, 20),
+        expiringChemicals
+      };
     });
+    res.json(payload);
   });
   const generalDupKey = (r) => buildGeneralDupKey(r);
   const detailedDupKey = (r) => buildDetailedDupKey(r);
@@ -29655,10 +30118,6 @@ self.addEventListener('activate', (event) => {
   };
   process.once("SIGTERM", () => gracefulShutdown("SIGTERM"));
   process.once("SIGINT", () => gracefulShutdown("SIGINT"));
-}
-function queryLimit(val) {
-  const n = Number(val || 40);
-  return Number.isFinite(n) && n > 0 ? n : 40;
 }
 startServer().catch((err) => {
   console.error("Failed to start SAMAAN server:", err);

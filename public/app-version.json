@@ -1,31 +1,54 @@
 {
-  "version": "2.27.0",
-  "buildId": "2026.06.16-1",
-  "releasedAt": "2026-06-16",
+  "version": "2.27.1",
+  "buildId": "2026.06.17-1",
+  "releasedAt": "2026-06-17",
   "latestRelease": {
-    "version": "2.27.0",
-    "buildId": "2026.06.16-1",
-    "releasedAt": "2026-06-16",
-    "titleFa": "ارتقای بنیادی سرعت (+۲۵٬۰۰۰ رکورد)، رفع کامل هنگ‌ها و باگ دسته‌بندی‌ها، همگام‌سازی هوشمند با ادغام تعارض و احراز هویت یکپارچه ایمیلی",
-    "titleEn": "25,000+ Record Performance Overhaul, Zero UI Freezes, Atomic Category Manager, Smart Conflict-Resolving Sync & Unified Email OTP Auth",
+    "version": "2.27.1",
+    "buildId": "2026.06.17-1",
+    "releasedAt": "2026-06-17",
+    "titleFa": "بهینه‌سازی کامل فرم‌های عملیاتی و جستجو (+۲۵٬۰۰۰ رکورد)، رفع گیرکردن بارگذاری، حذف سقف انبارگردانی، محافظ ۵۰۰ برچسب و هم‌ترازی آمار داشبورد/در راه",
+    "titleEn": "Operational Forms & Search 25k+ Optimization, Zero Stuck Loading States, Uncapped Stocktake, 500-Label Batch Guard & Reconciled Dashboard/Transit Counters",
     "changesFa": [
-      "حذف کامل سامانه پیامکی و جایگزینی یکپارچه با احراز هویت ایمیلی SMTP (با اولویت دامنه samaanapp.ir و ارسال کد تایید ایمیلی OTP) همراه با پاک‌سازی کامل عبارت‌های پیامکی از صفحه ورود و راهنماهای سامانه",
-      "همگام‌سازی هوشمند دوطرفه و بی‌صدا با ادغام خودکار فیلدهای غیرهمپوشان، پنجره مقایسه و رفع تعارض فیلدبه‌فیلد (با امکان بستن موقت و بازگشت از نشانگر گوشه صفحه)، ثبت کاربر و زمان آخرین ویرایش با مهاجرت امن PostgreSQL (004_sync_attribution.sql) و تلاش مجدد خودکار با تاخیر نمایی",
-      "افزایش چشمگیر سرعت بارگذاری در نشست جدید (Incognito) و پایگاه‌داده‌های بالای ۲۵٬۰۰۰ رکورد: افزودن ایندکس‌های غیرمخرب PostgreSQL (005_performance_indexes.sql)، فشرده‌سازی Gzip در Express و Nginx، کش هوشمند محاسبات تفصیلی و شمارش دسته‌بندی‌ها و جلوگیری از دانلود کل اسنپ‌شات در شروع و پس از هر ویرایش",
-      "حذف کامل هنگ رابط کاربری (UI_FREEZE) و پشتیبان‌های حجیم تکراری: اعمال فاصله حداقل ۱۵ دقیقه‌ای و مقایسه هش داده‌ها برای پشتیبان‌های خودکار و پیش‌ازهمگام‌سازی، سقف دقیق ۵ نسخه پشتیبان محلی، انتقال آینه‌سازی رمزنگاری‌شده OPFS به زمان بیکاری مرورگر، اصلاح شمارش رکوردهای «در راه» در خلاصه پشتیبان‌ها و افزودن دکمه امن «پاک‌سازی صف همگام‌سازی تکراری (پس از تطبیق با سرور)»",
-      "رفع کامل باگ ریست و محو شدن کلمات هنگام تغییر نام یا حذف در «مدیریت دسته‌بندی‌ها» با مسیرهای اتمیک سرور (POST /api/categories/rename و delete)، بروزرسانی گروهی بسته‌بندی‌شده Chunked UNNEST در PostgreSQL و نمایش نشانگر ذخیره‌سازی بدون حذف پیش‌ازموعد در رابط کاربری",
-      "اصلاح فیلد «شماره صورتجلسه ورود انبار» در تجهیزات کلی: حذف از فرم ثبت پکینگ جدید، ثبت خودکار شماره رسمی هنگام صدور صورتجلسه ورود انبار، و نمایش کادر ویرایش در فرم ویرایش ردیف صرفاً برای ردیف‌های فاقد صورتجلسه (نمایش فقط‌خواندنی پس از صدور)"
+      "رفع کامل گیرکردن حالت «در حال بارگذاری...» در برآورد تجهیزات (MTO)، فرم جایگزینی (مرحله ۲ / بخش B) و سایر فرم‌های عملیاتی با ترکیب AbortSignal و تایم‌اوت در کلاینت API، نمایش خطای شفاف با دکمه «تلاش مجدد» و جداسازی کامل چرخه حیات انتخابگرها",
+      "حذف کامل ارسال ۲۱٬۷۷۵ ردیف جزئیات و تصاویر Base64 در بارگذاری اولیه فرم‌های MTO، جایگزینی، بالانس (BMR)، رسید مصرف (GCV)، حواله انبار (MIV)، ارجاع مازاد (SMR)، دعوتنامه OPI، صورتجلسه ورود به کارگاه و صورتجلسه OPI/MER همراه با بازیابی هدفمند ردیف‌های مرتبط هنگام ویرایش و پیش‌نمایش چاپ A4",
+      "ارتقای انتخابگر تجهیزات کلی (OpiGeneralPicker) به صفحه‌بندی و فیلتر واقعی سمت سرور با پشتیبانی از فیلترهای واجدشرایط‌بودن OPI و صورتجلسه ورود، و ارتقای جستجوی سراسری به صفحه‌بندی مستقل سمت سرور برای هر بخش (کلی، جزئیات و در راه) بدون سقف ۲۰۰ ردیفی",
+      "حذف کامل سقف مصنوعی ۱٬۰۰۰ ردیفی در انبارگردانی (Stocktake): صفحه‌بندی و فیلتر وضعیت سمت سرور روی تمام ۲۱٬۷۷۵+ قلم، نمایش دقیق پیشرفت کل پایگاه‌داده و ثبت گروهی اتمیک بر اساس فیلتر فعال در سرور و موتور آفلاین",
+      "بهینه‌سازی برچسب انبارش کالا (Storage Labels): جایگزینی دریافت تمام ردیف‌ها با انتخاب سبک صرفاً شناسه‌ها (allIds=true) و افزودن محافظ ایمنی چاپ A4 حداکثر ۵۰۰ برچسب در هر بخش همراه با انتخابگر بخش‌های متوالی و بازیابی هدفمند هر بخش",
+      "کش هوشمند مسیر تحلیلی /api/analytics بر اساس نسخه داده و یکسان‌سازی کامل شمارنده‌های محموله‌های در راه بین داشبورد و صفحه «در راه» با تفکیک شفاف «ردیف‌های رسیده»، «پکینگ‌های یکتای رسیده» و تعداد ردیف‌های فاقد شماره پکینگ"
     ],
     "changesEn": [
-      "Replaced legacy SMS verification completely with unified SMTP Email OTP authentication (prioritizing samaanapp.ir) and removed all leftover SMS wording from the login landing screen",
-      "Added silent bidirectional auto-sync with automatic non-overlapping field merge, field-by-field Conflict Diff Modal (with defer/reopen badge), safe idempotent PostgreSQL attribution migration (004_sync_attribution.sql), and exponential-backoff online retry",
-      "Eliminated fresh-session slowness on 25,000+ record datasets via non-destructive PostgreSQL indexes (005_performance_indexes.sql), Express & Nginx gzip compression, cached detailed/category calculations, and removing eager full-snapshot downloads on boot and edits",
-      "Eliminated main-thread UI freezes and repeated 20MB+ backups by enforcing a 15-minute cooldown + hash deduplication, strict 5-backup rolling cap, idle-deferred OPFS AES-GCM mirroring, fixing transit count summaries, and adding a safe duplicate sync-queue recovery tool",
-      "Fixed Category Manager bulk-edit resets and disappearing labels via atomic server endpoints (POST /api/categories/rename & delete) backed by chunked PostgreSQL UNNEST transactions and inline saving spinners without optimistic removal",
-      "Updated General Equipment Site Entry Minutes field behavior: excluded from new packing creation, automatically written back upon issuing Site Entry Minutes, and shown as editable in row edit only when empty (read-only badge once assigned)"
+      "Eliminated stuck \"Loading...\" states in Material Estimation (MTO), Substitution (Step 2 / Section B), and all operational views via composed AbortSignal + timeout handling in the API transport, try/catch/finally guarantees, and inline Retry cards",
+      "Stopped embedding 21,775 Detailed rows, full General arrays, and Base64 thumbnails on mount across MTO, Substitution, BMR, GCV, MIV, SMR, OPI Invitation, Site Entry Minutes, and OPI Minutes/MER, backed by on-demand operational hydration for editing and A4 print preview",
+      "Upgraded OpiGeneralPicker to server-paginated GET /api/general with OPI/Site-Entry eligibility filters and upgraded Global Search from a hard 200-row cap to true per-scope server-side pagination with accurate totals",
+      "Removed the artificial 1,000-row Stocktake cap with full-dataset server pagination, server-side status filtering, accurate total progress summary, and atomic filter-based bulk status assignment across server and offline engines",
+      "Upgraded Storage Labels to lightweight allIds=true selection and added a 500-label-per-pass A4 batch print guard with sequential batch range selector and on-demand batch hydration",
+      "Added data-versioned /api/analytics caching and reconciled Dashboard vs. Transit counters transparently across arrived rows, unique non-empty packing lists, and rows missing packing numbers"
     ]
   },
   "changelog": [
+    {
+      "version": "2.27.1",
+      "buildId": "2026.06.17-1",
+      "releasedAt": "2026-06-17",
+      "titleFa": "بهینه‌سازی کامل فرم‌های عملیاتی و جستجو (+۲۵٬۰۰۰ رکورد)، رفع گیرکردن بارگذاری، حذف سقف انبارگردانی، محافظ ۵۰۰ برچسب و هم‌ترازی آمار داشبورد/در راه",
+      "titleEn": "Operational Forms & Search 25k+ Optimization, Zero Stuck Loading States, Uncapped Stocktake, 500-Label Batch Guard & Reconciled Dashboard/Transit Counters",
+      "changesFa": [
+        "رفع کامل گیرکردن حالت «در حال بارگذاری...» در برآورد تجهیزات (MTO)، فرم جایگزینی (مرحله ۲ / بخش B) و سایر فرم‌های عملیاتی با ترکیب AbortSignal و تایم‌اوت در کلاینت API، نمایش خطای شفاف با دکمه «تلاش مجدد» و جداسازی کامل چرخه حیات انتخابگرها",
+        "حذف کامل ارسال ۲۱٬۷۷۵ ردیف جزئیات و تصاویر Base64 در بارگذاری اولیه فرم‌های MTO، جایگزینی، بالانس (BMR)، رسید مصرف (GCV)، حواله انبار (MIV)، ارجاع مازاد (SMR)، دعوتنامه OPI، صورتجلسه ورود به کارگاه و صورتجلسه OPI/MER همراه با بازیابی هدفمند ردیف‌های مرتبط هنگام ویرایش و پیش‌نمایش چاپ A4",
+        "ارتقای انتخابگر تجهیزات کلی (OpiGeneralPicker) به صفحه‌بندی و فیلتر واقعی سمت سرور با پشتیبانی از فیلترهای واجدشرایط‌بودن OPI و صورتجلسه ورود، و ارتقای جستجوی سراسری به صفحه‌بندی مستقل سمت سرور برای هر بخش (کلی، جزئیات و در راه) بدون سقف ۲۰۰ ردیفی",
+        "حذف کامل سقف مصنوعی ۱٬۰۰۰ ردیفی در انبارگردانی (Stocktake): صفحه‌بندی و فیلتر وضعیت سمت سرور روی تمام ۲۱٬۷۷۵+ قلم، نمایش دقیق پیشرفت کل پایگاه‌داده و ثبت گروهی اتمیک بر اساس فیلتر فعال در سرور و موتور آفلاین",
+        "بهینه‌سازی برچسب انبارش کالا (Storage Labels): جایگزینی دریافت تمام ردیف‌ها با انتخاب سبک صرفاً شناسه‌ها (allIds=true) و افزودن محافظ ایمنی چاپ A4 حداکثر ۵۰۰ برچسب در هر بخش همراه با انتخابگر بخش‌های متوالی و بازیابی هدفمند هر بخش",
+        "کش هوشمند مسیر تحلیلی /api/analytics بر اساس نسخه داده و یکسان‌سازی کامل شمارنده‌های محموله‌های در راه بین داشبورد و صفحه «در راه» با تفکیک شفاف «ردیف‌های رسیده»، «پکینگ‌های یکتای رسیده» و تعداد ردیف‌های فاقد شماره پکینگ"
+      ],
+      "changesEn": [
+        "Eliminated stuck \"Loading...\" states in Material Estimation (MTO), Substitution (Step 2 / Section B), and all operational views via composed AbortSignal + timeout handling in the API transport, try/catch/finally guarantees, and inline Retry cards",
+        "Stopped embedding 21,775 Detailed rows, full General arrays, and Base64 thumbnails on mount across MTO, Substitution, BMR, GCV, MIV, SMR, OPI Invitation, Site Entry Minutes, and OPI Minutes/MER, backed by on-demand operational hydration for editing and A4 print preview",
+        "Upgraded OpiGeneralPicker to server-paginated GET /api/general with OPI/Site-Entry eligibility filters and upgraded Global Search from a hard 200-row cap to true per-scope server-side pagination with accurate totals",
+        "Removed the artificial 1,000-row Stocktake cap with full-dataset server pagination, server-side status filtering, accurate total progress summary, and atomic filter-based bulk status assignment across server and offline engines",
+        "Upgraded Storage Labels to lightweight allIds=true selection and added a 500-label-per-pass A4 batch print guard with sequential batch range selector and on-demand batch hydration",
+        "Added data-versioned /api/analytics caching and reconciled Dashboard vs. Transit counters transparently across arrived rows, unique non-empty packing lists, and rows missing packing numbers"
+      ]
+    },
     {
       "version": "2.27.0",
       "buildId": "2026.06.16-1",

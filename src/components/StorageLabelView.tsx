@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  AlertTriangle,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -8,12 +9,13 @@ import {
   FilterX,
   Grid2x2,
   Printer,
+  RefreshCw,
   Square,
   Tag,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, hydrateOperationalRefs, isAbortError } from '../lib/api.ts';
 import { resolveEmployerLogoSrc } from '../lib/employerLogoCache.ts';
 import { triggerAppPrint } from '../lib/print.ts';
 import {
@@ -22,11 +24,14 @@ import {
 } from '../shared/customFilters.ts';
 import { buildIsolatedPrintPortalCss } from '../shared/printPageCss.ts';
 import {
+  MAX_LABELS_PER_PRINT_BATCH,
   MD1_STORAGE_LABEL_FORM_CODE,
   MD1_STORAGE_LABEL_QA_NOTICE,
   buildMd1StorageLabelData,
   chunkStorageLabelsToA4QuadPages,
+  computeStorageLabelBatches,
   resolveWarehouseFromLocation,
+  sliceIdsForStorageLabelBatch,
   type Md1StorageLabelData,
   type QuadA4Page,
 } from '../shared/storageLabel.ts';
@@ -444,17 +449,25 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
   // Server/offline list response
   const [data, setData] = useState<StorageLabelListResponse | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
 
-  // Multi-row selection (persists across pages & filters)
-  const [selectedMap, setSelectedMap] = useState<Record<string, DetailedComputed>>({});
+  // Lightweight multi-row selection: store ONLY IDs + small cache of hydrated/visited rows (never 21,775 full rows)
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [rowCache, setRowCache] = useState<Record<string, DetailedComputed>>({});
   const [selectingAll, setSelectingAll] = useState(false);
 
-  // Print & Preview options
+  // Print & Preview options + 500-label batch guard
   const [copiesPerRow, setCopiesPerRow] = useState<1 | 2 | 4>(1);
+  const [activeBatchIndex, setActiveBatchIndex] = useState(0);
+  const [hydratingBatch, setHydratingBatch] = useState(false);
+  const [batchHydrateError, setBatchHydrateError] = useState<string | null>(null);
+  const [batchRetryNonce, setBatchRetryNonce] = useState(0);
   const [previewModalOpen, setPreviewModalOpen] = useState(false);
   const [previewPageIndex, setPreviewPageIndex] = useState(0);
 
   const loadSeqRef = useRef(0);
+  const rowCacheRef = useRef<Record<string, DetailedComputed>>({});
+  rowCacheRef.current = rowCache;
 
   const projectName = (activeProject?.name || '').trim();
   const logoSrc = useMemo(() => {
@@ -483,31 +496,59 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
     return params;
   }, [q, selectedPackings, customFilters, colFilters, prefs.calendar, sortBy, sortDir]);
 
-  const loadData = useCallback(async () => {
-    const seq = ++loadSeqRef.current;
-    setLoading(true);
-    try {
-      const params = buildFilterParams();
-      params.set('page', String(page));
-      params.set('pageSize', String(pageSize));
-      const res = await apiRequest<StorageLabelListResponse>(`/api/detailed?${params.toString()}`);
-      if (seq === loadSeqRef.current) {
+  const loadData = useCallback(
+    async (signal?: AbortSignal) => {
+      const seq = ++loadSeqRef.current;
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const params = buildFilterParams();
+        params.set('page', String(page));
+        params.set('pageSize', String(pageSize));
+        const res = await apiRequest<StorageLabelListResponse>(
+          `/api/detailed?${params.toString()}`,
+          { signal },
+        );
+        if (signal?.aborted || seq !== loadSeqRef.current) return;
         setData(res);
+        // Seed lightweight cache with rows from current page (capped safely)
+        if (Array.isArray(res.items) && res.items.length > 0) {
+          setRowCache((prev) => {
+            const next = { ...prev };
+            for (const item of res.items) {
+              next[item.id] = item;
+            }
+            return next;
+          });
+        }
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        if (seq === loadSeqRef.current) {
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : isFa
+                ? 'خطا در بارگذاری فهرست برچسب کالا'
+                : 'Failed to load storage label rows';
+          setLoadError(msg);
+          if (err instanceof ApiError) notify('error', err.message);
+        }
+      } finally {
+        if (!signal?.aborted && seq === loadSeqRef.current) setLoading(false);
       }
-    } catch (err) {
-      if (seq === loadSeqRef.current && err instanceof ApiError) {
-        notify('error', err.message);
-      }
-    } finally {
-      if (seq === loadSeqRef.current) setLoading(false);
-    }
-  }, [buildFilterParams, page, pageSize, notify]);
+    },
+    [buildFilterParams, page, pageSize, notify, isFa],
+  );
 
   useEffect(() => {
+    const ctrl = new AbortController();
     const timer = window.setTimeout(() => {
-      void loadData();
+      void loadData(ctrl.signal);
     }, q ? 180 : 0);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      ctrl.abort();
+    };
   }, [loadData, refreshSignal, q]);
 
   const rows = data?.items || [];
@@ -556,34 +597,38 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
     setPage(1);
   }, []);
 
-  // Selection helpers
-  const selectedList = useMemo(() => Object.values(selectedMap), [selectedMap]);
-  const selectedCount = selectedList.length;
+  // Lightweight ID-based selection helpers
+  const selectedIdSet = useMemo(() => new Set(selectedIds), [selectedIds]);
+  const selectedCount = selectedIds.length;
 
   const allPageSelected =
-    rows.length > 0 && rows.every((item) => Boolean(selectedMap[item.id]));
+    rows.length > 0 && rows.every((item) => selectedIdSet.has(item.id));
 
   const toggleOne = (item: DetailedComputed) => {
-    setSelectedMap((prev) => {
-      if (prev[item.id]) {
-        const next = { ...prev };
-        delete next[item.id];
-        return next;
-      }
-      return { ...prev, [item.id]: item };
-    });
+    setRowCache((prev) => (prev[item.id] ? prev : { ...prev, [item.id]: item }));
+    setSelectedIds((prev) =>
+      prev.includes(item.id) ? prev.filter((id) => id !== item.id) : [...prev, item.id],
+    );
   };
 
   const togglePageSelection = () => {
     if (rows.length === 0) return;
-    setSelectedMap((prev) => {
+    setRowCache((prev) => {
       const next = { ...prev };
-      if (allPageSelected) {
-        for (const r of rows) delete next[r.id];
-      } else {
-        for (const r of rows) next[r.id] = r;
-      }
+      for (const r of rows) next[r.id] = r;
       return next;
+    });
+    const pageIdSet = new Set(rows.map((r) => r.id));
+    setSelectedIds((prev) => {
+      if (allPageSelected) {
+        return prev.filter((id) => !pageIdSet.has(id));
+      }
+      const merged = [...prev];
+      const existing = new Set(prev);
+      for (const r of rows) {
+        if (!existing.has(r.id)) merged.push(r.id);
+      }
+      return merged;
     });
   };
 
@@ -592,34 +637,105 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
     setSelectingAll(true);
     try {
       const params = buildFilterParams();
-      params.set('all', 'true');
-      const res = await apiRequest<StorageLabelListResponse>(`/api/detailed?${params.toString()}`);
-      const nextMap: Record<string, DetailedComputed> = {};
-      for (const item of res.items || []) {
-        nextMap[item.id] = item;
-      }
-      setSelectedMap(nextMap);
+      params.set('allIds', 'true');
+      const res = await apiRequest<{ ids: string[]; total: number }>(
+        `/api/detailed?${params.toString()}`,
+      );
+      const ids = Array.isArray(res.ids) ? res.ids : [];
+      setSelectedIds(ids);
+      setActiveBatchIndex(0);
+      setPreviewPageIndex(0);
       notify(
         'success',
         isFa
-          ? `${Object.keys(nextMap).length.toLocaleString('fa-IR')} ردیف فیلترشده برای چاپ انتخاب شد.`
-          : `${Object.keys(nextMap).length} filtered rows selected for printing.`,
+          ? `${ids.length.toLocaleString('fa-IR')} ردیف فیلترشده برای چاپ انتخاب شد.`
+          : `${ids.length.toLocaleString()} filtered rows selected for printing.`,
       );
     } catch (err) {
-      if (err instanceof ApiError) notify('error', err.message);
+      if (!isAbortError(err) && err instanceof ApiError) notify('error', err.message);
     } finally {
       setSelectingAll(false);
     }
   };
 
   const clearSelection = () => {
-    setSelectedMap({});
+    setSelectedIds([]);
+    setActiveBatchIndex(0);
+    setPreviewPageIndex(0);
   };
 
-  // Transform selected rows to exact MD1EX-FQP02/14-01 label payloads & strict 4-up A4 pages
+  // 500-label A4 print batch guard (caps single-pass DOM/print rendering at 500 labels per batch)
+  const batchPlan = useMemo(
+    () => computeStorageLabelBatches(selectedIds.length, copiesPerRow, MAX_LABELS_PER_PRINT_BATCH),
+    [selectedIds.length, copiesPerRow],
+  );
+
+  useEffect(() => {
+    if (activeBatchIndex >= batchPlan.batches.length) {
+      setActiveBatchIndex(0);
+    }
+  }, [batchPlan.batches.length, activeBatchIndex]);
+
+  const activeBatchIds = useMemo(
+    () => sliceIdsForStorageLabelBatch(selectedIds, activeBatchIndex, copiesPerRow, MAX_LABELS_PER_PRINT_BATCH),
+    [selectedIds, activeBatchIndex, copiesPerRow],
+  );
+
+  // Hydrate missing Detailed rows ONLY for the active <=500-label batch!
+  useEffect(() => {
+    if (activeBatchIds.length === 0) {
+      setHydratingBatch(false);
+      setBatchHydrateError(null);
+      return;
+    }
+    const missing = activeBatchIds.filter((id) => !rowCacheRef.current[id]);
+    if (missing.length === 0) {
+      setHydratingBatch(false);
+      setBatchHydrateError(null);
+      return;
+    }
+
+    const ctrl = new AbortController();
+    setHydratingBatch(true);
+    setBatchHydrateError(null);
+    void (async () => {
+      try {
+        const res = await hydrateOperationalRefs({ detailedIds: missing }, ctrl.signal);
+        if (ctrl.signal.aborted) return;
+        const hydrated = Array.isArray(res.detailedItems) ? res.detailedItems : [];
+        if (hydrated.length > 0) {
+          setRowCache((prev) => {
+            const next = { ...prev };
+            for (const item of hydrated) next[item.id] = item;
+            return next;
+          });
+        }
+      } catch (err) {
+        if (isAbortError(err) || ctrl.signal.aborted) return;
+        setBatchHydrateError(
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بازیابی اطلاعات برچسب‌های بخش انتخاب‌شده'
+              : 'Failed to load label details for the active batch',
+        );
+      } finally {
+        if (!ctrl.signal.aborted) setHydratingBatch(false);
+      }
+    })();
+
+    return () => ctrl.abort();
+  }, [activeBatchIds, batchRetryNonce, isFa]);
+
+  const activeBatchRows = useMemo(
+    () => activeBatchIds.map((id) => rowCache[id]).filter(Boolean),
+    [activeBatchIds, rowCache],
+  );
+
+  // Transform active batch rows to exact MD1EX-FQP02/14-01 label payloads & strict 4-up A4 pages
   const selectedLabelData = useMemo(
-    () => selectedList.map((item) => buildMd1StorageLabelData(item, projectName)),
-    [selectedList, projectName],
+    () => activeBatchRows.map((item) => buildMd1StorageLabelData(item, projectName)),
+    [activeBatchRows, projectName],
   );
 
   const quadPages = useMemo(
@@ -627,7 +743,9 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
     [selectedLabelData, copiesPerRow],
   );
 
-  const totalLabelsToPrint = selectedLabelData.length * copiesPerRow;
+  const activeBatchInfo = batchPlan.batches[activeBatchIndex] || null;
+  const totalLabelsToPrint = batchPlan.totalLabels;
+  const activeBatchLabelsCount = selectedLabelData.length * copiesPerRow;
 
   // Keep preview page index in bounds
   useEffect(() => {
@@ -643,6 +761,15 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
         isFa
           ? 'ابتدا حداقل یک ردیف را برای چاپ برچسب علامت بزنید.'
           : 'Select at least one row to print storage labels.',
+      );
+      return;
+    }
+    if (hydratingBatch) {
+      notify(
+        'warning',
+        isFa
+          ? 'در حال آماده‌سازی برچسب‌های بخش فعلی... لطفاً لحظه‌ای صبر کنید.'
+          : 'Preparing labels for the active batch... please wait a moment.',
       );
       return;
     }
@@ -663,7 +790,7 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
     setPreviewModalOpen(true);
   };
 
-  // Dedicated Print Portal (Strict 2x2 A4 pages, 4 labels per A4 sheet whether 1 or 1,000 rows)
+  // Dedicated Print Portal (Strict 2x2 A4 pages, capped at <=500 labels per batch)
   const printPortal =
     quadPages.length > 0
         ? createPortal(
@@ -704,10 +831,10 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
       : null;
 
   const samplePreviewCard = useMemo(() => {
-    const first = selectedList[0] || rows[0];
+    const first = activeBatchRows[0] || rows[0];
     if (!first) return null;
     return buildMd1StorageLabelData(first, projectName);
-  }, [selectedList, rows, projectName]);
+  }, [activeBatchRows, rows, projectName]);
 
   const filterColumns: Array<{
     key: string;
@@ -786,14 +913,18 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
             type="button"
             data-testid="storage-label-preview-btn"
             onClick={handleOpenPreview}
-            disabled={selectedCount === 0}
+            disabled={selectedCount === 0 || hydratingBatch}
             className="h-9 px-3.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-subtle)] text-xs font-semibold text-[var(--text-primary)] inline-flex items-center gap-1.5 disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
           >
             <Eye className="w-4 h-4 text-[var(--accent-primary)]" />
             <span>
-              {isFa
-                ? `پیش‌نمایش A4${quadPages.length > 0 ? ` (${quadPages.length.toLocaleString('fa-IR')} برگه)` : ''}`
-                : `A4 Preview${quadPages.length > 0 ? ` (${quadPages.length} sh.)` : ''}`}
+              {hydratingBatch
+                ? isFa
+                  ? 'در حال آماده‌سازی...'
+                  : 'Preparing...'
+                : isFa
+                  ? `پیش‌نمایش A4${quadPages.length > 0 ? ` (${quadPages.length.toLocaleString('fa-IR')} برگه)` : ''}`
+                  : `A4 Preview${quadPages.length > 0 ? ` (${quadPages.length} sh.)` : ''}`}
             </span>
           </button>
 
@@ -801,18 +932,85 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
             type="button"
             data-testid="storage-label-print-btn"
             onClick={handlePrintLabels}
-            disabled={selectedCount === 0}
+            disabled={selectedCount === 0 || hydratingBatch}
             className="h-9 px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-bold inline-flex items-center gap-1.5 shadow-sm disabled:opacity-45 disabled:cursor-not-allowed transition-colors"
           >
             <Printer className="w-4 h-4" />
             <span>
-              {isFa
-                ? `چاپ برچسب‌ها (${totalLabelsToPrint.toLocaleString('fa-IR')})`
-                : `Print Labels (${totalLabelsToPrint})`}
+              {batchPlan.requiresBatching && activeBatchInfo
+                ? isFa
+                  ? `چاپ بخش ${(activeBatchIndex + 1).toLocaleString('fa-IR')} (${activeBatchLabelsCount.toLocaleString('fa-IR')} از ${totalLabelsToPrint.toLocaleString('fa-IR')})`
+                  : `Print Batch ${activeBatchIndex + 1} (${activeBatchLabelsCount}/${totalLabelsToPrint})`
+                : isFa
+                  ? `چاپ برچسب‌ها (${totalLabelsToPrint.toLocaleString('fa-IR')})`
+                  : `Print Labels (${totalLabelsToPrint})`}
             </span>
           </button>
         </div>
       </div>
+
+      {/* 500-Label A4 Print Batch Guard Banner */}
+      {batchPlan.requiresBatching && (
+        <div
+          data-testid="storage-label-batch-guard"
+          className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 space-y-2.5"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                <div className="font-bold">
+                  {isFa
+                    ? `محافظ چاپ دسته‌ای (حداکثر ${MAX_LABELS_PER_PRINT_BATCH.toLocaleString('fa-IR')} برچسب در هر نوبت چاپ A4)`
+                    : `Batch Print Guard (Max ${MAX_LABELS_PER_PRINT_BATCH} labels per A4 print pass)`}
+                </div>
+                <p className="text-[11px] opacity-90">
+                  {isFa
+                    ? `${totalLabelsToPrint.toLocaleString('fa-IR')} برچسب انتخاب شده است. برای جلوگیری از کندی یا قفل شدن مرورگر، چاپ به ${batchPlan.batches.length.toLocaleString('fa-IR')} بخش تقسیم شده است. بخش موردنظر را انتخاب و چاپ کنید:`
+                    : `${totalLabelsToPrint.toLocaleString()} labels selected. Split into ${batchPlan.batches.length} safe batches to prevent browser memory freeze. Select a batch below to preview/print:`}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <label className="text-[11px] font-semibold text-amber-900 dark:text-amber-200 whitespace-nowrap">
+                {isFa ? 'بخش فعال:' : 'Active Batch:'}
+              </label>
+              <select
+                data-testid="storage-label-batch-select"
+                value={activeBatchIndex}
+                onChange={(e) => {
+                  setActiveBatchIndex(Number(e.target.value));
+                  setPreviewPageIndex(0);
+                }}
+                className="h-8 px-2.5 rounded-lg border border-amber-500/40 bg-[var(--bg-surface)] text-xs font-semibold tabular-nums"
+              >
+                {batchPlan.batches.map((b) => (
+                  <option key={b.batchIndex} value={b.batchIndex}>
+                    {isFa
+                      ? `بخش ${(b.batchIndex + 1).toLocaleString('fa-IR')}: برچسب ${b.startLabel.toLocaleString('fa-IR')} تا ${b.endLabel.toLocaleString('fa-IR')}`
+                      : `Batch ${b.batchIndex + 1}: Labels ${b.startLabel.toLocaleString()}–${b.endLabel.toLocaleString()}`}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {batchHydrateError && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-amber-500/25 text-xs text-rose-700 dark:text-rose-300">
+              <span>{batchHydrateError}</span>
+              <button
+                type="button"
+                onClick={() => setBatchRetryNonce((n) => n + 1)}
+                className="h-7 px-2.5 rounded-md bg-[var(--accent-primary)] text-[var(--accent-contrast)] text-[11px] font-semibold inline-flex items-center gap-1"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+              </button>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Detailed-Equipment-Grade Filter Bar */}
       <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 space-y-3">
@@ -960,7 +1158,30 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--border-subtle)]">
-              {loading ? (
+              {loadError ? (
+                <tr>
+                  <td colSpan={filterColumns.length + 2} className="py-8 px-4">
+                    <div
+                      data-testid="storage-label-error-card"
+                      className="max-w-md mx-auto rounded-xl border border-rose-500/35 bg-rose-500/8 p-4 text-center space-y-2.5"
+                    >
+                      <AlertTriangle className="w-6 h-6 mx-auto text-rose-500" />
+                      <div className="text-xs font-bold text-rose-700 dark:text-rose-300">
+                        {isFa ? 'خطا در بارگذاری اقلام برچسب انبار' : 'Could not load storage label rows'}
+                      </div>
+                      <p className="text-[11px] text-[var(--text-secondary)]">{loadError}</p>
+                      <button
+                        type="button"
+                        onClick={() => void loadData()}
+                        className="h-8 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              ) : loading ? (
                 <tr>
                   <td
                     colSpan={filterColumns.length + 2}
@@ -980,7 +1201,7 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
                 </tr>
               ) : (
                 rows.map((item) => {
-                  const isChecked = Boolean(selectedMap[item.id]);
+                  const isChecked = selectedIdSet.has(item.id);
                   const autoWarehouse = resolveWarehouseFromLocation(item.storageLocation);
                   return (
                     <tr
@@ -1114,16 +1335,37 @@ export const StorageLabelView: React.FC<StorageLabelViewProps> = ({ refreshSigna
                   {isFa ? (
                     <>
                       پیش‌نمایش برگه <span dir="ltr">A4</span> (۴ برچسب در هر برگه) ·{' '}
-                      {totalLabelsToPrint.toLocaleString('fa-IR')} برچسب در{' '}
+                      {activeBatchLabelsCount.toLocaleString('fa-IR')} برچسب در{' '}
                       {quadPages.length.toLocaleString('fa-IR')} برگه
+                      {batchPlan.requiresBatching && activeBatchInfo
+                        ? ` (بخش ${(activeBatchIndex + 1).toLocaleString('fa-IR')} از ${batchPlan.batches.length.toLocaleString('fa-IR')})`
+                        : ''}
                     </>
                   ) : (
-                    `4-Up A4 Print Preview — ${totalLabelsToPrint} labels across ${quadPages.length} A4 sheets`
+                    `4-Up A4 Print Preview — ${activeBatchLabelsCount} labels across ${quadPages.length} A4 sheets${batchPlan.requiresBatching ? ` (Batch ${activeBatchIndex + 1}/${batchPlan.batches.length})` : ''}`
                   )}
                 </span>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                {batchPlan.requiresBatching && (
+                  <select
+                    value={activeBatchIndex}
+                    onChange={(e) => {
+                      setActiveBatchIndex(Number(e.target.value));
+                      setPreviewPageIndex(0);
+                    }}
+                    className="h-8 px-2 rounded-lg border border-amber-500/40 bg-[var(--bg-canvas)] text-xs font-semibold tabular-nums"
+                  >
+                    {batchPlan.batches.map((b) => (
+                      <option key={b.batchIndex} value={b.batchIndex}>
+                        {isFa
+                          ? `بخش ${(b.batchIndex + 1).toLocaleString('fa-IR')} (${b.startLabel.toLocaleString('fa-IR')}–${b.endLabel.toLocaleString('fa-IR')})`
+                          : `Batch ${b.batchIndex + 1} (${b.startLabel}–${b.endLabel})`}
+                      </option>
+                    ))}
+                  </select>
+                )}
                 {quadPages.length > 1 && (
                   <div className="flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-1.5 h-8 text-xs tabular-nums">
                     <button

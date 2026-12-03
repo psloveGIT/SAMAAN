@@ -94,6 +94,15 @@ import {
   slimDetailedForOps,
 } from './src/shared/opsProjection.ts';
 import {
+  computeReconciledTransitMetrics,
+  computeStocktakeSummary,
+  matchesStocktakeStatusFilter,
+  paginateArraySlice,
+  stripDetailedEntryImages,
+  stripGeneralEntryImages,
+  type GlobalSearchScope,
+} from './src/shared/stage3b2.ts';
+import {
   DEFAULT_TRANSIT_STATUSES,
   getTransitStatusOptions,
   inferItemClassification,
@@ -3340,6 +3349,17 @@ async function startServer() {
     const damagedOnly = String(req.query.damagedOnly || '') === 'true';
     const discrepancyOnly = String(req.query.discrepancyOnly || '') === 'true';
     const replacedOnly = String(req.query.replacedOnly || '') === 'true';
+    const noOpiOnly = String(req.query.noOpiOnly || '') === 'true';
+    const allowOpiNo = normKey(String(req.query.allowOpiNo || '')).toUpperCase();
+    const noSiteEntryOnly = String(req.query.noSiteEntryOnly || '') === 'true';
+    const allowSiteEntryNo = normKey(String(req.query.allowSiteEntryNo || '')).toUpperCase();
+    const allowGeneralIdsSet = new Set(
+      String(req.query.allowGeneralIds || '')
+        .split(',')
+        .map((x) => x.trim())
+        .filter(Boolean),
+    );
+    const stripThumbs = String(req.query.stripThumbs || '') === 'true';
     const fromDate = String(req.query.fromDate || '');
     const toDate = String(req.query.toDate || '');
     const fetchAll = String(req.query.all || '') === 'true';
@@ -3354,6 +3374,25 @@ async function startServer() {
     const pkFilterNorm = packingListNo ? normDupPart(packingListNo) : '';
 
     const baseFiltered = store.db.general.filter((g) => {
+      if (noOpiOnly) {
+        const existingOpi = normKey(g.opiInvitationNo).toUpperCase();
+        if (existingOpi && (!allowOpiNo || existingOpi !== allowOpiNo) && !allowGeneralIdsSet.has(g.id)) {
+          return false;
+        }
+      }
+      if (noSiteEntryOnly) {
+        const existingSe = normKey(g.mapnaEntryMinutesNo).toUpperCase();
+        if (existingSe) {
+          const allowed =
+            allowGeneralIdsSet.has(g.id) ||
+            (Boolean(allowSiteEntryNo) &&
+              existingSe
+                .split(/[\n,،;؛|]+/)
+                .map((tok) => normKey(tok).toUpperCase())
+                .includes(allowSiteEntryNo));
+          if (!allowed) return false;
+        }
+      }
       if (island && g.island !== island) return false;
       if (system && g.system !== system) return false;
       if (subSystem && g.subSystem !== subSystem) return false;
@@ -3395,9 +3434,12 @@ async function startServer() {
     });
 
     const stripGeneralImages = (g: GeneralEntry) => {
-      const { itemImages, ...rest } = g;
-      const thumbs = Array.isArray(g.itemImageThumbs) ? g.itemImageThumbs.slice(0, 2) : [];
-      const hasImages = Boolean((Array.isArray(itemImages) && itemImages.length > 0) || thumbs.length > 0);
+      const { itemImages, itemImageThumbs, ...rest } = g;
+      const thumbs = !stripThumbs && Array.isArray(itemImageThumbs) ? itemImageThumbs.slice(0, 2) : [];
+      const hasImages = Boolean(
+        (Array.isArray(itemImages) && itemImages.length > 0) ||
+          (Array.isArray(itemImageThumbs) && itemImageThumbs.length > 0),
+      );
       return { ...rest, itemImageThumbs: thumbs, hasImages };
     };
 
@@ -4147,6 +4189,10 @@ async function startServer() {
     const mivIssuedOnly = String(req.query.mivIssuedOnly || '') === 'true';
     const noGcvOnly = String(req.query.noGcvOnly || '') === 'true';
     const allowGcvReceiptNo = normKey(String(req.query.allowGcvReceiptNo || '')).toUpperCase();
+    const stocktakeStatus = String(req.query.stocktakeStatus || '').trim();
+    const includeStocktakeSummary =
+      String(req.query.includeStocktakeSummary || '') === '1' ||
+      String(req.query.includeStocktakeSummary || '') === 'true';
     const chemicalExpiry = String(req.query.chemicalExpiry || '').trim();
     const fromDate = String(req.query.fromDate || '');
     const toDate = String(req.query.toDate || '');
@@ -4271,6 +4317,7 @@ async function startServer() {
           if (!allowed) continue;
         }
       }
+      if (stocktakeStatus && !matchesStocktakeStatusFilter(d.stocktakeStatus, stocktakeStatus)) continue;
       if (chemicalExpiry === 'expired' && !expiredChemIds.has(comp.id)) continue;
       if (chemicalExpiry === 'expiring_soon' && !expiringSoonChemIds.has(comp.id)) continue;
       if (chemicalExpiry === 'all' && !expiredChemIds.has(comp.id) && !expiringSoonChemIds.has(comp.id)) continue;
@@ -4283,6 +4330,9 @@ async function startServer() {
 
     const total = computedAll.length;
     const filteredSummary = computeSelectionFormulaSummary({ detailed: computedAll });
+    const stocktakeSummary = includeStocktakeSummary
+      ? computeStocktakeSummary(cachedComputedList, computedAll, store.db.categories.stocktakeStatus)
+      : undefined;
 
     if (allIds) {
       res.json({
@@ -4290,6 +4340,7 @@ async function startServer() {
         total,
         filteredSummary,
         chemicalAlertSummary,
+        ...(stocktakeSummary ? { stocktakeSummary } : {}),
       });
       return;
     }
@@ -4331,16 +4382,27 @@ async function startServer() {
       totalPages: fetchAll ? 1 : Math.max(1, Math.ceil(total / pageSize)),
       filteredSummary,
       chemicalAlertSummary,
+      ...(stocktakeSummary ? { stocktakeSummary } : {}),
       ...(generalEntries !== undefined ? { generalEntries } : {}),
     });
   });
 
   // ---------------- ON-DEMAND OPERATIONAL HYDRATION (ZERO 21K-ROW DUMPS) ----------------
   app.post('/api/operational/hydrate', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
-    const body = (req.body || {}) as { detailedIds?: unknown; packingNos?: unknown };
+    const body = (req.body || {}) as {
+      detailedIds?: unknown;
+      generalIds?: unknown;
+      packingNos?: unknown;
+      includeDetailedForPackings?: unknown;
+    };
     const reqDetailedIds = new Set<string>(
       Array.isArray(body.detailedIds)
         ? body.detailedIds.map((id) => normKey(String(id || ''))).filter(Boolean)
+        : [],
+    );
+    const reqGeneralIds = new Set<string>(
+      Array.isArray(body.generalIds)
+        ? body.generalIds.map((id) => normKey(String(id || ''))).filter(Boolean)
         : [],
     );
     const reqPackings = new Set<string>(
@@ -4348,28 +4410,63 @@ async function startServer() {
         ? body.packingNos.map((pk) => normKey(String(pk || '')).toLowerCase()).filter(Boolean)
         : [],
     );
+    const reqPackingDupKeys = new Set<string>(
+      Array.isArray(body.packingNos)
+        ? body.packingNos.map((pk) => normDupPart(String(pk || ''))).filter(Boolean)
+        : [],
+    );
+    const includeDetailedForPackings = Boolean(body.includeDetailedForPackings);
 
-    const detailedItems: Array<Omit<DetailedComputed, 'itemImage' | 'itemImageThumb'>> = [];
-    if (reqDetailedIds.size > 0) {
-      const allComputed = store.getDetailedComputedList();
-      for (let i = 0; i < allComputed.length; i += 1) {
-        const d = allComputed[i];
-        if (!reqDetailedIds.has(d.id)) continue;
-        const { itemImage: _img, itemImageThumb: _thumb, ...lite } = d;
-        detailedItems.push(lite);
-        const pk = normKey(d.shipmentNo).toLowerCase();
-        if (pk) reqPackings.add(pk);
-      }
-    }
-
-    const generalEntries: Array<Omit<GeneralEntry, 'itemImages'>> = [];
-    if (reqPackings.size > 0) {
+    const generalEntries: Array<ReturnType<typeof stripGeneralEntryImages>> = [];
+    const seenGeneralIds = new Set<string>();
+    if (reqGeneralIds.size > 0 || reqPackings.size > 0) {
       for (let i = 0; i < store.db.general.length; i += 1) {
         const g = store.db.general[i];
         const pk = normKey(g.packingListNo).toLowerCase();
-        if (pk && reqPackings.has(pk)) {
-          const { itemImages: _imgs, ...genLite } = g;
-          generalEntries.push(genLite);
+        const pkDup = normDupPart(g.packingListNo);
+        if (
+          reqGeneralIds.has(g.id) ||
+          (pk && reqPackings.has(pk)) ||
+          (pkDup && reqPackingDupKeys.has(pkDup))
+        ) {
+          if (!seenGeneralIds.has(g.id)) {
+            seenGeneralIds.add(g.id);
+            generalEntries.push(stripGeneralEntryImages(g, false));
+          }
+          if (pk) reqPackings.add(pk);
+          if (pkDup) reqPackingDupKeys.add(pkDup);
+        }
+      }
+    }
+
+    const detailedItems: Array<ReturnType<typeof stripDetailedEntryImages>> = [];
+    if (reqDetailedIds.size > 0 || (includeDetailedForPackings && reqPackings.size > 0)) {
+      const allComputed = store.getDetailedComputedList();
+      for (let i = 0; i < allComputed.length; i += 1) {
+        const d = allComputed[i];
+        const pk = normKey(d.shipmentNo).toLowerCase();
+        const pkDup = normDupPart(d.shipmentNo);
+        const matchById = reqDetailedIds.has(d.id);
+        const matchByPk =
+          includeDetailedForPackings &&
+          ((pk && reqPackings.has(pk)) || (pkDup && reqPackingDupKeys.has(pkDup)));
+        if (!matchById && !matchByPk) continue;
+        detailedItems.push(stripDetailedEntryImages(d));
+        if (matchById && pk && !reqPackings.has(pk)) {
+          reqPackings.add(pk);
+          if (pkDup) reqPackingDupKeys.add(pkDup);
+        }
+      }
+      // Also attach matching general headers discovered via detailedIds
+      if (reqDetailedIds.size > 0 && reqPackings.size > 0) {
+        for (let i = 0; i < store.db.general.length; i += 1) {
+          const g = store.db.general[i];
+          if (seenGeneralIds.has(g.id)) continue;
+          const pk = normKey(g.packingListNo).toLowerCase();
+          if (pk && reqPackings.has(pk)) {
+            seenGeneralIds.add(g.id);
+            generalEntries.push(stripGeneralEntryImages(g, false));
+          }
         }
       }
     }
@@ -5968,15 +6065,18 @@ async function startServer() {
 
   app.get('/api/site-entry', requireRole(['admin', 'operator', 'viewer']), (_req: AuthedRequest, res: Response) => {
     const packingsSet = new Set<string>();
+    let missingGeneralCount = 0;
     for (const g of store.db.general) {
       const pk = normKey(g.packingListNo);
       if (pk) packingsSet.add(pk);
+      if (!normKey(g.mapnaEntryMinutesNo)) missingGeneralCount += 1;
     }
     res.json({
       minutes: store.db.siteEntryMinutes,
-      generalEntries: [...store.db.general].reverse().map(({ itemImages: _imgs, ...rest }) => rest),
-      transitEntries: [...store.db.transit].reverse(),
-      detailedItems: [...store.getDetailedComputedList()].reverse(),
+      generalEntries: [],
+      transitEntries: [],
+      detailedItems: [],
+      missingGeneralCount,
       packings: Array.from(packingsSet).sort((a, b) => a.localeCompare(b, 'fa')),
     });
   });
@@ -6261,9 +6361,11 @@ async function startServer() {
   // ---------------- OPI MANAGEMENT ----------------
   app.get('/api/opi', requireRole(['admin', 'operator', 'viewer']), (_req: AuthedRequest, res: Response) => {
     const packingsSet = new Set<string>();
+    let eligibleGeneralCount = 0;
     for (const g of store.db.general) {
       const pk = normKey(g.packingListNo);
       if (pk) packingsSet.add(pk);
+      if (!normKey(g.opiInvitationNo)) eligibleGeneralCount += 1;
     }
     for (const d of store.db.detailed) {
       const pk = normKey(d.shipmentNo);
@@ -6271,8 +6373,9 @@ async function startServer() {
     }
     res.json({
       invitations: store.db.opiInvitations,
-      detailedItems: [...store.getDetailedComputedList()].reverse(),
-      generalEntries: [...store.db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
+      eligibleGeneralCount,
       packings: Array.from(packingsSet).sort((a, b) => a.localeCompare(b, 'fa')),
     });
   });
@@ -6650,8 +6753,8 @@ async function startServer() {
       minutes: store.db.opiMinutes,
       osdrReports: store.db.osdrReports,
       invitations: store.db.opiInvitations,
-      detailedItems: [...store.getDetailedComputedList()].reverse(),
-      generalEntries: [...store.db.general].reverse(),
+      detailedItems: [],
+      generalEntries: [],
       packings: Array.from(packingsSet).sort((a, b) => a.localeCompare(b, 'fa')),
       allUsedDocNos: getAllUsedDocNumbers(store.db),
     });
@@ -9119,16 +9222,13 @@ async function startServer() {
 
   // ---------------- STOCKTAKE ----------------
   app.post('/api/stocktake/assign', requireRole(['admin', 'operator']), (req: AuthedRequest, res: Response) => {
-    const { detailedIds, stocktakeStatus, stocktakeDate, stocktakeInfo } = req.body as {
+    const { detailedIds, applyToFilter, stocktakeStatus, stocktakeDate, stocktakeInfo } = req.body as {
       detailedIds?: string[];
+      applyToFilter?: { q?: string; shipmentNo?: string; stocktakeStatus?: string };
       stocktakeStatus?: string;
       stocktakeDate?: string;
       stocktakeInfo?: string;
     };
-    if (!Array.isArray(detailedIds) || detailedIds.length === 0) {
-      res.status(400).json({ error: errMsg(req, 'حداقل یک آیتم انتخاب کنید', 'Select at least one item') });
-      return;
-    }
     const cleanStatus = normKey(stocktakeStatus);
     const cleanDate = normKey(stocktakeDate);
     const cleanInfo = normKey(stocktakeInfo);
@@ -9136,17 +9236,78 @@ async function startServer() {
       res.status(400).json({ error: errMsg(req, 'وضعیت انبارگردانی و بازدید ادواری الزامی است', 'Stocktake & periodic inspection status is required') });
       return;
     }
+
+    const hasExplicitIds = Array.isArray(detailedIds) && detailedIds.length > 0;
+    const hasFilterDescriptor = Boolean(applyToFilter && typeof applyToFilter === 'object');
+    if (!hasExplicitIds && !hasFilterDescriptor) {
+      res.status(400).json({ error: errMsg(req, 'حداقل یک آیتم انتخاب کنید', 'Select at least one item') });
+      return;
+    }
+
     const now = new Date().toISOString();
     let updatedCount = 0;
-    for (const id of detailedIds) {
-      const d = store.db.detailed.find((x) => x.id === id);
-      if (!d) continue;
-      d.stocktakeStatus = cleanStatus;
-      if (cleanDate) d.stocktakeDate = cleanDate;
-      d.stocktakeInfo = cleanInfo || (cleanDate ? `${cleanStatus} (${cleanDate})` : cleanStatus);
-      d.updatedAt = now;
-      updatedCount += 1;
+
+    if (hasExplicitIds) {
+      const idSet = new Set(detailedIds!.map((x) => String(x || '').trim()).filter(Boolean));
+      for (let i = 0; i < store.db.detailed.length; i += 1) {
+        const d = store.db.detailed[i];
+        if (!idSet.has(d.id)) continue;
+        d.stocktakeStatus = cleanStatus;
+        if (cleanDate) d.stocktakeDate = cleanDate;
+        d.stocktakeInfo = cleanInfo || (cleanDate ? `${cleanStatus} (${cleanDate})` : cleanStatus);
+        d.updatedAt = now;
+        updatedCount += 1;
+      }
+    } else if (applyToFilter) {
+      const fQ = String(applyToFilter.q || '').trim();
+      const fShipmentNorm = normKey(applyToFilter.shipmentNo || '')
+        ? normDupPart(normKey(applyToFilter.shipmentNo || ''))
+        : '';
+      const fStatus = String(applyToFilter.stocktakeStatus || '').trim();
+      for (let i = 0; i < store.db.detailed.length; i += 1) {
+        const d = store.db.detailed[i];
+        if (fShipmentNorm && normDupPart(d.shipmentNo) !== fShipmentNorm) continue;
+        if (fStatus && !matchesStocktakeStatusFilter(d.stocktakeStatus, fStatus)) continue;
+        if (
+          fQ &&
+          !matchSearch(
+            [
+              d.rowNo,
+              d.shipmentNo,
+              d.packageNo,
+              d.itemNo,
+              d.generalDescription,
+              d.description,
+              d.itemCode,
+              d.mtoRef,
+              d.supplier,
+              d.origin,
+              d.island,
+              d.system,
+              d.subSystem,
+              d.unit,
+              d.storageLocation,
+              d.notes,
+              d.stocktakeStatus,
+            ],
+            fQ,
+          )
+        ) {
+          continue;
+        }
+        d.stocktakeStatus = cleanStatus;
+        if (cleanDate) d.stocktakeDate = cleanDate;
+        d.stocktakeInfo = cleanInfo || (cleanDate ? `${cleanStatus} (${cleanDate})` : cleanStatus);
+        d.updatedAt = now;
+        updatedCount += 1;
+      }
     }
+
+    if (updatedCount === 0) {
+      res.status(400).json({ error: errMsg(req, 'هیچ ردیف مطابقی برای به‌روزرسانی یافت نشد', 'No matching items found to update') });
+      return;
+    }
+
     store.addAudit({
       user: sanitizeUser(req.currentUser!),
       action: 'ASSIGN_STOCKTAKE',
@@ -9258,21 +9419,40 @@ async function startServer() {
     res.json({ ok: true });
   });
 
-  // ---------------- GLOBAL SEARCH ----------------
+  // ---------------- GLOBAL SEARCH (TRUE PER-SCOPE SERVER PAGINATION) ----------------
   app.get('/api/search', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
     const q = String(req.query.q || '').trim();
     const packingNos = parsePackingNosParam(String(req.query.packingNos || ''));
     const customFilters = parseCustomFiltersParam(String(req.query.customFilters || ''));
-    const limit = Math.min(200, Number(queryLimit(req.query.limit)));
+    const rawScope = String(req.query.scope || 'all').trim();
+    const scope: GlobalSearchScope =
+      rawScope === 'general' || rawScope === 'detailed' || rawScope === 'transit' ? rawScope : 'all';
+    const page = Math.max(1, Number(req.query.page || 1));
+    const pageSize = Math.min(
+      100,
+      Math.max(10, Number(req.query.pageSize || req.query.limit || 25)),
+    );
+
     if (!q && packingNos.length === 0 && customFilters.length === 0) {
-      res.json({ general: [], detailed: [], transit: [] });
+      const emptyPage = { page: 1, pageSize, total: 0, totalPages: 1 };
+      res.json({
+        general: [],
+        detailed: [],
+        transit: [],
+        totals: { general: 0, detailed: 0, transit: 0 },
+        pagination: { general: emptyPage, detailed: emptyPage, transit: emptyPage },
+      });
       return;
     }
-    const general = store.db.general
-      .filter((g) => {
-        if (!matchesMultiPacking(g.packingListNo, packingNos)) return false;
-        if (!matchesCustomFilters(g as unknown as Record<string, unknown>, customFilters)) return false;
-        return matchSearch(
+
+    const generalMatched: GeneralEntry[] = [];
+    for (let i = store.db.general.length - 1; i >= 0; i -= 1) {
+      const g = store.db.general[i];
+      if (!matchesMultiPacking(g.packingListNo, packingNos)) continue;
+      if (customFilters.length > 0 && !matchesCustomFilters(g as unknown as Record<string, unknown>, customFilters)) continue;
+      if (
+        q &&
+        !matchSearch(
           [
             g.rowNo,
             g.packingListNo,
@@ -9292,51 +9472,56 @@ async function startServer() {
             g.unit,
           ],
           q,
-        );
-      })
-      .reverse()
-      .slice(0, limit);
+        )
+      ) {
+        continue;
+      }
+      generalMatched.push(g);
+    }
 
-    const detailed = store.db.detailed
-      .filter((d) => {
-        if (!matchesMultiPacking(d.shipmentNo, packingNos)) return false;
-        if (
-          !matchSearch(
-            [
-              d.rowNo,
-              d.shipmentNo,
-              d.packageNo,
-              d.itemNo,
-              d.generalDescription,
-              d.description,
-              d.itemCode,
-              d.mtoRef,
-              d.supplier,
-              d.gcvReceiptNo,
-              d.mivContractorNo,
-              d.smrContractorNo,
-              d.materialBalanceNo,
-              d.balanceStatus,
-              d.storageLocation,
-              d.stocktakeStatus,
-            ],
-            q,
-          )
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .map(computeDetailedEntry)
-      .filter((comp) => matchesCustomFilters(comp as unknown as Record<string, unknown>, customFilters))
-      .reverse()
-      .slice(0, limit);
+    const cachedDetailed = store.getDetailedComputedList();
+    const detailedMatched: DetailedComputed[] = [];
+    for (let i = cachedDetailed.length - 1; i >= 0; i -= 1) {
+      const comp = cachedDetailed[i];
+      if (!matchesMultiPacking(comp.shipmentNo, packingNos)) continue;
+      if (
+        q &&
+        !matchSearch(
+          [
+            comp.rowNo,
+            comp.shipmentNo,
+            comp.packageNo,
+            comp.itemNo,
+            comp.generalDescription,
+            comp.description,
+            comp.itemCode,
+            comp.mtoRef,
+            comp.supplier,
+            comp.gcvReceiptNo,
+            comp.mivContractorNo,
+            comp.smrContractorNo,
+            comp.materialBalanceNo,
+            comp.balanceStatus,
+            comp.storageLocation,
+            comp.stocktakeStatus,
+          ],
+          q,
+        )
+      ) {
+        continue;
+      }
+      if (customFilters.length > 0 && !matchesCustomFilters(comp as unknown as Record<string, unknown>, customFilters)) continue;
+      detailedMatched.push(comp);
+    }
 
-    const transit = store.db.transit
-      .filter((t) => {
-        if (!matchesMultiPacking(t.packingListNo, packingNos)) return false;
-        if (!matchesCustomFilters(t as unknown as Record<string, unknown>, customFilters)) return false;
-        return matchSearch(
+    const transitMatched: TransitEntry[] = [];
+    for (let i = store.db.transit.length - 1; i >= 0; i -= 1) {
+      const t = store.db.transit[i];
+      if (!matchesMultiPacking(t.packingListNo, packingNos)) continue;
+      if (customFilters.length > 0 && !matchesCustomFilters(t as unknown as Record<string, unknown>, customFilters)) continue;
+      if (
+        q &&
+        !matchSearch(
           [
             t.rowNo,
             t.packingListNo,
@@ -9350,12 +9535,38 @@ async function startServer() {
             t.carrierContractor,
           ],
           q,
-        );
-      })
-      .reverse()
-      .slice(0, limit);
+        )
+      ) {
+        continue;
+      }
+      transitMatched.push(t);
+    }
 
-    res.json({ general, detailed, transit });
+    const generalPaged = paginateArraySlice(generalMatched, scope === 'general' || scope === 'all' ? page : 1, pageSize);
+    const detailedPaged = paginateArraySlice(detailedMatched, scope === 'detailed' || scope === 'all' ? page : 1, pageSize);
+    const transitPaged = paginateArraySlice(transitMatched, scope === 'transit' || scope === 'all' ? page : 1, pageSize);
+
+    res.json({
+      general:
+        scope === 'all' || scope === 'general'
+          ? generalPaged.items.map((g) => stripGeneralEntryImages(g, false))
+          : [],
+      detailed:
+        scope === 'all' || scope === 'detailed'
+          ? detailedPaged.items.map((d) => stripDetailedEntryImages(d))
+          : [],
+      transit: scope === 'all' || scope === 'transit' ? transitPaged.items : [],
+      totals: {
+        general: generalMatched.length,
+        detailed: detailedMatched.length,
+        transit: transitMatched.length,
+      },
+      pagination: {
+        general: generalPaged.pagination,
+        detailed: detailedPaged.pagination,
+        transit: transitPaged.pagination,
+      },
+    });
   });
 
   // ---------------- CATEGORIES ----------------
@@ -9503,217 +9714,234 @@ async function startServer() {
     handleCategoryDeleteAtomic(req, res, group, value);
   });
 
-  // ---------------- ANALYTICS DASHBOARD ----------------
+  // ---------------- ANALYTICS DASHBOARD (CACHED & RECONCILED) ----------------
   app.get('/api/analytics', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
     const calendar = (String(req.query.calendar || 'jalali') as CalendarMode);
-    const uniquePackings = new Set<string>();
-    const uniquePackages = new Set<string>();
-    let closedPackingsCount = 0;
-
-    for (const g of store.db.general) {
-      const pk = normKey(g.packingListNo);
-      if (pk) uniquePackings.add(pk);
-      const ng = normKey(g.packageNo);
-      if (ng) uniquePackages.add(`${pk}::${ng}`);
-    }
-    for (const d of store.db.detailed) {
-      const pk = normKey(d.shipmentNo);
-      if (pk) uniquePackings.add(pk);
-    }
-    for (const pk of uniquePackings) {
-      if (store.db.packingMeta[pk]?.isClosed) closedPackingsCount += 1;
-    }
-
-    const detailedComputed = store.getDetailedComputedList();
-    const shortageItems = detailedComputed.filter((d) => d.hasShortage);
-    const damagedItems = detailedComputed.filter((d) => d.hasDamaged);
-
-    const generalSummary = computeSelectionFormulaSummary({ general: store.db.general });
-    const detailedSummary = computeSelectionFormulaSummary({ detailed: detailedComputed });
-    const transitSummary = computeSelectionFormulaSummary({ transit: store.db.transit });
-
-    const transitByStatus: Record<string, number> = {};
-    for (const t of store.db.transit) {
-      const st = normKey(t.overallStatus) || 'نامشخص';
-      transitByStatus[st] = (transitByStatus[st] || 0) + 1;
-    }
-
-    const byIslandMap: Record<
-      string,
-      {
-        name: string;
-        generalCount: number;
-        detailedCount: number;
-        shortageRowCount: number;
-        shortageQty: number;
-        mapnaStock: number;
-        contractorStock: number;
-      }
-    > = {};
-    for (const g of store.db.general) {
-      const bucket = normalizeIslandBucket(g.island);
-      if (!byIslandMap[bucket.key]) {
-        byIslandMap[bucket.key] = {
-          name: bucket.label,
-          generalCount: 0,
-          detailedCount: 0,
-          shortageRowCount: 0,
-          shortageQty: 0,
-          mapnaStock: 0,
-          contractorStock: 0,
-        };
-      }
-      byIslandMap[bucket.key].generalCount += 1;
-    }
-    for (const d of detailedComputed) {
-      const bucket = normalizeIslandBucket(d.island);
-      if (!byIslandMap[bucket.key]) {
-        byIslandMap[bucket.key] = {
-          name: bucket.label,
-          generalCount: 0,
-          detailedCount: 0,
-          shortageRowCount: 0,
-          shortageQty: 0,
-          mapnaStock: 0,
-          contractorStock: 0,
-        };
-      }
-      byIslandMap[bucket.key].detailedCount += 1;
-      if (d.hasShortage) {
-        byIslandMap[bucket.key].shortageRowCount += 1;
-      }
-      byIslandMap[bucket.key].shortageQty = roundQty(byIslandMap[bucket.key].shortageQty + d.shortage);
-      if (!d.opiPending && d.mapnaInventory > 0) {
-        byIslandMap[bucket.key].mapnaStock += 1;
-      }
-      if (!d.opiPending && d.contractorInventory > 0) {
-        byIslandMap[bucket.key].contractorStock += 1;
-      }
-    }
-
-    const monthBuckets: Record<string, { monthKey: string; generalRows: number; detailedRows: number; grossWeight: number }> = {};
-    for (const g of store.db.general) {
-      const mk = getMonthKeyFromIso(g.arrivalDate, calendar);
-      if (!mk) continue;
-      if (!monthBuckets[mk]) {
-        monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
-      }
-      monthBuckets[mk].generalRows += 1;
-      monthBuckets[mk].grossWeight += g.grossWeight || 0;
-    }
-    for (const d of store.db.detailed) {
-      const mk = getMonthKeyFromIso(d.arrivalDate, calendar);
-      if (!mk) continue;
-      if (!monthBuckets[mk]) {
-        monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
-      }
-      monthBuckets[mk].detailedRows += 1;
-    }
-
-    const allMonthlyBuckets = Object.values(monthBuckets).sort((a, b) =>
-      a.monthKey.localeCompare(b.monthKey),
-    );
-    const availableYears = Array.from(
-      new Set(allMonthlyBuckets.map((m) => m.monthKey.slice(0, 4)).filter((y) => /^\d{4}$/.test(y))),
-    ).sort((a, b) => b.localeCompare(a));
-
     const requestedYear = normalizeDigits(String(req.query.year || '').trim());
-    const selectedYear =
-      requestedYear && availableYears.includes(requestedYear)
-        ? requestedYear
-        : availableYears[0] || '';
+    const cacheKey = `${calendar}:${requestedYear || 'latest'}`;
 
-    const monthlyTrend = selectedYear
-      ? buildYearMonths(selectedYear, calendar).map(
-          (mk) => monthBuckets[mk] || { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 },
-        )
-      : allMonthlyBuckets.slice(-12);
+    const payload = store.getCachedAnalytics(cacheKey, () => {
+      const uniquePackings = new Set<string>();
+      const uniquePackages = new Set<string>();
+      let closedPackingsCount = 0;
 
-    const openMerItems = detailedComputed
-      .filter((d) => isMerOpen(d))
-      .map((d) => ({
-        id: d.id,
-        rowNo: d.rowNo,
-        shipmentNo: d.shipmentNo,
-        packageNo: d.packageNo,
-        itemNo: d.itemNo,
-        description: d.description || d.generalDescription,
-        merNo: d.merNo,
-        merStatus: d.merStatus,
-        packingQty: d.packingQty,
-        actualQty: d.actualQty,
-        effectiveActualQty: d.effectiveActualQty,
-        damagedQty: d.damagedQty,
-        shortage: d.shortage,
-        countingUnit: d.countingUnit,
-      }));
-    const openRepItems = detailedComputed
-      .filter((d) => isRepOpen(d))
-      .map((d) => ({
-        id: d.id,
-        rowNo: d.rowNo,
-        shipmentNo: d.shipmentNo,
-        packageNo: d.packageNo,
-        itemNo: d.itemNo,
-        description: d.description || d.generalDescription,
-        repNo: d.repNo,
-        repStatus: d.repStatus,
-        packingQty: d.packingQty,
-        actualQty: d.actualQty,
-        effectiveActualQty: d.effectiveActualQty,
-        damagedQty: d.damagedQty,
-        shortage: d.shortage,
-        countingUnit: d.countingUnit,
-      }));
-    const expiringChemicals = getExpiringChemicals(detailedComputed, 30);
-    const openOpiInvitations = computeOpenOpiInvitations(
-      store.db.general,
-      store.db.detailed,
-      store.db.opiInvitations,
-      store.db.opiMinutes,
-    );
+      for (const g of store.db.general) {
+        const pk = normKey(g.packingListNo);
+        if (pk) uniquePackings.add(pk);
+        const ng = normKey(g.packageNo);
+        if (ng) uniquePackages.add(`${pk}::${ng}`);
+      }
+      for (const d of store.db.detailed) {
+        const pk = normKey(d.shipmentNo);
+        if (pk) uniquePackings.add(pk);
+      }
+      for (const pk of uniquePackings) {
+        if (store.db.packingMeta[pk]?.isClosed) closedPackingsCount += 1;
+      }
 
-    res.json({
-      counts: {
-        generalRows: store.db.general.length,
-        detailedRows: store.db.detailed.length,
-        transitRows: store.db.transit.length,
-        uniquePackings: uniquePackings.size,
-        uniquePackages: uniquePackages.size,
-        closedPackings: closedPackingsCount,
-        shortageItemsCount: shortageItems.length,
-        damagedItemsCount: damagedItems.length,
-        openMerCount: openMerItems.length,
-        openRepCount: openRepItems.length,
-        expiringChemicalsCount: expiringChemicals.length,
-        openOpiCount: openOpiInvitations.length,
-      },
-      totals: {
-        ...detailedSummary,
-        grossWeightSum: generalSummary.grossWeightSum,
-        netWeightSum: generalSummary.netWeightSum,
-        weighbridgeWeightSum: generalSummary.weighbridgeWeightSum,
-        freightCostSum: generalSummary.freightCostSum,
-        packingsByIsland: generalSummary.packingsByIsland,
-        grossWeightTons: roundQty(generalSummary.grossWeightSum / 1000),
-        netWeightTons: roundQty(generalSummary.netWeightSum / 1000),
-        transitAmountSum: transitSummary.transitAmountSum,
-      },
-      transitByStatus: Object.entries(transitByStatus).map(([status, count]) => ({ status, count })),
-      openOpiInvitations,
-      byIsland: Object.values(byIslandMap).sort(
-        (a, b) => (b.generalCount + b.detailedCount) - (a.generalCount + a.detailedCount),
-      ),
-      availableYears,
-      selectedYear,
-      allMonthlyBuckets,
-      monthlyTrend,
-      topShortages: [...shortageItems].reverse().slice(0, 12),
-      topDamaged: [...damagedItems].reverse().slice(0, 12),
-      openMerItems: [...openMerItems].reverse().slice(0, 20),
-      openRepItems: [...openRepItems].reverse().slice(0, 20),
-      expiringChemicals,
+      const detailedComputed = store.getDetailedComputedList();
+      const shortageItems = detailedComputed.filter((d) => d.hasShortage);
+      const damagedItems = detailedComputed.filter((d) => d.hasDamaged);
+
+      const generalSummary = computeSelectionFormulaSummary({ general: store.db.general });
+      const detailedSummary = computeSelectionFormulaSummary({ detailed: detailedComputed });
+      const transitSummary = computeSelectionFormulaSummary({ transit: store.db.transit });
+      const transitMetrics = computeReconciledTransitMetrics(store.db.transit);
+
+      const byIslandMap: Record<
+        string,
+        {
+          name: string;
+          generalCount: number;
+          detailedCount: number;
+          shortageRowCount: number;
+          shortageQty: number;
+          mapnaStock: number;
+          contractorStock: number;
+        }
+      > = {};
+      for (const g of store.db.general) {
+        const bucket = normalizeIslandBucket(g.island);
+        if (!byIslandMap[bucket.key]) {
+          byIslandMap[bucket.key] = {
+            name: bucket.label,
+            generalCount: 0,
+            detailedCount: 0,
+            shortageRowCount: 0,
+            shortageQty: 0,
+            mapnaStock: 0,
+            contractorStock: 0,
+          };
+        }
+        byIslandMap[bucket.key].generalCount += 1;
+      }
+      for (const d of detailedComputed) {
+        const bucket = normalizeIslandBucket(d.island);
+        if (!byIslandMap[bucket.key]) {
+          byIslandMap[bucket.key] = {
+            name: bucket.label,
+            generalCount: 0,
+            detailedCount: 0,
+            shortageRowCount: 0,
+            shortageQty: 0,
+            mapnaStock: 0,
+            contractorStock: 0,
+          };
+        }
+        byIslandMap[bucket.key].detailedCount += 1;
+        if (d.hasShortage) {
+          byIslandMap[bucket.key].shortageRowCount += 1;
+        }
+        byIslandMap[bucket.key].shortageQty = roundQty(byIslandMap[bucket.key].shortageQty + d.shortage);
+        if (!d.opiPending && d.mapnaInventory > 0) {
+          byIslandMap[bucket.key].mapnaStock += 1;
+        }
+        if (!d.opiPending && d.contractorInventory > 0) {
+          byIslandMap[bucket.key].contractorStock += 1;
+        }
+      }
+
+      const monthBuckets: Record<string, { monthKey: string; generalRows: number; detailedRows: number; grossWeight: number }> = {};
+      for (const g of store.db.general) {
+        const mk = getMonthKeyFromIso(g.arrivalDate, calendar);
+        if (!mk) continue;
+        if (!monthBuckets[mk]) {
+          monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
+        }
+        monthBuckets[mk].generalRows += 1;
+        monthBuckets[mk].grossWeight += g.grossWeight || 0;
+      }
+      for (const d of store.db.detailed) {
+        const mk = getMonthKeyFromIso(d.arrivalDate, calendar);
+        if (!mk) continue;
+        if (!monthBuckets[mk]) {
+          monthBuckets[mk] = { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 };
+        }
+        monthBuckets[mk].detailedRows += 1;
+      }
+
+      const allMonthlyBuckets = Object.values(monthBuckets).sort((a, b) =>
+        a.monthKey.localeCompare(b.monthKey),
+      );
+      const availableYears = Array.from(
+        new Set(allMonthlyBuckets.map((m) => m.monthKey.slice(0, 4)).filter((y) => /^\d{4}$/.test(y))),
+      ).sort((a, b) => b.localeCompare(a));
+
+      const selectedYear =
+        requestedYear && availableYears.includes(requestedYear)
+          ? requestedYear
+          : availableYears[0] || '';
+
+      const monthlyTrend = selectedYear
+        ? buildYearMonths(selectedYear, calendar).map(
+            (mk) => monthBuckets[mk] || { monthKey: mk, generalRows: 0, detailedRows: 0, grossWeight: 0 },
+          )
+        : allMonthlyBuckets.slice(-12);
+
+      const openMerItems = detailedComputed
+        .filter((d) => isMerOpen(d))
+        .map((d) => ({
+          id: d.id,
+          rowNo: d.rowNo,
+          shipmentNo: d.shipmentNo,
+          packageNo: d.packageNo,
+          itemNo: d.itemNo,
+          description: d.description || d.generalDescription,
+          merNo: d.merNo,
+          merStatus: d.merStatus,
+          packingQty: d.packingQty,
+          actualQty: d.actualQty,
+          effectiveActualQty: d.effectiveActualQty,
+          damagedQty: d.damagedQty,
+          shortage: d.shortage,
+          countingUnit: d.countingUnit,
+        }));
+      const openRepItems = detailedComputed
+        .filter((d) => isRepOpen(d))
+        .map((d) => ({
+          id: d.id,
+          rowNo: d.rowNo,
+          shipmentNo: d.shipmentNo,
+          packageNo: d.packageNo,
+          itemNo: d.itemNo,
+          description: d.description || d.generalDescription,
+          repNo: d.repNo,
+          repStatus: d.repStatus,
+          packingQty: d.packingQty,
+          actualQty: d.actualQty,
+          effectiveActualQty: d.effectiveActualQty,
+          damagedQty: d.damagedQty,
+          shortage: d.shortage,
+          countingUnit: d.countingUnit,
+        }));
+      const expiringChemicals = getExpiringChemicals(detailedComputed, 30);
+      const openOpiInvitations = computeOpenOpiInvitations(
+        store.db.general,
+        store.db.detailed,
+        store.db.opiInvitations,
+        store.db.opiMinutes,
+      );
+
+      return {
+        counts: {
+          generalRows: store.db.general.length,
+          detailedRows: store.db.detailed.length,
+          transitRows: store.db.transit.length,
+          uniquePackings: uniquePackings.size,
+          uniquePackages: uniquePackages.size,
+          closedPackings: closedPackingsCount,
+          shortageItemsCount: shortageItems.length,
+          damagedItemsCount: damagedItems.length,
+          openMerCount: openMerItems.length,
+          openRepCount: openRepItems.length,
+          expiringChemicalsCount: expiringChemicals.length,
+          openOpiCount: openOpiInvitations.length,
+        },
+        totals: {
+          ...detailedSummary,
+          grossWeightSum: generalSummary.grossWeightSum,
+          netWeightSum: generalSummary.netWeightSum,
+          weighbridgeWeightSum: generalSummary.weighbridgeWeightSum,
+          freightCostSum: generalSummary.freightCostSum,
+          packingsByIsland: generalSummary.packingsByIsland,
+          grossWeightTons: roundQty(generalSummary.grossWeightSum / 1000),
+          netWeightTons: roundQty(generalSummary.netWeightSum / 1000),
+          transitAmountSum: transitSummary.transitAmountSum,
+          transitArrivedPackingsCount: transitMetrics.arrived.uniquePackingsCount,
+          transitArrivedRowsCount: transitMetrics.arrived.rowCount,
+          transitArrivedMissingPackingNoCount: transitMetrics.arrived.missingPackingNoCount,
+          transitShippingPackingsCount: transitMetrics.shipping.uniquePackingsCount,
+          transitShippingRowsCount: transitMetrics.shipping.rowCount,
+          transitInspectionPackingsCount: transitMetrics.inspection.uniquePackingsCount,
+          transitInspectionRowsCount: transitMetrics.inspection.rowCount,
+          transitMetrics,
+        },
+        transitMetrics,
+        transitByStatus: transitMetrics.byStatus.map((s) => ({
+          status: s.status,
+          bucket: s.bucket,
+          count: s.rowCount,
+          rowCount: s.rowCount,
+          uniquePackingsCount: s.uniquePackingsCount,
+          missingPackingNoCount: s.missingPackingNoCount,
+        })),
+        openOpiInvitations,
+        byIsland: Object.values(byIslandMap).sort(
+          (a, b) => (b.generalCount + b.detailedCount) - (a.generalCount + a.detailedCount),
+        ),
+        availableYears,
+        selectedYear,
+        allMonthlyBuckets,
+        monthlyTrend,
+        topShortages: [...shortageItems].reverse().slice(0, 12).map((d) => stripDetailedEntryImages(d)),
+        topDamaged: [...damagedItems].reverse().slice(0, 12).map((d) => stripDetailedEntryImages(d)),
+        openMerItems: [...openMerItems].reverse().slice(0, 20),
+        openRepItems: [...openRepItems].reverse().slice(0, 20),
+        expiringChemicals,
+      };
     });
+
+    res.json(payload);
   });
 
   // ---------------- SPREADSHEET / CSV / EXCEL IMPORT ----------------

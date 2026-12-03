@@ -1,7 +1,7 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Printer, X } from 'lucide-react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AlertTriangle, Printer, RefreshCw, X } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError } from '../lib/api.ts';
+import { apiRequest, ApiError, isAbortError } from '../lib/api.ts';
 import { formatDisplayNumber } from '../shared/jalali.ts';
 import {
   type CustomFieldFilter,
@@ -10,16 +10,27 @@ import {
   GENERAL_FILTER_FIELDS,
   TRANSIT_FILTER_FIELDS,
 } from '../shared/customFilters.ts';
+import type { GlobalSearchScope, GlobalSearchScopePagination } from '../shared/stage3b2.ts';
 import type { DetailedComputed, GeneralEntry, TransitEntry } from '../shared/types.ts';
 import { MultiPackingAndFieldFilter } from './MultiPackingAndFieldFilter.tsx';
 import { type PrintColumnDef, PrintReportModal } from './PrintReportModal.tsx';
 import { SearchInputWithClear } from './SearchInputWithClear.tsx';
-import { TablePaginationBar, useClientPagination } from './TablePaginationBar.tsx';
+import { TablePaginationBar } from './TablePaginationBar.tsx';
 
 interface SearchResponse {
   general: GeneralEntry[];
   detailed: DetailedComputed[];
   transit: TransitEntry[];
+  totals?: {
+    general: number;
+    detailed: number;
+    transit: number;
+  };
+  pagination?: {
+    general: GlobalSearchScopePagination;
+    detailed: GlobalSearchScopePagination;
+    transit: GlobalSearchScopePagination;
+  };
 }
 
 interface GlobalSearchViewProps {
@@ -35,6 +46,13 @@ type InspectedRecord =
   | { kind: 'transit'; row: TransitEntry }
   | null;
 
+const DEFAULT_SCOPE_PAGINATION: GlobalSearchScopePagination = {
+  page: 1,
+  pageSize: 25,
+  total: 0,
+  totalPages: 1,
+};
+
 export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
   refreshSignal = 0,
   onJumpToDetailed,
@@ -45,16 +63,31 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
   const [selectedPackings, setSelectedPackings] = useState<string[]>([]);
   const [customFilters, setCustomFilters] = useState<CustomFieldFilter[]>([]);
   const [loading, setLoading] = useState(false);
+  const [scopeLoading, setScopeLoading] = useState<Record<'general' | 'detailed' | 'transit', boolean>>({
+    general: false,
+    detailed: false,
+    transit: false,
+  });
+  const [searchError, setSearchError] = useState<string | null>(null);
   const [results, setResults] = useState<SearchResponse | null>(null);
   const [inspected, setInspected] = useState<InspectedRecord>(null);
   const [printScope, setPrintScope] = useState<PrintScope>(null);
 
-  const generalList = useMemo(() => results?.general || [], [results]);
-  const detailedList = useMemo(() => results?.detailed || [], [results]);
-  const transitList = useMemo(() => results?.transit || [], [results]);
-  const generalPagination = useClientPagination(generalList, 50);
-  const detailedPagination = useClientPagination(detailedList, 50);
-  const transitPagination = useClientPagination(transitList, 50);
+  // Per-scope server pagination state
+  const [generalPage, setGeneralPage] = useState(1);
+  const [generalPageSize, setGeneralPageSize] = useState(25);
+  const [detailedPage, setDetailedPage] = useState(1);
+  const [detailedPageSize, setDetailedPageSize] = useState(25);
+  const [transitPage, setTransitPage] = useState(1);
+  const [transitPageSize, setTransitPageSize] = useState(25);
+
+  const abortRef = useRef<AbortController | null>(null);
+
+  useEffect(() => {
+    return () => {
+      abortRef.current?.abort();
+    };
+  }, []);
 
   const combinedFields = useMemo<FilterFieldOption[]>(() => {
     const map = new Map<string, FilterFieldOption>();
@@ -65,41 +98,176 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
   }, []);
 
   const executeSearch = useCallback(
-    async (
-      qVal = query,
-      packingsVal = selectedPackings,
-      filtersVal = customFilters,
-    ) => {
+    async (opts?: {
+      qVal?: string;
+      packingsVal?: string[];
+      filtersVal?: CustomFieldFilter[];
+      scope?: GlobalSearchScope;
+      page?: number;
+      pageSize?: number;
+    }) => {
+      const qVal = opts?.qVal ?? query;
+      const packingsVal = opts?.packingsVal ?? selectedPackings;
+      const filtersVal = opts?.filtersVal ?? customFilters;
+      const scope: GlobalSearchScope = opts?.scope ?? 'all';
       if (!qVal.trim() && packingsVal.length === 0 && filtersVal.length === 0) return;
-      setLoading(true);
+
+      const targetPage =
+        opts?.page ??
+        (scope === 'general'
+          ? generalPage
+          : scope === 'detailed'
+            ? detailedPage
+            : scope === 'transit'
+              ? transitPage
+              : 1);
+      const targetPageSize =
+        opts?.pageSize ??
+        (scope === 'general'
+          ? generalPageSize
+          : scope === 'detailed'
+            ? detailedPageSize
+            : scope === 'transit'
+              ? transitPageSize
+              : 25);
+
+      if (scope === 'all') {
+        abortRef.current?.abort();
+        const ctrl = new AbortController();
+        abortRef.current = ctrl;
+        setLoading(true);
+        setSearchError(null);
+        setGeneralPage(1);
+        setDetailedPage(1);
+        setTransitPage(1);
+        try {
+          const params = new URLSearchParams({
+            q: qVal.trim(),
+            scope: 'all',
+            page: '1',
+            pageSize: String(targetPageSize),
+            ...(packingsVal.length > 0 ? { packingNos: JSON.stringify(packingsVal) } : {}),
+            ...(filtersVal.length > 0 ? { customFilters: JSON.stringify(filtersVal) } : {}),
+          });
+          const res = await apiRequest<SearchResponse>(`/api/search?${params.toString()}`, {
+            signal: ctrl.signal,
+          });
+          if (ctrl.signal.aborted) return;
+          setResults(res);
+        } catch (err) {
+          if (isAbortError(err) || ctrl.signal.aborted) return;
+          const msg =
+            err instanceof Error && err.message
+              ? err.message
+              : isFa
+                ? 'خطا در اجرای جستجوی سراسری'
+                : 'Global search failed';
+          setSearchError(msg);
+          if (err instanceof ApiError) notify('error', err.message);
+        } finally {
+          if (!ctrl.signal.aborted) setLoading(false);
+        }
+        return;
+      }
+
+      // Single-scope server page fetch (keeps other scopes intact!)
+      setScopeLoading((prev) => ({ ...prev, [scope]: true }));
+      setSearchError(null);
       try {
         const params = new URLSearchParams({
           q: qVal.trim(),
-          limit: '500',
+          scope,
+          page: String(targetPage),
+          pageSize: String(targetPageSize),
           ...(packingsVal.length > 0 ? { packingNos: JSON.stringify(packingsVal) } : {}),
           ...(filtersVal.length > 0 ? { customFilters: JSON.stringify(filtersVal) } : {}),
         });
         const res = await apiRequest<SearchResponse>(`/api/search?${params.toString()}`);
-        setResults(res);
+        setResults((prev) => {
+          if (!prev) return res;
+          return {
+            general: scope === 'general' ? res.general : prev.general,
+            detailed: scope === 'detailed' ? res.detailed : prev.detailed,
+            transit: scope === 'transit' ? res.transit : prev.transit,
+            totals: res.totals || prev.totals,
+            pagination: {
+              general:
+                scope === 'general'
+                  ? res.pagination?.general || prev.pagination?.general || DEFAULT_SCOPE_PAGINATION
+                  : prev.pagination?.general || res.pagination?.general || DEFAULT_SCOPE_PAGINATION,
+              detailed:
+                scope === 'detailed'
+                  ? res.pagination?.detailed || prev.pagination?.detailed || DEFAULT_SCOPE_PAGINATION
+                  : prev.pagination?.detailed || res.pagination?.detailed || DEFAULT_SCOPE_PAGINATION,
+              transit:
+                scope === 'transit'
+                  ? res.pagination?.transit || prev.pagination?.transit || DEFAULT_SCOPE_PAGINATION
+                  : prev.pagination?.transit || res.pagination?.transit || DEFAULT_SCOPE_PAGINATION,
+            },
+          };
+        });
       } catch (err) {
+        if (isAbortError(err)) return;
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری صفحه نتایج جستجو'
+              : 'Failed to load search page';
+        setSearchError(msg);
         if (err instanceof ApiError) notify('error', err.message);
       } finally {
-        setLoading(false);
+        setScopeLoading((prev) => ({ ...prev, [scope]: false }));
       }
     },
-    [query, selectedPackings, customFilters, notify],
+    [
+      query,
+      selectedPackings,
+      customFilters,
+      generalPage,
+      generalPageSize,
+      detailedPage,
+      detailedPageSize,
+      transitPage,
+      transitPageSize,
+      notify,
+      isFa,
+    ],
   );
 
   useEffect(() => {
     if (refreshSignal > 0 && results) {
-      void executeSearch();
+      void executeSearch({ scope: 'all', page: 1 });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [refreshSignal]);
 
   const runSearch = async (e: React.FormEvent) => {
     e.preventDefault();
-    await executeSearch();
+    await executeSearch({ scope: 'all', page: 1 });
+  };
+
+  const generalTotal = results?.totals?.general ?? results?.general.length ?? 0;
+  const detailedTotal = results?.totals?.detailed ?? results?.detailed.length ?? 0;
+  const transitTotal = results?.totals?.transit ?? results?.transit.length ?? 0;
+
+  const generalPag = results?.pagination?.general ?? {
+    page: generalPage,
+    pageSize: generalPageSize,
+    total: generalTotal,
+    totalPages: Math.max(1, Math.ceil(generalTotal / generalPageSize)),
+  };
+  const detailedPag = results?.pagination?.detailed ?? {
+    page: detailedPage,
+    pageSize: detailedPageSize,
+    total: detailedTotal,
+    totalPages: Math.max(1, Math.ceil(detailedTotal / detailedPageSize)),
+  };
+  const transitPag = results?.pagination?.transit ?? {
+    page: transitPage,
+    pageSize: transitPageSize,
+    total: transitTotal,
+    totalPages: Math.max(1, Math.ceil(transitTotal / transitPageSize)),
   };
 
   const generalPrintCols = useMemo<PrintColumnDef<GeneralEntry>[]>(
@@ -185,6 +353,7 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
               setQuery(val);
               if (!val && selectedPackings.length === 0 && customFilters.length === 0) {
                 setResults(null);
+                setSearchError(null);
               }
             }}
             placeholder={t.controls.searchPlaceholder}
@@ -194,7 +363,7 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
           <button
             type="submit"
             disabled={loading}
-            className="h-10 px-6 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold"
+            className="h-10 px-6 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] disabled:opacity-50 text-[var(--accent-contrast)] text-xs font-semibold"
           >
             {loading ? t.controls.loading : isFa ? 'جستجو در کل پایگاه داده' : 'Search All Records'}
           </button>
@@ -206,7 +375,7 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
           onChangePackings={(next) => {
             setSelectedPackings(next);
             if (next.length > 0 || query.trim() || customFilters.length > 0) {
-              executeSearch(query, next, customFilters);
+              void executeSearch({ qVal: query, packingsVal: next, filtersVal: customFilters, scope: 'all', page: 1 });
             } else {
               setResults(null);
             }
@@ -215,7 +384,7 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
           onChangeCustomFilters={(next) => {
             setCustomFilters(next);
             if (next.length > 0 || query.trim() || selectedPackings.length > 0) {
-              executeSearch(query, selectedPackings, next);
+              void executeSearch({ qVal: query, packingsVal: selectedPackings, filtersVal: next, scope: 'all', page: 1 });
             } else {
               setResults(null);
             }
@@ -224,14 +393,34 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
         />
       </form>
 
+      {searchError && (
+        <div
+          data-testid="global-search-error-card"
+          className="rounded-xl border border-rose-500/35 bg-rose-500/8 px-4 py-3 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2 text-xs text-rose-700 dark:text-rose-300 font-semibold">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{searchError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => void executeSearch({ scope: 'all', page: 1 })}
+            className="h-8 px-3 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+          </button>
+        </div>
+      )}
+
       {results && (
         <div className="space-y-6">
           {/* General Matches */}
-          {results.general.length > 0 && (
+          {generalTotal > 0 && (
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
               <div className="px-5 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
-                <span className="text-sm font-bold">
-                  {t.nav.general} ({formatDisplayNumber(results.general.length, prefs.language)})
+                <span className="text-sm font-bold tabular-nums">
+                  {t.nav.general} ({formatDisplayNumber(generalTotal, prefs.language)})
                 </span>
                 <button
                   type="button"
@@ -242,44 +431,73 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
                   <span>{t.controls.printReport}</span>
                 </button>
               </div>
-              <div className="divide-y divide-[var(--border-subtle)]">
-                {generalPagination.pageItems.map((g) => (
-                  <div
-                    key={g.id}
-                    onClick={() => setInspected({ kind: 'general', row: g })}
-                    className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs cursor-pointer hover:bg-[var(--bg-subtle)]/60 transition-colors"
-                  >
-                    <div className="space-y-1">
-                      <div className="font-bold bidi-plaintext">{g.itemDescription}</div>
-                      <div className="text-[var(--text-muted)] tabular-nums flex flex-wrap gap-x-3 gap-y-1 bidi-plaintext">
-                        <span>{t.headers.rowNo}: {g.rowNo}</span>
-                        {g.packingListNo && <span>{t.headers.packingListNo}: <span dir="ltr">{g.packingListNo}</span></span>}
-                        {g.packageNo && <span>{t.headers.packageNo}: <span dir="ltr">{g.packageNo}</span></span>}
-                        {g.arrivalDate && <span>{t.headers.arrivalDate}: <span dir="ltr">{formatDate(g.arrivalDate)}</span></span>}
-                        {g.supplier && <span>{g.supplier}</span>}
-                        {g.island && <span>{g.island} / {g.system}</span>}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onJumpToDetailed(g.packingListNo, g.packageNo);
-                      }}
-                      className="h-8 px-3 rounded-lg border border-[var(--border-strong)] text-xs font-medium text-[var(--accent-primary)]"
+              {scopeLoading.general ? (
+                <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                  {t.controls.loading}
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {results.general.map((g) => (
+                    <div
+                      key={g.id}
+                      onClick={() => setInspected({ kind: 'general', row: g })}
+                      className="p-4 flex flex-wrap items-center justify-between gap-3 text-xs cursor-pointer hover:bg-[var(--bg-subtle)]/60 transition-colors"
                     >
-                      {t.packing.viewDetailsLink}
-                    </button>
-                  </div>
-                ))}
-              </div>
+                      <div className="space-y-1">
+                        <div className="font-bold bidi-plaintext">{g.itemDescription}</div>
+                        <div className="text-[var(--text-muted)] tabular-nums flex flex-wrap gap-x-3 gap-y-1 bidi-plaintext">
+                          <span>{t.headers.rowNo}: {g.rowNo}</span>
+                          {g.packingListNo && (
+                            <span>
+                              {t.headers.packingListNo}: <span dir="ltr">{g.packingListNo}</span>
+                            </span>
+                          )}
+                          {g.packageNo && (
+                            <span>
+                              {t.headers.packageNo}: <span dir="ltr">{g.packageNo}</span>
+                            </span>
+                          )}
+                          {g.arrivalDate && (
+                            <span>
+                              {t.headers.arrivalDate}: <span dir="ltr">{formatDate(g.arrivalDate)}</span>
+                            </span>
+                          )}
+                          {g.supplier && <span>{g.supplier}</span>}
+                          {g.island && (
+                            <span>
+                              {g.island} / {g.system}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onJumpToDetailed(g.packingListNo, g.packageNo);
+                        }}
+                        className="h-8 px-3 rounded-lg border border-[var(--border-strong)] text-xs font-medium text-[var(--accent-primary)]"
+                      >
+                        {t.packing.viewDetailsLink}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <TablePaginationBar
-                page={generalPagination.page}
-                totalPages={generalPagination.totalPages}
-                total={generalPagination.total}
-                pageSize={generalPagination.pageSize}
-                onPageChange={generalPagination.setPage}
-                onPageSizeChange={generalPagination.setPageSize}
+                page={generalPag.page}
+                totalPages={generalPag.totalPages}
+                total={generalPag.total}
+                pageSize={generalPag.pageSize}
+                onPageChange={(nextPage) => {
+                  setGeneralPage(nextPage);
+                  void executeSearch({ scope: 'general', page: nextPage, pageSize: generalPageSize });
+                }}
+                onPageSizeChange={(nextSize) => {
+                  setGeneralPageSize(nextSize);
+                  setGeneralPage(1);
+                  void executeSearch({ scope: 'general', page: 1, pageSize: nextSize });
+                }}
                 lang={prefs.language}
                 compact
               />
@@ -287,11 +505,11 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
           )}
 
           {/* Detailed Matches */}
-          {results.detailed.length > 0 && (
+          {detailedTotal > 0 && (
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
               <div className="px-5 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
-                <span className="text-sm font-bold">
-                  {t.nav.detailed} ({formatDisplayNumber(results.detailed.length, prefs.language)})
+                <span className="text-sm font-bold tabular-nums">
+                  {t.nav.detailed} ({formatDisplayNumber(detailedTotal, prefs.language)})
                 </span>
                 <button
                   type="button"
@@ -302,59 +520,98 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
                   <span>{t.controls.printReport}</span>
                 </button>
               </div>
-              <div className="divide-y divide-[var(--border-subtle)]">
-                {detailedPagination.pageItems.map((d) => (
-                  <div
-                    key={d.id}
-                    onClick={() => setInspected({ kind: 'detailed', row: d })}
-                    className={`p-4 flex flex-wrap items-center justify-between gap-3 text-xs cursor-pointer hover:bg-[var(--bg-subtle)]/60 transition-colors ${
-                      d.hasShortage ? 'bg-[var(--status-danger-bg)]/40' : ''
-                    }`}
-                  >
-                    <div className="space-y-1">
-                      <div className="font-bold flex items-center gap-2 bidi-plaintext">
-                        <span>{d.description || d.generalDescription}</span>
-                        {d.hasShortage && (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--status-danger-bg)] text-[var(--status-danger)] text-[11px] font-bold">
-                            <AlertTriangle className="w-3 h-3" />
-                            <span>{t.headers.shortage}: {d.shortage}</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-[var(--text-muted)] tabular-nums flex flex-wrap gap-x-3 gap-y-1 bidi-plaintext">
-                        <span>{t.headers.rowNo}: {d.rowNo}</span>
-                        {d.shipmentNo && <span>{t.headers.shipmentNo}: <span dir="ltr">{d.shipmentNo}</span></span>}
-                        {d.packageNo && <span>{t.headers.packageNo}: <span dir="ltr">{d.packageNo}</span></span>}
-                        {d.itemCode && <span>{t.headers.itemCode}: <span dir="ltr">{d.itemCode}</span></span>}
-                        {d.mtoRef && <span>MTO: <span dir="ltr">{d.mtoRef}</span></span>}
-                        {d.arrivalDate && <span dir="ltr">{formatDate(d.arrivalDate)}</span>}
-                        {d.storageLocation && <span>{t.headers.storageLocation}: {d.storageLocation}</span>}
-                        <span>{t.headers.mapnaInventory}: {d.mapnaInventory}</span>
-                        {d.contractorInventory > 0 && (
-                          <span>{t.headers.contractorInventory}: {d.contractorInventory}</span>
-                        )}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onJumpToDetailed(d.shipmentNo, d.packageNo);
-                      }}
-                      className="h-8 px-3 rounded-lg border border-[var(--border-strong)] text-xs font-medium text-[var(--accent-primary)]"
+              {scopeLoading.detailed ? (
+                <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                  {t.controls.loading}
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {results.detailed.map((d) => (
+                    <div
+                      key={d.id}
+                      onClick={() => setInspected({ kind: 'detailed', row: d })}
+                      className={`p-4 flex flex-wrap items-center justify-between gap-3 text-xs cursor-pointer hover:bg-[var(--bg-subtle)]/60 transition-colors ${
+                        d.hasShortage ? 'bg-[var(--status-danger-bg)]/40' : ''
+                      }`}
                     >
-                      {isFa ? 'نمایش در جدول جزئیات' : 'Open in Detailed'}
-                    </button>
-                  </div>
-                ))}
-              </div>
+                      <div className="space-y-1">
+                        <div className="font-bold flex items-center gap-2 bidi-plaintext">
+                          <span>{d.description || d.generalDescription}</span>
+                          {d.hasShortage && (
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[var(--status-danger-bg)] text-[var(--status-danger)] text-[11px] font-bold">
+                              <AlertTriangle className="w-3 h-3" />
+                              <span>
+                                {t.headers.shortage}: {d.shortage}
+                              </span>
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-[var(--text-muted)] tabular-nums flex flex-wrap gap-x-3 gap-y-1 bidi-plaintext">
+                          <span>{t.headers.rowNo}: {d.rowNo}</span>
+                          {d.shipmentNo && (
+                            <span>
+                              {t.headers.shipmentNo}: <span dir="ltr">{d.shipmentNo}</span>
+                            </span>
+                          )}
+                          {d.packageNo && (
+                            <span>
+                              {t.headers.packageNo}: <span dir="ltr">{d.packageNo}</span>
+                            </span>
+                          )}
+                          {d.itemCode && (
+                            <span>
+                              {t.headers.itemCode}: <span dir="ltr">{d.itemCode}</span>
+                            </span>
+                          )}
+                          {d.mtoRef && (
+                            <span>
+                              MTO: <span dir="ltr">{d.mtoRef}</span>
+                            </span>
+                          )}
+                          {d.arrivalDate && <span dir="ltr">{formatDate(d.arrivalDate)}</span>}
+                          {d.storageLocation && (
+                            <span>
+                              {t.headers.storageLocation}: {d.storageLocation}
+                            </span>
+                          )}
+                          <span>
+                            {t.headers.mapnaInventory}: {d.mapnaInventory}
+                          </span>
+                          {d.contractorInventory > 0 && (
+                            <span>
+                              {t.headers.contractorInventory}: {d.contractorInventory}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onJumpToDetailed(d.shipmentNo, d.packageNo);
+                        }}
+                        className="h-8 px-3 rounded-lg border border-[var(--border-strong)] text-xs font-medium text-[var(--accent-primary)]"
+                      >
+                        {isFa ? 'نمایش در جدول جزئیات' : 'Open in Detailed'}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
               <TablePaginationBar
-                page={detailedPagination.page}
-                totalPages={detailedPagination.totalPages}
-                total={detailedPagination.total}
-                pageSize={detailedPagination.pageSize}
-                onPageChange={detailedPagination.setPage}
-                onPageSizeChange={detailedPagination.setPageSize}
+                page={detailedPag.page}
+                totalPages={detailedPag.totalPages}
+                total={detailedPag.total}
+                pageSize={detailedPag.pageSize}
+                onPageChange={(nextPage) => {
+                  setDetailedPage(nextPage);
+                  void executeSearch({ scope: 'detailed', page: nextPage, pageSize: detailedPageSize });
+                }}
+                onPageSizeChange={(nextSize) => {
+                  setDetailedPageSize(nextSize);
+                  setDetailedPage(1);
+                  void executeSearch({ scope: 'detailed', page: 1, pageSize: nextSize });
+                }}
                 lang={prefs.language}
                 compact
               />
@@ -362,11 +619,11 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
           )}
 
           {/* Transit Matches */}
-          {results.transit.length > 0 && (
+          {transitTotal > 0 && (
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] overflow-hidden">
               <div className="px-5 py-3 border-b border-[var(--border-subtle)] flex items-center justify-between gap-3">
-                <span className="text-sm font-bold">
-                  {t.nav.transit} ({formatDisplayNumber(results.transit.length, prefs.language)})
+                <span className="text-sm font-bold tabular-nums">
+                  {t.nav.transit} ({formatDisplayNumber(transitTotal, prefs.language)})
                 </span>
                 <button
                   type="button"
@@ -377,47 +634,66 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
                   <span>{t.controls.printReport}</span>
                 </button>
               </div>
-              <div className="divide-y divide-[var(--border-subtle)]">
-                {transitPagination.pageItems.map((tr) => (
-                  <div
-                    key={tr.id}
-                    onClick={() => setInspected({ kind: 'transit', row: tr })}
-                    className="p-4 text-xs space-y-1 cursor-pointer hover:bg-[var(--bg-subtle)]/60 transition-colors"
-                  >
-                    <div className="font-bold bidi-plaintext">
-                      {tr.itemDescription} ·{' '}
-                      <span className="text-[var(--accent-primary)]">{tr.overallStatus}</span>
+              {scopeLoading.transit ? (
+                <div className="p-8 text-center text-xs text-[var(--text-muted)]">
+                  {t.controls.loading}
+                </div>
+              ) : (
+                <div className="divide-y divide-[var(--border-subtle)]">
+                  {results.transit.map((tr) => (
+                    <div
+                      key={tr.id}
+                      onClick={() => setInspected({ kind: 'transit', row: tr })}
+                      className="p-4 text-xs space-y-1 cursor-pointer hover:bg-[var(--bg-subtle)]/60 transition-colors"
+                    >
+                      <div className="font-bold bidi-plaintext">
+                        {tr.itemDescription} ·{' '}
+                        <span className="text-[var(--accent-primary)]">{tr.overallStatus}</span>
+                      </div>
+                      <div className="text-[var(--text-muted)] tabular-nums flex flex-wrap gap-x-3 gap-y-1 bidi-plaintext">
+                        {tr.packingListNo && (
+                          <span>
+                            {t.headers.packingListNo}: <span dir="ltr">{tr.packingListNo}</span>
+                          </span>
+                        )}
+                        {tr.packageNo && (
+                          <span>
+                            {t.headers.packageNo}: <span dir="ltr">{tr.packageNo}</span>
+                          </span>
+                        )}
+                        {tr.arrivalDate && <span dir="ltr">{formatDate(tr.arrivalDate)}</span>}
+                        {tr.supplier && <span>{tr.supplier}</span>}
+                        {tr.carrierContractor && <span>{tr.carrierContractor}</span>}
+                      </div>
                     </div>
-                    <div className="text-[var(--text-muted)] tabular-nums flex flex-wrap gap-x-3 gap-y-1 bidi-plaintext">
-                      {tr.packingListNo && <span>{t.headers.packingListNo}: <span dir="ltr">{tr.packingListNo}</span></span>}
-                      {tr.packageNo && <span>{t.headers.packageNo}: <span dir="ltr">{tr.packageNo}</span></span>}
-                      {tr.arrivalDate && <span dir="ltr">{formatDate(tr.arrivalDate)}</span>}
-                      {tr.supplier && <span>{tr.supplier}</span>}
-                      {tr.carrierContractor && <span>{tr.carrierContractor}</span>}
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
               <TablePaginationBar
-                page={transitPagination.page}
-                totalPages={transitPagination.totalPages}
-                total={transitPagination.total}
-                pageSize={transitPagination.pageSize}
-                onPageChange={transitPagination.setPage}
-                onPageSizeChange={transitPagination.setPageSize}
+                page={transitPag.page}
+                totalPages={transitPag.totalPages}
+                total={transitPag.total}
+                pageSize={transitPag.pageSize}
+                onPageChange={(nextPage) => {
+                  setTransitPage(nextPage);
+                  void executeSearch({ scope: 'transit', page: nextPage, pageSize: transitPageSize });
+                }}
+                onPageSizeChange={(nextSize) => {
+                  setTransitPageSize(nextSize);
+                  setTransitPage(1);
+                  void executeSearch({ scope: 'transit', page: 1, pageSize: nextSize });
+                }}
                 lang={prefs.language}
                 compact
               />
             </div>
           )}
 
-          {results.general.length === 0 &&
-            results.detailed.length === 0 &&
-            results.transit.length === 0 && (
-              <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-10 text-center text-xs text-[var(--text-muted)]">
-                {t.controls.noData}
-              </div>
-            )}
+          {generalTotal === 0 && detailedTotal === 0 && transitTotal === 0 && (
+            <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-10 text-center text-xs text-[var(--text-muted)]">
+              {t.controls.noData}
+            </div>
+          )}
         </div>
       )}
 

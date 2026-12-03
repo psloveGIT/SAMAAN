@@ -312,19 +312,115 @@ export function computeSelectionFormulaSummary(params: {
   const arrivedPackings = new Set<string>();
   const shippingPackings = new Set<string>();
   const inspectionPackings = new Set<string>();
+  const otherPackings = new Set<string>();
+  const allTransitPackings = new Set<string>();
+  let arrivedRows = 0;
+  let arrivedMissing = 0;
+  let shippingRows = 0;
+  let shippingMissing = 0;
+  let inspectionRows = 0;
+  let inspectionMissing = 0;
+  let otherRows = 0;
+  let otherMissing = 0;
+  const statusMap = new Map<
+    string,
+    {
+      status: string;
+      bucket: 'arrived' | 'shipping' | 'inspection' | 'other';
+      rowCount: number;
+      packings: Set<string>;
+      missingPackingNoCount: number;
+    }
+  >();
 
   for (const t of transit) {
     summary.transitAmountSum = roundQty(summary.transitAmountSum + toNum(t.amount));
-    const pk = (t.packingListNo || '').trim().toLowerCase() || t.id;
-    const bucket = classifyTransitStatusBucket(t.overallStatus);
-    if (bucket === 'arrived') arrivedPackings.add(pk);
-    else if (bucket === 'shipping') shippingPackings.add(pk);
-    else if (bucket === 'inspection') inspectionPackings.add(pk);
+    const pk = (t.packingListNo || '').trim().toLowerCase();
+    const statusLabel = (t.overallStatus || '').replace(/\s+/g, ' ').trim() || 'نامشخص';
+    const bucket = classifyTransitStatusBucket(statusLabel);
+
+    let stEntry = statusMap.get(statusLabel);
+    if (!stEntry) {
+      stEntry = {
+        status: statusLabel,
+        bucket,
+        rowCount: 0,
+        packings: new Set<string>(),
+        missingPackingNoCount: 0,
+      };
+      statusMap.set(statusLabel, stEntry);
+    }
+    stEntry.rowCount += 1;
+
+    if (pk) {
+      allTransitPackings.add(pk);
+      stEntry.packings.add(pk);
+    } else {
+      stEntry.missingPackingNoCount += 1;
+    }
+
+    if (bucket === 'arrived') {
+      arrivedRows += 1;
+      if (pk) arrivedPackings.add(pk);
+      else arrivedMissing += 1;
+    } else if (bucket === 'shipping') {
+      shippingRows += 1;
+      if (pk) shippingPackings.add(pk);
+      else shippingMissing += 1;
+    } else if (bucket === 'inspection') {
+      inspectionRows += 1;
+      if (pk) inspectionPackings.add(pk);
+      else inspectionMissing += 1;
+    } else {
+      otherRows += 1;
+      if (pk) otherPackings.add(pk);
+      else otherMissing += 1;
+    }
   }
 
   summary.transitArrivedPackingsCount = arrivedPackings.size;
   summary.transitShippingPackingsCount = shippingPackings.size;
   summary.transitInspectionPackingsCount = inspectionPackings.size;
+  summary.transitArrivedRowsCount = arrivedRows;
+  summary.transitArrivedMissingPackingNoCount = arrivedMissing;
+  summary.transitShippingRowsCount = shippingRows;
+  summary.transitShippingMissingPackingNoCount = shippingMissing;
+  summary.transitInspectionRowsCount = inspectionRows;
+  summary.transitInspectionMissingPackingNoCount = inspectionMissing;
+  if (transit.length > 0) {
+    summary.transitMetrics = {
+      totalRows: transit.length,
+      totalUniquePackings: allTransitPackings.size,
+      totalMissingPackingNoCount: arrivedMissing + shippingMissing + inspectionMissing + otherMissing,
+      arrived: {
+        rowCount: arrivedRows,
+        uniquePackingsCount: arrivedPackings.size,
+        missingPackingNoCount: arrivedMissing,
+      },
+      shipping: {
+        rowCount: shippingRows,
+        uniquePackingsCount: shippingPackings.size,
+        missingPackingNoCount: shippingMissing,
+      },
+      inspection: {
+        rowCount: inspectionRows,
+        uniquePackingsCount: inspectionPackings.size,
+        missingPackingNoCount: inspectionMissing,
+      },
+      other: {
+        rowCount: otherRows,
+        uniquePackingsCount: otherPackings.size,
+        missingPackingNoCount: otherMissing,
+      },
+      byStatus: Array.from(statusMap.values()).map((s) => ({
+        status: s.status,
+        bucket: s.bucket,
+        rowCount: s.rowCount,
+        uniquePackingsCount: s.packings.size,
+        missingPackingNoCount: s.missingPackingNoCount,
+      })),
+    };
+  }
 
   return summary;
 }

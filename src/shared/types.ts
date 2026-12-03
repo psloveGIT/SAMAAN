@@ -1070,6 +1070,37 @@ export interface IslandPackingCount {
   rowCount: number;
 }
 
+export interface ReconciledTransitBucketMetric {
+  rowCount: number;
+  uniquePackingsCount: number;
+  missingPackingNoCount: number;
+}
+
+export interface ReconciledTransitStatusMetric extends ReconciledTransitBucketMetric {
+  status: string;
+  bucket: 'arrived' | 'shipping' | 'inspection' | 'other';
+}
+
+export interface ReconciledTransitMetrics {
+  totalRows: number;
+  totalUniquePackings: number;
+  totalMissingPackingNoCount: number;
+  arrived: ReconciledTransitBucketMetric;
+  shipping: ReconciledTransitBucketMetric;
+  inspection: ReconciledTransitBucketMetric;
+  other: ReconciledTransitBucketMetric;
+  byStatus: ReconciledTransitStatusMetric[];
+}
+
+export interface StocktakeSummary {
+  totalItems: number;
+  countedTotal: number;
+  uncountedTotal: number;
+  matchingTotal: number;
+  matchingCountedTotal: number;
+  knownStatuses: string[];
+}
+
 export interface SelectionFormulaSummary {
   count: number;
   grossWeightSum: number;
@@ -1094,6 +1125,13 @@ export interface SelectionFormulaSummary {
   transitArrivedPackingsCount?: number;
   transitShippingPackingsCount?: number;
   transitInspectionPackingsCount?: number;
+  transitArrivedRowsCount?: number;
+  transitArrivedMissingPackingNoCount?: number;
+  transitShippingRowsCount?: number;
+  transitShippingMissingPackingNoCount?: number;
+  transitInspectionRowsCount?: number;
+  transitInspectionMissingPackingNoCount?: number;
+  transitMetrics?: ReconciledTransitMetrics;
   packingsByIsland?: IslandPackingCount[];
   openMerCount?: number;
   openRepCount?: number;

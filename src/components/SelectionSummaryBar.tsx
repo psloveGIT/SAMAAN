@@ -28,7 +28,13 @@ const SelectionSummaryBarInner: React.FC<SelectionSummaryBarProps> = ({
   const { prefs, t } = useApp();
   const isFa = prefs.language === 'fa';
 
-  const metrics: { label: string; value: number; unit?: string; highlight?: 'danger' | 'warning' | 'accent' }[] = [];
+  const metrics: {
+    label: string;
+    value: number;
+    unit?: string;
+    detail?: string;
+    highlight?: 'danger' | 'warning' | 'accent';
+  }[] = [];
 
   if (scope === 'general') {
     metrics.push({
@@ -74,19 +80,76 @@ const SelectionSummaryBarInner: React.FC<SelectionSummaryBarProps> = ({
       unit: isFa ? 'پکینگ' : 'packings',
     });
   } else {
+    const arrivedPackings =
+      summary.transitMetrics?.arrived.uniquePackingsCount ??
+      summary.transitArrivedPackingsCount ??
+      0;
+    const arrivedRows =
+      summary.transitMetrics?.arrived.rowCount ??
+      summary.transitArrivedRowsCount ??
+      arrivedPackings;
+    const arrivedMissing =
+      summary.transitMetrics?.arrived.missingPackingNoCount ??
+      summary.transitArrivedMissingPackingNoCount ??
+      0;
+
+    const shippingPackings =
+      summary.transitMetrics?.shipping.uniquePackingsCount ??
+      summary.transitShippingPackingsCount ??
+      0;
+    const shippingRows =
+      summary.transitMetrics?.shipping.rowCount ??
+      summary.transitShippingRowsCount ??
+      shippingPackings;
+
+    const inspectionPackings =
+      summary.transitMetrics?.inspection.uniquePackingsCount ??
+      summary.transitInspectionPackingsCount ??
+      0;
+    const inspectionRows =
+      summary.transitMetrics?.inspection.rowCount ??
+      summary.transitInspectionRowsCount ??
+      inspectionPackings;
+
     metrics.push({
-      label: isFa ? 'پکینگ‌های رسیده' : 'Arrived Packings',
-      value: summary.transitArrivedPackingsCount ?? 0,
-      highlight: (summary.transitArrivedPackingsCount ?? 0) > 0 ? 'accent' : undefined,
+      label: isFa ? 'پکینگ‌های یکتای رسیده' : 'Arrived Unique Packings',
+      value: arrivedPackings,
+      detail:
+        arrivedRows > 0 || arrivedMissing > 0
+          ? isFa
+            ? `(${fmtNum(arrivedRows, prefs.language)} ردیف رسیده${
+                arrivedMissing > 0
+                  ? ` · ${fmtNum(arrivedMissing, prefs.language)} بدون شماره پکینگ`
+                  : ''
+              })`
+            : `(${fmtNum(arrivedRows, prefs.language)} arrived rows${
+                arrivedMissing > 0
+                  ? ` · ${fmtNum(arrivedMissing, prefs.language)} w/o packing no.`
+                  : ''
+              })`
+          : undefined,
+      highlight: arrivedPackings > 0 || arrivedRows > 0 ? 'accent' : undefined,
     });
     metrics.push({
-      label: isFa ? 'پکینگ‌های در دست ارسال' : 'In-Transit Packings',
-      value: summary.transitShippingPackingsCount ?? 0,
-      highlight: (summary.transitShippingPackingsCount ?? 0) > 0 ? 'warning' : undefined,
+      label: isFa ? 'پکینگ‌های در دست ارسال' : 'In-Transit Unique Packings',
+      value: shippingPackings,
+      detail:
+        shippingRows !== shippingPackings && shippingRows > 0
+          ? isFa
+            ? `(${fmtNum(shippingRows, prefs.language)} ردیف)`
+            : `(${fmtNum(shippingRows, prefs.language)} rows)`
+          : undefined,
+      highlight: shippingPackings > 0 || shippingRows > 0 ? 'warning' : undefined,
     });
     metrics.push({
       label: isFa ? 'پکینگ‌های در دست بازرسی' : 'Under Inspection Packings',
-      value: summary.transitInspectionPackingsCount ?? 0,
+      value: inspectionPackings,
+      detail:
+        inspectionRows !== inspectionPackings && inspectionRows > 0
+          ? isFa
+            ? `(${fmtNum(inspectionRows, prefs.language)} ردیف)`
+            : `(${fmtNum(inspectionRows, prefs.language)} rows)`
+          : undefined,
     });
     if (summary.transitAmountSum) {
       metrics.push({ label: t.headers.amount, value: summary.transitAmountSum, highlight: 'accent' });
@@ -114,7 +177,7 @@ const SelectionSummaryBarInner: React.FC<SelectionSummaryBarProps> = ({
 
           <div className="flex flex-wrap items-center gap-x-5 gap-y-1.5">
             {metrics.map((m) => (
-              <div key={m.label} className="flex items-baseline gap-1.5 text-xs">
+              <div key={m.label} className="flex flex-wrap items-baseline gap-1.5 text-xs">
                 <span className="text-[var(--text-muted)]">{m.label}:</span>
                 <span
                   className={`font-bold tabular-nums ${
@@ -130,6 +193,11 @@ const SelectionSummaryBarInner: React.FC<SelectionSummaryBarProps> = ({
                   {fmtNum(m.value, prefs.language)}
                   {m.unit ? ` ${m.unit}` : ''}
                 </span>
+                {m.detail && (
+                  <span className="text-[11px] text-[var(--text-muted)] tabular-nums">
+                    {m.detail}
+                  </span>
+                )}
               </div>
             ))}
           </div>

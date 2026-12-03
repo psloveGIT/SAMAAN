@@ -16,11 +16,34 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.27.0';
-export const APP_BUILD_ID = '2026.06.16-1';
-export const APP_RELEASED_AT = '2026-06-16';
+export const APP_VERSION = '2.27.1';
+export const APP_BUILD_ID = '2026.06.17-1';
+export const APP_RELEASED_AT = '2026-06-17';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.27.1',
+    buildId: '2026.06.17-1',
+    releasedAt: '2026-06-17',
+    titleFa: 'بهینه‌سازی کامل فرم‌های عملیاتی و جستجو (+۲۵٬۰۰۰ رکورد)، رفع گیرکردن بارگذاری، حذف سقف انبارگردانی، محافظ ۵۰۰ برچسب و هم‌ترازی آمار داشبورد/در راه',
+    titleEn: 'Operational Forms & Search 25k+ Optimization, Zero Stuck Loading States, Uncapped Stocktake, 500-Label Batch Guard & Reconciled Dashboard/Transit Counters',
+    changesFa: [
+      'رفع کامل گیرکردن حالت «در حال بارگذاری...» در برآورد تجهیزات (MTO)، فرم جایگزینی (مرحله ۲ / بخش B) و سایر فرم‌های عملیاتی با ترکیب AbortSignal و تایم‌اوت در کلاینت API، نمایش خطای شفاف با دکمه «تلاش مجدد» و جداسازی کامل چرخه حیات انتخابگرها',
+      'حذف کامل ارسال ۲۱٬۷۷۵ ردیف جزئیات و تصاویر Base64 در بارگذاری اولیه فرم‌های MTO، جایگزینی، بالانس (BMR)، رسید مصرف (GCV)، حواله انبار (MIV)، ارجاع مازاد (SMR)، دعوتنامه OPI، صورتجلسه ورود به کارگاه و صورتجلسه OPI/MER همراه با بازیابی هدفمند ردیف‌های مرتبط هنگام ویرایش و پیش‌نمایش چاپ A4',
+      'ارتقای انتخابگر تجهیزات کلی (OpiGeneralPicker) به صفحه‌بندی و فیلتر واقعی سمت سرور با پشتیبانی از فیلترهای واجدشرایط‌بودن OPI و صورتجلسه ورود، و ارتقای جستجوی سراسری به صفحه‌بندی مستقل سمت سرور برای هر بخش (کلی، جزئیات و در راه) بدون سقف ۲۰۰ ردیفی',
+      'حذف کامل سقف مصنوعی ۱٬۰۰۰ ردیفی در انبارگردانی (Stocktake): صفحه‌بندی و فیلتر وضعیت سمت سرور روی تمام ۲۱٬۷۷۵+ قلم، نمایش دقیق پیشرفت کل پایگاه‌داده و ثبت گروهی اتمیک بر اساس فیلتر فعال در سرور و موتور آفلاین',
+      'بهینه‌سازی برچسب انبارش کالا (Storage Labels): جایگزینی دریافت تمام ردیف‌ها با انتخاب سبک صرفاً شناسه‌ها (allIds=true) و افزودن محافظ ایمنی چاپ A4 حداکثر ۵۰۰ برچسب در هر بخش همراه با انتخابگر بخش‌های متوالی و بازیابی هدفمند هر بخش',
+      'کش هوشمند مسیر تحلیلی /api/analytics بر اساس نسخه داده و یکسان‌سازی کامل شمارنده‌های محموله‌های در راه بین داشبورد و صفحه «در راه» با تفکیک شفاف «ردیف‌های رسیده»، «پکینگ‌های یکتای رسیده» و تعداد ردیف‌های فاقد شماره پکینگ',
+    ],
+    changesEn: [
+      'Eliminated stuck "Loading..." states in Material Estimation (MTO), Substitution (Step 2 / Section B), and all operational views via composed AbortSignal + timeout handling in the API transport, try/catch/finally guarantees, and inline Retry cards',
+      'Stopped embedding 21,775 Detailed rows, full General arrays, and Base64 thumbnails on mount across MTO, Substitution, BMR, GCV, MIV, SMR, OPI Invitation, Site Entry Minutes, and OPI Minutes/MER, backed by on-demand operational hydration for editing and A4 print preview',
+      'Upgraded OpiGeneralPicker to server-paginated GET /api/general with OPI/Site-Entry eligibility filters and upgraded Global Search from a hard 200-row cap to true per-scope server-side pagination with accurate totals',
+      'Removed the artificial 1,000-row Stocktake cap with full-dataset server pagination, server-side status filtering, accurate total progress summary, and atomic filter-based bulk status assignment across server and offline engines',
+      'Upgraded Storage Labels to lightweight allIds=true selection and added a 500-label-per-pass A4 batch print guard with sequential batch range selector and on-demand batch hydration',
+      'Added data-versioned /api/analytics caching and reconciled Dashboard vs. Transit counters transparently across arrived rows, unique non-empty packing lists, and rows missing packing numbers',
+    ],
+  },
   {
     version: '2.27.0',
     buildId: '2026.06.16-1',

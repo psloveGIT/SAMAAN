@@ -345,12 +345,14 @@ export class SamaanStore {
     version: number;
     counts: Record<CategoryGroupKey, Record<string, number>>;
   } | null = null;
+  private cachedAnalytics = new Map<string, { version: number; dayKey: string; payload: unknown }>();
 
   public invalidateDerivedCaches(): void {
     this.dataVersion += 1;
     this.cachedDetailedComputed = null;
     this.cachedChemicalAlerts = null;
     this.cachedCategoryCounts = null;
+    this.cachedAnalytics.clear();
   }
 
   public readonly dbFile: string;
@@ -1246,6 +1248,20 @@ export class SamaanStore {
     const counts = computeCategoryCounts(this.db);
     this.cachedCategoryCounts = { version: this.dataVersion, counts };
     return counts;
+  }
+
+  public getCachedAnalytics<T>(cacheKey: string, computeFn: () => T): T {
+    const dayKey = new Date().toISOString().slice(0, 10);
+    const existing = this.cachedAnalytics.get(cacheKey);
+    if (existing && existing.version === this.dataVersion && existing.dayKey === dayKey) {
+      return existing.payload as T;
+    }
+    const payload = computeFn();
+    if (this.cachedAnalytics.size > 24) {
+      this.cachedAnalytics.clear();
+    }
+    this.cachedAnalytics.set(cacheKey, { version: this.dataVersion, dayKey, payload });
+    return payload;
   }
 
   public exportSnapshot(): DatabaseSnapshot {

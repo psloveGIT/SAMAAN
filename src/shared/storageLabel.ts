@@ -210,3 +210,90 @@ export function chunkStorageLabelsToA4QuadPages<T>(
   }
   return pages;
 }
+
+export const MAX_LABELS_PER_PRINT_BATCH = 500;
+
+export interface StorageLabelBatchRange {
+  batchIndex: number;
+  startRowIndex: number;
+  endRowIndex: number; // exclusive
+  rowCount: number;
+  startLabel: number; // 1-based
+  endLabel: number; // 1-based inclusive
+  labelCount: number;
+  pageCount: number;
+}
+
+export interface StorageLabelBatchPlan {
+  totalRows: number;
+  copiesPerRow: number;
+  totalLabels: number;
+  maxLabelsPerBatch: number;
+  rowsPerBatch: number;
+  requiresBatching: boolean;
+  batches: StorageLabelBatchRange[];
+}
+
+/**
+ * Splits a large label selection into safe sequential print batches capped at `maxLabelsPerBatch` (default 500 labels = 125 A4 quad pages).
+ * Prevents main-thread / print-portal DOM freezes when users select thousands of rows (e.g. 21,775 items).
+ */
+export function computeStorageLabelBatches(
+  totalRows: number,
+  copiesPerRow = 1,
+  maxLabelsPerBatch = MAX_LABELS_PER_PRINT_BATCH,
+): StorageLabelBatchPlan {
+  const safeRows = Math.max(0, Math.floor(Number(totalRows) || 0));
+  const safeCopies = Math.max(1, Math.min(20, Math.floor(Number(copiesPerRow) || 1)));
+  const safeMax = Math.max(4, Math.floor(Number(maxLabelsPerBatch) || MAX_LABELS_PER_PRINT_BATCH));
+  const rowsPerBatch = Math.max(1, Math.floor(safeMax / safeCopies));
+  const totalLabels = safeRows * safeCopies;
+  const requiresBatching = totalLabels > safeMax;
+
+  const batches: StorageLabelBatchRange[] = [];
+  if (safeRows > 0) {
+    let batchIndex = 0;
+    for (let startRow = 0; startRow < safeRows; startRow += rowsPerBatch) {
+      const endRow = Math.min(safeRows, startRow + rowsPerBatch);
+      const rowCount = endRow - startRow;
+      const startLabel = startRow * safeCopies + 1;
+      const endLabel = endRow * safeCopies;
+      const labelCount = rowCount * safeCopies;
+      batches.push({
+        batchIndex,
+        startRowIndex: startRow,
+        endRowIndex: endRow,
+        rowCount,
+        startLabel,
+        endLabel,
+        labelCount,
+        pageCount: Math.ceil(labelCount / 4),
+      });
+      batchIndex += 1;
+    }
+  }
+
+  return {
+    totalRows: safeRows,
+    copiesPerRow: safeCopies,
+    totalLabels,
+    maxLabelsPerBatch: safeMax,
+    rowsPerBatch,
+    requiresBatching,
+    batches,
+  };
+}
+
+export function sliceIdsForStorageLabelBatch(
+  ids: readonly string[],
+  batchIndex: number,
+  copiesPerRow = 1,
+  maxLabelsPerBatch = MAX_LABELS_PER_PRINT_BATCH,
+): string[] {
+  const plan = computeStorageLabelBatches(ids.length, copiesPerRow, maxLabelsPerBatch);
+  if (plan.batches.length === 0) return [];
+  const clamped = Math.min(plan.batches.length - 1, Math.max(0, Math.floor(batchIndex || 0)));
+  const b = plan.batches[clamped];
+  return ids.slice(b.startRowIndex, b.endRowIndex);
+}
+

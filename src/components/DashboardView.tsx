@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -7,14 +7,17 @@ import {
   FlaskConical,
   PackageCheck,
   Plus,
+  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest } from '../lib/api.ts';
+import { apiRequest, isAbortError } from '../lib/api.ts';
 import { buildYearMonths, formatDisplayNumber, formatMonthLabel } from '../shared/jalali.ts';
 import { formatCountingUnit } from '../shared/normalizers.ts';
 import type {
   DetailedComputed,
   ExpiringChemicalNotice,
+  ReconciledTransitMetrics,
+  ReconciledTransitStatusMetric,
   SelectionFormulaSummary,
 } from '../shared/types.ts';
 import type { OpenOpiInvitationItem } from '../shared/opiInvitation.ts';
@@ -45,7 +48,10 @@ interface AnalyticsPayload {
     grossWeightTons?: number;
     netWeightTons?: number;
   };
-  transitByStatus: { status: string; count: number }[];
+  transitByStatus: Array<
+    Partial<ReconciledTransitStatusMetric> & { status: string; count: number }
+  >;
+  transitMetrics?: ReconciledTransitMetrics;
   openOpiInvitations?: OpenOpiInvitationItem[];
   byIsland: {
     name: string;
@@ -94,26 +100,73 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const isFa = prefs.language === 'fa';
   const [data, setData] = useState<AnalyticsPayload | null>(null);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [selectedYear, setSelectedYear] = useState<string>('');
   const byIslandList = useMemo(() => data?.byIsland || [], [data]);
   const islandPagination = useClientPagination(byIslandList, 25);
 
-  useEffect(() => {
-    setLoading(true);
-    apiRequest<AnalyticsPayload>(`/api/analytics?calendar=${prefs.calendar}`)
-      .then((res) => {
+  const loadAnalytics = useCallback(
+    async (signal?: AbortSignal) => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const res = await apiRequest<AnalyticsPayload>(
+          `/api/analytics?calendar=${prefs.calendar}`,
+          { signal },
+        );
+        if (signal?.aborted) return;
         setData(res);
         setSelectedYear((prev) => {
           if (prev && res.availableYears?.includes(prev)) return prev;
           return res.selectedYear || res.availableYears?.[0] || '';
         });
-      })
-      .catch(() => {})
-      .finally(() => setLoading(false));
-  }, [prefs.calendar, refreshSignal]);
+      } catch (err) {
+        if (isAbortError(err) || signal?.aborted) return;
+        setLoadError(
+          err instanceof Error && err.message
+            ? err.message
+            : isFa
+              ? 'خطا در بارگذاری داده‌های تحلیلی داشبورد'
+              : 'Failed to load dashboard analytics',
+        );
+      } finally {
+        if (!signal?.aborted) setLoading(false);
+      }
+    },
+    [prefs.calendar, isFa],
+  );
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    void loadAnalytics(ctrl.signal);
+    return () => ctrl.abort();
+  }, [loadAnalytics, refreshSignal]);
 
   const fmt = (n: number, maxFrac = 2) =>
     formatDisplayNumber(n, prefs.language, { maximumFractionDigits: maxFrac });
+
+  if (loadError && !data) {
+    return (
+      <div
+        data-testid="dashboard-error-card"
+        className="max-w-md mx-auto my-12 rounded-2xl border border-rose-500/35 bg-rose-500/8 p-6 text-center space-y-3"
+      >
+        <AlertTriangle className="w-7 h-7 mx-auto text-rose-500" />
+        <div className="text-sm font-bold text-rose-700 dark:text-rose-300">
+          {isFa ? 'خطا در بارگذاری داشبورد' : 'Could not load dashboard'}
+        </div>
+        <p className="text-xs text-[var(--text-secondary)]">{loadError}</p>
+        <button
+          type="button"
+          onClick={() => void loadAnalytics()}
+          className="h-9 px-4 rounded-xl bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5"
+        >
+          <RefreshCw className="w-3.5 h-3.5" />
+          <span>{isFa ? 'تلاش مجدد' : 'Retry'}</span>
+        </button>
+      </div>
+    );
+  }
 
   if (loading && !data) {
     return (
@@ -411,15 +464,32 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         {/* Right Stack: Transit Pipeline + Open OPI Invitations */}
         <div className="flex flex-col gap-5">
           {/* Transit Pipeline */}
-          <div className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] p-5 flex flex-col">
-            <div className="flex items-center justify-between gap-2 mb-4">
-              <h3 className="text-sm font-bold tracking-tight">
-                {isFa ? 'وضعیت محموله‌های در راه' : 'In-Transit Pipeline'}
-              </h3>
+          <div
+            data-testid="dashboard-transit-pipeline"
+            className="rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-[var(--shadow-card)] p-5 flex flex-col"
+          >
+            <div className="flex items-center justify-between gap-2 mb-3">
+              <div>
+                <h3 className="text-sm font-bold tracking-tight">
+                  {isFa ? 'وضعیت محموله‌های در راه' : 'In-Transit Pipeline'}
+                </h3>
+                {data.transitMetrics && data.transitMetrics.totalRows > 0 && (
+                  <p className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
+                    {isFa
+                      ? `کل: ${fmt(data.transitMetrics.totalRows)} ردیف · ${fmt(data.transitMetrics.totalUniquePackings)} پکینگ یکتا`
+                      : `Total: ${fmt(data.transitMetrics.totalRows)} rows · ${fmt(data.transitMetrics.totalUniquePackings)} unique packings`}
+                    {data.transitMetrics.totalMissingPackingNoCount > 0
+                      ? isFa
+                        ? ` (${fmt(data.transitMetrics.totalMissingPackingNoCount)} بدون شماره پکینگ)`
+                        : ` (${fmt(data.transitMetrics.totalMissingPackingNoCount)} without packing no.)`
+                      : ''}
+                  </p>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={() => onNavigate('transit')}
-                className="text-xs font-medium text-[var(--accent-primary)] hover:underline flex items-center gap-0.5"
+                className="text-xs font-medium text-[var(--accent-primary)] hover:underline flex items-center gap-0.5 shrink-0"
               >
                 <span>{isFa ? 'جزئیات' : 'Details'}</span>
                 <ArrowUpRight className="w-3.5 h-3.5" />
@@ -431,20 +501,40 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-subtle)]">
-                {data.transitByStatus.map((row) => (
-                  <div
-                    key={row.status}
-                    className="flex items-center justify-between py-2.5 first:pt-1 last:pb-1 text-xs"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <span className={`w-2 h-2 rounded-full shrink-0 ${getTransitStatusDot(row.status)}`} />
-                      <span className="font-medium text-[var(--text-secondary)] truncate">{row.status}</span>
+                {data.transitByStatus.map((row) => {
+                  const rowCount = row.rowCount ?? row.count;
+                  const uniquePackings = row.uniquePackingsCount;
+                  const missingPkg = row.missingPackingNoCount ?? 0;
+                  return (
+                    <div
+                      key={row.status}
+                      className="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1 text-xs"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${getTransitStatusDot(row.status)}`} />
+                        <span className="font-medium text-[var(--text-secondary)] truncate">{row.status}</span>
+                      </div>
+                      <div className="text-end shrink-0 tabular-nums">
+                        <div className="font-bold text-xs text-[var(--text-primary)]">
+                          {typeof uniquePackings === 'number'
+                            ? isFa
+                              ? `${fmt(rowCount)} ردیف · ${fmt(uniquePackings)} پکینگ یکتا`
+                              : `${fmt(rowCount)} rows · ${fmt(uniquePackings)} unique packings`
+                            : isFa
+                              ? `${fmt(rowCount)} ردیف`
+                              : `${fmt(rowCount)} rows`}
+                        </div>
+                        {missingPkg > 0 && (
+                          <div className="text-[10.5px] text-[var(--text-muted)]">
+                            {isFa
+                              ? `${fmt(missingPkg)} ردیف بدون شماره پکینگ`
+                              : `${fmt(missingPkg)} without packing no.`}
+                          </div>
+                        )}
+                      </div>
                     </div>
-                    <span className="font-bold text-sm text-[var(--text-primary)] tabular-nums">
-                      {fmt(row.count)}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </div>
