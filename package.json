@@ -1,7 +1,7 @@
 {
   "name": "react-example",
   "private": true,
-  "version": "2.27.1",
+  "version": "2.28.0",
   "type": "module",
   "scripts": {
     "dev": "tsx server.ts",
@@ -17,7 +17,6 @@
   "dependencies": {
     "@fontsource/plus-jakarta-sans": "^5.3.0",
     "@fontsource/vazirmatn": "^5.3.0",
-    "@google/genai": "^3.3.0",
     "@tailwindcss/vite": "^4.3.3",
     "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.19",

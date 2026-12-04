@@ -19,6 +19,7 @@ import {
   getMistralPublicStatus,
   MAX_TOOL_CALL_ITERATIONS,
   MistralServiceError,
+  normalizeThrownMistralError,
   runMistralToolLoop,
   testMistralConnection,
   transcribeAudioWithMistral,
@@ -126,7 +127,18 @@ import { formatGeneralDescriptionCase, inferGeneralDescription } from './src/sha
 import { inferSizeFromDescription } from './src/shared/sizeExtractor.ts';
 import { buildGcvHeaderAutoFill, checkGcvRowsCompatibility, combineGcvRemark, GCV_PURCHASE_BY_OPTIONS } from './src/shared/gcv.ts';
 import { buildDetailedMerDescription } from './src/shared/opiMinutes.ts';
-import { extractEquipmentOffline } from './src/shared/smartExtractor.ts';
+import {
+  decideDocumentExtractionRoute,
+  extractEquipmentOffline,
+  inferSpreadsheetColumnMappingLocally,
+  mapTextToFormFieldsLocally,
+  prepareSpreadsheetSample,
+  validateAndNormalizeVoiceFieldValues,
+  validateAudioPayload,
+  type CellConfidenceLevel,
+  type FieldSchemaDescriptor,
+  type SpreadsheetColumnMapping,
+} from './src/shared/smartExtractor.ts';
 import { getLocalVersionPayload } from './src/shared/appVersion.ts';
 import { computeOpenOpiInvitations } from './src/shared/opiInvitation.ts';
 import { analyzeImportDelta, hasRecordMeaningfulChanges } from './src/shared/importDelta.ts';
@@ -283,7 +295,19 @@ import type {
 
 dotenv.config();
 
-const PORT = Number(process.env.PORT || 3000);
+function resolveCliFlag(flagName: string): string | undefined {
+  const args = process.argv.slice(2);
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i];
+    if (arg === flagName && args[i + 1]) return args[i + 1];
+    if (arg.startsWith(`${flagName}=`)) return arg.slice(flagName.length + 1);
+  }
+  return undefined;
+}
+
+const cliPort = Number(resolveCliFlag('--port'));
+const PORT = Number.isFinite(cliPort) && cliPort > 0 ? cliPort : Number(process.env.PORT || 3000);
+const HOST = resolveCliFlag('--host') || '0.0.0.0';
 
 function reqLang(req: Request): Language {
   const h = String(req.headers['x-samaan-lang'] || '').toLowerCase();
@@ -694,7 +718,7 @@ async function startServer() {
     }),
   );
   app.use((_req, res, next) => {
-    res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
+    res.setHeader('Permissions-Policy', 'geolocation=(), camera=(self), microphone=(self)');
     next();
   });
 
@@ -10792,65 +10816,494 @@ async function startServer() {
     res.json(summary);
   });
 
-  // ---------------- AI SMART INTAKE (FILE / DOCUMENT SCAN / VOICE COMMANDS) ----------------
-  app.post('/api/ai/extract-equipment', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
-    const { target, mode, lang, mimeType, base64Data, textData } = req.body as {
+  // ---------------- AI SMART INTAKE (HYBRID SPREADSHEET / DOCUMENT OCR & VISION / DUAL-LAYER VOICE) ----------------
+  async function mapTranscriptToFieldsServer(params: {
+    transcript: string;
+    target: 'general' | 'detailed';
+    fieldSchema: FieldSchemaDescriptor[];
+    lang: Language;
+    calendar: CalendarMode;
+    route: 'voice' | 'text';
+  }) {
+    const cleanTranscript = String(params.transcript || '').trim().slice(0, 8000);
+    const boundedSchema = (Array.isArray(params.fieldSchema) ? params.fieldSchema : []).slice(0, 60);
+    const mistralCfg = getMistralConfig();
+    if (!mistralCfg.configured) {
+      return mapTextToFormFieldsLocally(cleanTranscript, boundedSchema, params.target, params.calendar);
+    }
+
+    try {
+      const schemaSummary = boundedSchema.map((f) => ({
+        key: f.key,
+        labelFa: f.labelFa,
+        labelEn: f.labelEn || f.key,
+        type: f.type || 'string',
+        options: Array.isArray(f.options) && f.options.length > 0 ? f.options.slice(0, 50) : undefined,
+      }));
+      const systemInstruction = `You are a precision Persian/English industrial power-plant warehouse form filler (SAMAAN).
+Given a spoken or typed Persian/English warehouse command and the active form's fieldSchema, map mentioned values into exact JSON keys from fieldSchema.
+Rules:
+1. Return ONLY a valid JSON object: { "fields": { "<key>": "<value or number>" }, "fieldConfidence": { "<key>": "high" | "medium" | "low" }, "warnings": ["..."] }.
+2. ONLY include keys that are explicitly mentioned or clearly implied in the command AND exist in fieldSchema. Never invent values.
+3. For type "date", return YYYY-MM-DD (convert Jalali/Persian dates such as 1404/03/15 or "امروز" to Gregorian YYYY-MM-DD, or keep exact YYYY/MM/DD if unsure).
+4. For type "plate", format Iranian license plates cleanly as "<region2digits> ایران <3digits> <PersianLetter> <2digits>" (e.g. "60 ایران 985 ع 14").
+5. For type "number" or "integer", return clean ASCII numbers without units or commas (e.g. 45000000).
+6. When "options" are provided for a field, prefer the closest canonical option from that list.
+7. For packageType in Persian mode, prefer Persian terms (صندوق چوبی، جعبه مشبک، پالت، باندل، کارتن، بشکه، کیسه، قرقره، فله، اسکید فلزی).`;
+
+      const chatRes = await callMistralChat({
+        messages: [
+          { role: 'system', content: systemInstruction },
+          {
+            role: 'user',
+            content: JSON.stringify({
+              target: params.target,
+              language: params.lang,
+              fieldSchema: schemaSummary,
+              command: cleanTranscript,
+            }),
+          },
+        ],
+        responseFormat: 'json_object',
+        temperature: 0.1,
+        timeoutMs: 35000,
+      });
+
+      const parsed = extractJsonFromMistralText<{
+        fields?: Record<string, unknown>;
+        fieldConfidence?: Record<string, CellConfidenceLevel>;
+        warnings?: string[];
+      }>(chatRes.content);
+
+      const normalized = validateAndNormalizeVoiceFieldValues(
+        parsed.fields && typeof parsed.fields === 'object' ? parsed.fields : {},
+        boundedSchema,
+        params.calendar,
+      );
+
+      // Merge AI confidence hints where valid
+      const mergedConfidence: Record<string, CellConfidenceLevel> = { ...normalized.fieldConfidence };
+      if (parsed.fieldConfidence && typeof parsed.fieldConfidence === 'object') {
+        for (const k of normalized.updatedKeys) {
+          const hint = parsed.fieldConfidence[k];
+          if (hint === 'high' || hint === 'medium' || hint === 'low') {
+            mergedConfidence[k] = hint;
+          }
+        }
+      }
+      const aiWarnings = Array.isArray(parsed.warnings)
+        ? parsed.warnings.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 6)
+        : [];
+
+      return {
+        transcript: cleanTranscript,
+        fields: normalized.fields,
+        fieldConfidence: mergedConfidence,
+        updatedKeys: normalized.updatedKeys,
+        warnings: [...aiWarnings, ...normalized.warnings],
+        engine: 'mistral' as const,
+        route: params.route,
+      };
+    } catch (err) {
+      const normalizedErr = normalizeThrownMistralError(err);
+      const localRes = mapTextToFormFieldsLocally(cleanTranscript, boundedSchema, params.target, params.calendar);
+      return {
+        ...localRes,
+        warnings: [
+          params.lang === 'en'
+            ? `Mistral AI unavailable (${normalizedErr.messageEn}); applied deterministic local mapper.`
+            : `عدم دسترسی موقت به Mistral AI (${normalizedErr.messageFa})؛ نگاشت با موتور محلی انجام شد.`,
+          ...localRes.warnings,
+        ],
+      };
+    }
+  }
+
+  app.post('/api/ai/text-to-fields', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
+    const { text, target, fieldSchema, lang, calendar } = req.body as {
+      text?: string;
       target?: 'general' | 'detailed';
-      mode?: 'file' | 'scan' | 'voice';
+      fieldSchema?: FieldSchemaDescriptor[];
       lang?: Language;
+      calendar?: CalendarMode;
+    };
+    const trimmed = String(text || '').trim();
+    if (!trimmed) {
+      res.status(400).json({ error: errMsg(req, 'متن دستور نمی‌تواند خالی باشد.', 'Command text cannot be empty.') });
+      return;
+    }
+    if (trimmed.length > 8000) {
+      res.status(413).json({ error: errMsg(req, 'طول متن دستور بیش از سقف مجاز است.', 'Command text exceeds maximum length.') });
+      return;
+    }
+    const safeTarget = target === 'detailed' ? 'detailed' : 'general';
+    const outLang: Language = lang === 'en' ? 'en' : 'fa';
+    const outCalendar: CalendarMode = calendar === 'gregorian' ? 'gregorian' : 'jalali';
+
+    const result = await mapTranscriptToFieldsServer({
+      transcript: trimmed,
+      target: safeTarget,
+      fieldSchema: Array.isArray(fieldSchema) ? fieldSchema : [],
+      lang: outLang,
+      calendar: outCalendar,
+      route: 'text',
+    });
+    res.json(result);
+  });
+
+  app.post('/api/ai/voice-to-fields', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
+    const { audioBase64, mimeType, filename, target, fieldSchema, lang, calendar, fallbackTranscript } = req.body as {
+      audioBase64?: string;
+      mimeType?: string;
+      filename?: string;
+      target?: 'general' | 'detailed';
+      fieldSchema?: FieldSchemaDescriptor[];
+      lang?: Language;
+      calendar?: CalendarMode;
+      fallbackTranscript?: string;
+    };
+
+    const audioCheck = validateAudioPayload({ base64Data: audioBase64, mimeType });
+    if (!audioCheck.ok) {
+      res.status(audioCheck.status).json({
+        error: errMsg(req, audioCheck.errorFa, audioCheck.errorEn),
+        code: audioCheck.code,
+      });
+      return;
+    }
+
+    const safeTarget = target === 'detailed' ? 'detailed' : 'general';
+    const outLang: Language = lang === 'en' ? 'en' : 'fa';
+    const outCalendar: CalendarMode = calendar === 'gregorian' ? 'gregorian' : 'jalali';
+    const safeSchema = Array.isArray(fieldSchema) ? fieldSchema : [];
+    const mistralCfg = getMistralConfig();
+
+    if (!mistralCfg.configured) {
+      const fb = String(fallbackTranscript || '').trim();
+      if (fb) {
+        const localRes = mapTextToFormFieldsLocally(fb, safeSchema, safeTarget, outCalendar);
+        res.json(localRes);
+        return;
+      }
+      res.json({
+        transcript: '',
+        fields: {},
+        fieldConfidence: {},
+        updatedKeys: [],
+        warnings: [
+          outLang === 'en'
+            ? 'MISTRAL_API_KEY is not configured on the server. Use the text command box or browser dictation (Layer B), or configure MISTRAL_API_KEY for server-side voice transcription.'
+            : 'کلید MISTRAL_API_KEY در سرور تنظیم نشده است. برای تبدیل گفتار ضبط‌شده به فیلدهای فرم، کلید Mistral را در سرور تنظیم کنید یا از دستور متنی / دیکته سریع مرورگر (لایه دوم) استفاده نمایید.',
+        ],
+        engine: 'local',
+        route: 'local',
+      });
+      return;
+    }
+
+    try {
+      const audioBuffer = Buffer.from(audioCheck.cleanBase64, 'base64');
+      const transcription = await transcribeAudioWithMistral({
+        audioBuffer,
+        mimeType: audioCheck.normalizedMime,
+        filename: typeof filename === 'string' ? filename : undefined,
+        language: outLang,
+      });
+      const recognizedText = String(transcription.text || '').trim();
+      if (!recognizedText) {
+        res.json({
+          transcript: '',
+          fields: {},
+          fieldConfidence: {},
+          updatedKeys: [],
+          warnings: [
+            outLang === 'en'
+              ? 'No clear speech was detected in the recording. Please speak closer to the microphone and retry.'
+              : 'گفتار واضحی در فایل صوتی تشخیص داده نشد. لطفاً نزدیک‌تر به میکروفن صحبت کرده و دوباره تلاش کنید.',
+          ],
+          engine: 'mistral',
+          route: 'voice',
+        });
+        return;
+      }
+
+      const mapped = await mapTranscriptToFieldsServer({
+        transcript: recognizedText,
+        target: safeTarget,
+        fieldSchema: safeSchema,
+        lang: outLang,
+        calendar: outCalendar,
+        route: 'voice',
+      });
+      res.json({
+        ...mapped,
+        transcript: recognizedText,
+        route: 'voice',
+      });
+    } catch (err) {
+      const normalizedErr = normalizeThrownMistralError(err);
+      const fb = String(fallbackTranscript || '').trim();
+      if (fb) {
+        const localRes = mapTextToFormFieldsLocally(fb, safeSchema, safeTarget, outCalendar);
+        res.json({
+          ...localRes,
+          warnings: [
+            outLang === 'en'
+              ? `Voice transcription fallback (${normalizedErr.messageEn}).`
+              : `خطا در سرویس صوتی Mistral (${normalizedErr.messageFa})؛ از متن جایگزین استفاده شد.`,
+            ...localRes.warnings,
+          ],
+        });
+        return;
+      }
+      res.status(normalizedErr.status >= 400 && normalizedErr.status < 600 ? normalizedErr.status : 502).json({
+        error: errMsg(req, normalizedErr.messageFa, normalizedErr.messageEn),
+        code: normalizedErr.code,
+      });
+    }
+  });
+
+  app.post('/api/ai/extract-equipment', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
+    const { target, mode, lang, calendar, mimeType, base64Data, textData, sampleMatrix, sheetName } = req.body as {
+      target?: 'general' | 'detailed';
+      mode?: 'file' | 'scan' | 'voice' | 'spreadsheet_map';
+      lang?: Language;
+      calendar?: CalendarMode;
       mimeType?: string;
       base64Data?: string;
       textData?: string;
+      sampleMatrix?: string[][];
+      sheetName?: string;
     };
 
     if (!target || (target !== 'general' && target !== 'detailed')) {
       res.status(400).json({ error: errMsg(req, 'بخش هدف نامعتبر است', 'Invalid target scope') });
       return;
     }
-    if (!base64Data && !textData) {
-      res.status(400).json({ error: errMsg(req, 'داده‌ای برای تحلیل ارسال نشده است', 'No input data provided for extraction') });
-      return;
+
+    const outLang: Language = lang === 'en' ? 'en' : 'fa';
+    const outCalendar: CalendarMode = calendar === 'gregorian' ? 'gregorian' : 'jalali';
+    const mistralCfg = getMistralConfig();
+
+    // ---- HYBRID SPREADSHEET COLUMN MAPPING MODE (handles arbitrary supplier headers across 100% of rows) ----
+    if (mode === 'spreadsheet_map') {
+      if (!Array.isArray(sampleMatrix) || sampleMatrix.length === 0) {
+        res.status(400).json({
+          error: errMsg(req, 'نمونه ردیف‌های شیت ارسال نشده است.', 'No spreadsheet sample rows were provided.'),
+        });
+        return;
+      }
+      const boundedSample = prepareSpreadsheetSample(sampleMatrix, 18, 35);
+      const localFallbackMap = inferSpreadsheetColumnMappingLocally(boundedSample, target);
+
+      if (!mistralCfg.configured) {
+        res.json({
+          columnMapping: localFallbackMap,
+          engine: 'local',
+          route: 'spreadsheet_hybrid',
+        });
+        return;
+      }
+
+      try {
+        const targetFieldKeys =
+          target === 'general'
+            ? [
+                'packingListNo',
+                'packageNo',
+                'packageType',
+                'itemCount',
+                'itemDescription',
+                'grossWeight',
+                'netWeight',
+                'lengthCm',
+                'widthCm',
+                'heightCm',
+                'dimensionsCombined',
+                'supplier',
+                'dispatchLocation',
+                'arrivalDate',
+                'releaseNo',
+                'billOfLadingNo',
+                'vehicleNo',
+                'driverName',
+                'island',
+                'system',
+                'subSystem',
+                'unit',
+              ]
+            : [
+                'shipmentNo',
+                'packageNo',
+                'itemNo',
+                'description',
+                'generalDescription',
+                'itemCode',
+                'mtoRef',
+                'size',
+                'packingQty',
+                'actualQty',
+                'damagedQty',
+                'countingUnit',
+                'notes',
+                'productionDate',
+                'expirationDate',
+              ];
+
+        const mapPrompt = `You are an expert industrial power-plant packing list spreadsheet parser.
+Given the first rows of an arbitrary supplier Excel/CSV sheet (indexed 0..N-1), identify:
+1. "headerRowIndex": 0-based index of the table header row in sampleMatrix.
+2. "columnMap": object mapping canonical field keys ONLY from [${targetFieldKeys.join(', ')}] to 0-based column integer indices. Omit fields not present in the table.
+3. "generalMetadata": object extracting any sheet-level metadata found in title/header rows ABOVE headerRowIndex (keys: packingListNo, supplier, dispatchLocation, arrivalDate, releaseNo, billOfLadingNo, island, system, subSystem, unit).
+4. "confidenceByField": object mapping each mapped key to "high" | "medium" | "low".
+5. "warnings": array of concise ${outLang === 'en' ? 'English' : 'Persian'} warnings for ambiguous/missing columns.
+Return ONLY valid JSON.`;
+
+        const chatRes = await callMistralChat({
+          messages: [
+            { role: 'system', content: mapPrompt },
+            {
+              role: 'user',
+              content: JSON.stringify({
+                target,
+                sheetName: String(sheetName || 'Sheet1').slice(0, 80),
+                sampleMatrix: boundedSample,
+              }),
+            },
+          ],
+          responseFormat: 'json_object',
+          temperature: 0.05,
+          timeoutMs: 35000,
+        });
+
+        const parsed = extractJsonFromMistralText<Partial<SpreadsheetColumnMapping>>(chatRes.content);
+        const maxCols = Math.max(...boundedSample.map((r) => r.length), 1);
+        const safeHeaderIdx =
+          typeof parsed.headerRowIndex === 'number' &&
+          Number.isInteger(parsed.headerRowIndex) &&
+          parsed.headerRowIndex >= 0 &&
+          parsed.headerRowIndex < boundedSample.length
+            ? parsed.headerRowIndex
+            : localFallbackMap.headerRowIndex;
+
+        const safeColMap: Record<string, number> = {};
+        if (parsed.columnMap && typeof parsed.columnMap === 'object') {
+          for (const [k, v] of Object.entries(parsed.columnMap)) {
+            if (!targetFieldKeys.includes(k)) continue;
+            const colIdx = Number(v);
+            if (Number.isInteger(colIdx) && colIdx >= 0 && colIdx < maxCols) {
+              safeColMap[k] = colIdx;
+            }
+          }
+        }
+
+        // If AI returned an empty map, fall back to deterministic local map
+        const finalColMap = Object.keys(safeColMap).length > 0 ? safeColMap : localFallbackMap.columnMap;
+        const safeMeta: Record<string, string> = { ...(localFallbackMap.generalMetadata || {}) };
+        if (parsed.generalMetadata && typeof parsed.generalMetadata === 'object') {
+          for (const [k, v] of Object.entries(parsed.generalMetadata)) {
+            const sv = String(v ?? '').trim();
+            if (sv) safeMeta[k] = sv;
+          }
+        }
+        const safeConf: Record<string, CellConfidenceLevel> = {};
+        if (parsed.confidenceByField && typeof parsed.confidenceByField === 'object') {
+          for (const [k, v] of Object.entries(parsed.confidenceByField)) {
+            if (v === 'high' || v === 'medium' || v === 'low') safeConf[k] = v;
+          }
+        }
+
+        const columnMapping: SpreadsheetColumnMapping = {
+          headerRowIndex: safeHeaderIdx,
+          columnMap: finalColMap,
+          generalMetadata: safeMeta,
+          confidenceByField: safeConf,
+          warnings: Array.isArray(parsed.warnings)
+            ? parsed.warnings.map((w) => String(w || '').trim()).filter(Boolean).slice(0, 8)
+            : [],
+        };
+
+        res.json({
+          columnMapping,
+          engine: 'mistral',
+          route: 'spreadsheet_hybrid',
+        });
+        return;
+      } catch (err) {
+        const normalizedErr = normalizeThrownMistralError(err);
+        res.json({
+          columnMapping: {
+            ...localFallbackMap,
+            warnings: [
+              outLang === 'en'
+                ? `Mistral column mapping unavailable (${normalizedErr.messageEn}); used local heuristic mapper.`
+                : `خطا در نگاشت هوشمند Mistral (${normalizedErr.messageFa})؛ نگاشت با موتور محلی انجام شد.`,
+              ...(localFallbackMap.warnings || []),
+            ],
+          },
+          engine: 'local',
+          route: 'spreadsheet_hybrid',
+        });
+        return;
+      }
     }
-    if (base64Data && base64Data.length > 22_000_000) {
-      res.status(413).json({
-        error: errMsg(
-          req,
-          'حجم فایل ارسالی بیش از سقف مجاز (۱۵ مگابایت) است.',
-          'Uploaded file payload exceeds the 15MB limit.',
-        ),
+
+    // ---- STRICT MIME & PAYLOAD VALIDATION + SCANNED PDF vs. IMAGE ROUTING GUARDRAIL ----
+    const decision = decideDocumentExtractionRoute({ mimeType, base64Data, textData, mode });
+    if (!decision.ok) {
+      res.status(decision.status).json({
+        error: errMsg(req, decision.errorFa, decision.errorEn),
+        code: decision.code,
       });
       return;
     }
 
-    const mistralCfg = getMistralConfig();
     if (!mistralCfg.configured) {
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
-        textData,
+        textData: decision.extractedText || textData,
         base64Data,
-        mimeType,
+        mimeType: decision.normalizedMime,
+        calendar: outCalendar,
       });
-      res.json({ result: offlineResult, engine: 'local' });
+      res.json({
+        result: { ...offlineResult, engine: 'local', route: 'local' },
+        engine: 'local',
+        route: 'local',
+      });
       return;
     }
 
     try {
-      const outLang = lang === 'en' ? 'en' : 'fa';
       const systemInstruction =
         target === 'general'
-          ? `You are a warehouse data-entry extraction assistant for an industrial power-plant warehouse system (SAMAAN). Return ONLY a valid JSON object matching { "header": { "packingListNo", "arrivalDate", "supplier", "dispatchLocation", "employerEntryMinutesNo", "mapnaEntryMinutesNo", "releaseNo", "releaseDate", "billOfLadingNo", "vehicleNo", "weighbridgeWeight", "freightCost", "driverName", "opiInvitationNo", "opiInvitationDate", "island", "system", "subSystem", "unit" }, "packages": [{ "packageNo", "packageType", "itemCount", "itemDescription", "grossWeight", "netWeight", "lengthCm", "widthCm", "heightCm" }], "transcript": "" }. Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions must be numeric in meters. Vehicle license plate should follow Iranian plate text like "60 ایران 985 ع 14" when recognizable. For packageType, use ${outLang === 'fa' ? 'strictly Persian terms (e.g. صندوق چوبی, جعبه مشبک, پالت, باندل, کارتن)' : 'strictly English terms (e.g. Wooden Box, Crate, Pallet, Bundle, Carton)'}.`
-          : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Return ONLY a valid JSON object matching { "shipmentNo": "", "packageNo": "", "transcript": "", "items": [{ "itemNo", "generalDescription", "description", "size", "itemCode", "mtoRef", "packingQty", "actualQty", "damagedQty", "countingUnit", "notes" }] }. Omit or leave empty fields not present rather than guessing fake IDs.`;
+          ? `You are a warehouse data-entry extraction assistant for an industrial power-plant warehouse system (SAMAAN). Return ONLY a valid JSON object matching:
+{
+  "header": { "packingListNo", "arrivalDate", "supplier", "dispatchLocation", "employerEntryMinutesNo", "mapnaEntryMinutesNo", "releaseNo", "releaseDate", "billOfLadingNo", "vehicleNo", "weighbridgeWeight", "freightCost", "driverName", "opiInvitationNo", "opiInvitationDate", "island", "system", "subSystem", "unit" },
+  "packages": [{ "packageNo", "packageType", "itemCount", "itemDescription", "grossWeight", "netWeight", "lengthCm", "widthCm", "heightCm", "confidence": { "<field>": "high"|"medium"|"low" }, "warnings": ["..."] }],
+  "confidenceByField": { "<headerField>": "high"|"medium"|"low" },
+  "warnings": ["..."],
+  "transcript": ""
+}
+Rules: Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions (lengthCm, widthCm, heightCm) must be numeric in METERS (convert cm/mm to meters and note in warnings). Vehicle license plate should follow Iranian format like "60 ایران 985 ع 14" when recognizable. For packageType, use ${outLang === 'fa' ? 'strictly Persian terms (صندوق چوبی, جعبه مشبک, پالت, باندل, کارتن, بشکه, کیسه, قرقره, فله, اسکید فلزی)' : 'strictly English terms (Wooden Box, Crate, Pallet, Bundle, Carton, Drum, Bag, Reel, Loose, Steel Skid)'}. Mark any inferred or unclear cells with confidence "low" or "medium" and add concise ${outLang === 'fa' ? 'Persian' : 'English'} warnings.`
+          : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Return ONLY a valid JSON object matching:
+{
+  "shipmentNo": "", "packageNo": "", "transcript": "",
+  "confidenceByField": { "shipmentNo": "high"|"medium"|"low", "packageNo": "high"|"medium"|"low" },
+  "warnings": ["..."],
+  "items": [{ "itemNo", "generalDescription", "description", "size", "itemCode", "mtoRef", "packingQty", "actualQty", "damagedQty", "countingUnit", "notes", "confidence": { "<field>": "high"|"medium"|"low" }, "warnings": ["..."] }]
+}
+Omit or leave empty fields not present rather than guessing fake IDs. Mark inferred or unclear values with confidence "medium" or "low".`;
 
-      const cleanMime = String(mimeType || '').split(';')[0].trim().toLowerCase();
       let rawModelText = '';
       let transcriptText = '';
 
-      if (base64Data && (mode === 'voice' || cleanMime.startsWith('audio/'))) {
+      if (decision.route === 'voice' && base64Data) {
         const audioBuffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ''), 'base64');
         const transcription = await transcribeAudioWithMistral({
           audioBuffer,
-          mimeType: cleanMime || 'audio/webm',
+          mimeType: decision.normalizedMime,
           language: outLang,
         });
         transcriptText = transcription.text;
@@ -10866,16 +11319,18 @@ async function startServer() {
           temperature: 0.1,
         });
         rawModelText = chatRes.content;
-      } else if (base64Data && cleanMime.startsWith('image/')) {
+      } else if (decision.route === 'vision' && base64Data) {
+        // Strictly raster images (image/png, image/jpeg, image/webp) — NEVER PDFs!
         const visionRes = await callMistralVision({
           systemInstruction,
-          images: [{ mimeType: cleanMime, base64Data }],
-          prompt: `Analyze the attached warehouse packing list / equipment document image and return structured ${target} fields strictly as JSON.`,
+          images: [{ mimeType: decision.normalizedMime, base64Data }],
+          prompt: `Analyze the attached industrial power-plant packing list / equipment document photo and return structured ${target} fields strictly as JSON.`,
           responseFormat: 'json_object',
           temperature: 0.1,
         });
         rawModelText = visionRes.content;
-      } else if (base64Data && cleanMime === 'application/pdf') {
+      } else if (decision.route === 'pdf_ocr' && base64Data) {
+        // Scanned PDF guardrail: ALWAYS use Mistral OCR (/v1/ocr), NEVER image_url on Vision!
         const ocrRes = await callMistralOcr({
           mimeType: 'application/pdf',
           base64Data,
@@ -10886,7 +11341,7 @@ async function startServer() {
             { role: 'system', content: systemInstruction },
             {
               role: 'user',
-              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this OCR document text:\n${extractedDocText}`,
+              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this Mistral OCR markdown/table output of a scanned PDF:\n${extractedDocText}`,
             },
           ],
           responseFormat: 'json_object',
@@ -10894,13 +11349,14 @@ async function startServer() {
         });
         rawModelText = chatRes.content;
       } else {
-        const boundedText = String(textData || '').slice(0, 48000);
+        // pdf_text or plain text/CSV
+        const boundedText = String(decision.extractedText || textData || '').slice(0, 48000);
         const chatRes = await callMistralChat({
           messages: [
             { role: 'system', content: systemInstruction },
             {
               role: 'user',
-              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this content:\n${boundedText}`,
+              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this ${decision.route === 'pdf_text' ? 'PDF text' : 'document'} content:\n${boundedText}`,
             },
           ],
           responseFormat: 'json_object',
@@ -10911,6 +11367,10 @@ async function startServer() {
 
       const parsed = extractJsonFromMistralText<{
         transcript?: string;
+        header?: Record<string, unknown>;
+        packages?: Array<Record<string, unknown>>;
+        warnings?: string[];
+        confidenceByField?: Record<string, CellConfidenceLevel>;
         items?: Array<{
           description?: string;
           generalDescription?: string;
@@ -10939,16 +11399,40 @@ async function startServer() {
           };
         });
       }
-      res.json({ result: parsed, engine: 'mistral' });
-    } catch {
+
+      res.json({
+        result: {
+          ...parsed,
+          engine: 'mistral',
+          route: decision.route,
+        },
+        engine: 'mistral',
+        route: decision.route,
+      });
+    } catch (err) {
+      const normalizedErr = normalizeThrownMistralError(err);
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
-        textData,
+        textData: decision.extractedText || textData,
         base64Data,
-        mimeType,
+        mimeType: decision.normalizedMime,
+        calendar: outCalendar,
       });
-      res.json({ result: offlineResult, engine: 'local' });
+      const fallbackWarn =
+        outLang === 'en'
+          ? `Mistral AI unavailable (${normalizedErr.messageEn}); fell back to deterministic local extractor.`
+          : `سرویس Mistral AI موقتاً در دسترس نبود (${normalizedErr.messageFa})؛ استخراج با موتور محلی انجام شد.`;
+      res.json({
+        result: {
+          ...offlineResult,
+          engine: 'local',
+          route: 'local',
+          warnings: [fallbackWarn, ...(offlineResult.warnings || [])],
+        },
+        engine: 'local',
+        route: 'local',
+      });
     }
   });
 
@@ -11947,8 +12431,8 @@ self.addEventListener('activate', (event) => {
     }
   }
 
-  httpServer.listen(PORT, '0.0.0.0', () => {
-    console.log(`SAMAAN server running at http://0.0.0.0:${PORT}`);
+  httpServer.listen(PORT, HOST, () => {
+    console.log(`SAMAAN server running at http://${HOST}:${PORT}`);
   });
 
   // Graceful shutdown for Docker / systemd container stops

@@ -602,3 +602,52 @@ export async function testAdminAiConnection(): Promise<AdminAiTestResponse> {
     body: JSON.stringify({}),
   });
 }
+
+export async function requestSpreadsheetColumnMapping(payload: {
+  target: 'general' | 'detailed';
+  sampleMatrix: string[][];
+  sheetName?: string;
+  lang?: 'fa' | 'en';
+}): Promise<{
+  columnMapping: import('../shared/smartExtractor.ts').SpreadsheetColumnMapping;
+  engine: 'mistral' | 'local';
+  route: 'spreadsheet_hybrid';
+}> {
+  return apiRequest('/api/ai/extract-equipment', {
+    method: 'POST',
+    body: JSON.stringify({
+      mode: 'spreadsheet_map',
+      ...payload,
+    }),
+  });
+}
+
+export async function postVoiceToFields(payload: {
+  audioBase64: string;
+  mimeType: string;
+  filename?: string;
+  target: 'general' | 'detailed';
+  fieldSchema: import('../shared/smartExtractor.ts').FieldSchemaDescriptor[];
+  lang?: 'fa' | 'en';
+  calendar?: 'jalali' | 'gregorian';
+  fallbackTranscript?: string;
+}): Promise<import('../shared/smartExtractor.ts').VoiceToFieldsResult> {
+  return apiRequest('/api/ai/voice-to-fields', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function postTextToFields(payload: {
+  text: string;
+  target: 'general' | 'detailed';
+  fieldSchema: import('../shared/smartExtractor.ts').FieldSchemaDescriptor[];
+  lang?: 'fa' | 'en';
+  calendar?: 'jalali' | 'gregorian';
+}): Promise<import('../shared/smartExtractor.ts').VoiceToFieldsResult> {
+  return apiRequest('/api/ai/text-to-fields', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+

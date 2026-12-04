@@ -16,11 +16,34 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.27.1';
-export const APP_BUILD_ID = '2026.06.17-1';
-export const APP_RELEASED_AT = '2026-06-17';
+export const APP_VERSION = '2.28.0';
+export const APP_BUILD_ID = '2026.06.18-1';
+export const APP_RELEASED_AT = '2026-06-18';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.28.0',
+    buildId: '2026.06.18-1',
+    releasedAt: '2026-06-18',
+    titleFa: 'جایگزینی کامل هوش مصنوعی با Mistral AI، دستیار هوشمند با اجرای ابزارهای پایگاه‌داده، ورود هوشمند پکینگ لیست (Excel/OCR/Vision) و فرمان صوتی دولایه فارسی',
+    titleEn: 'Full Mistral AI Migration, Tool-Calling Warehouse Assistant, Universal Smart Packing/OCR/Vision Intake & Dual-Layer Persian Voice-to-Form',
+    changesFa: [
+      'حذف کامل ادغام ناسازگار Google Gemini و پیاده‌سازی سرویس یکپارچه سمت سرور Mistral AI (بدون وابستگی SDK شکننده) با پشتیبانی از MISTRAL_API_KEY، MISTRAL_BASE_URL و مدل‌های Chat، Vision، Audio و OCR همراه با تایم‌اوت امن و خطایابی شفاف فارسی',
+      'ارتقای دستیار هوشمند انبار (AiAssistantDrawer) به حلقه فراخوانی ابزارهای پایگاه‌داده در Mistral AI (با سقف ایمن ۴ مرحله) برای پاسخ‌گویی دقیق بر اساس داده‌های واقعی انبار، نشانگر زنده موتور فعال («Mistral AI» در برابر «موتور محلی») و دکمه «تلاش مجدد» هنگام خطا',
+      'افزودن کارت «وضعیت و آزمون اتصال Mistral AI» ویژه مدیر ارشد (Superuser) در صفحه کاربران و حسابرسی با نمایش مدل‌های فعال، نشانی سرور و دکمه تست زنده اتصال به همراه زمان پاسخ‌گویی',
+      'بازطراحی کامل ورود هوشمند اسناد و پکینگ لیست (SmartIntakeModal): راهبرد هیبریدی برای فایل‌های اکسل/CSV با سرستون‌های دلخواه تامین‌کنندگان (استخراج ۱۰۰٪ ردیف‌ها بدون محدودیت توکن)، تفکیک ایمن PDF اسکن‌شده از طریق Mistral OCR در برابر تصاویر رستر با Mistral Vision، و جدول پیش‌نمایش و ویرایش اجباری RTL با نشانگرهای اطمینان پیش از ثبت',
+      'پیاده‌سازی فرمان صوتی و متنی دولایه فارسی در فرم ثبت پکینگ و پنجره ورود هوشمند: لایه ۱ (ضبط صدای سازگار با آیفون Safari و دسکتاپ با تایمر ۶۰ ثانیه‌ای و تبدیل گفتار سرور) و لایه ۲ (دیکته سریع مرورگر و کادر دستور متنی طبیعی فارسی) همراه با نمایش متن تشخیص‌داده‌شده، هایلایت رنگی فیلدهای تکمیل‌شده و دکمه «بازگردانی» (Undo)',
+      'پاک‌سازی وابستگی بلااستفاده @google/genai از package.json و حفظ کامل سازگاری موتور محلی/آفلاین بدون هیچ‌گونه تغییر در ساختار جداول PostgreSQL',
+    ],
+    changesEn: [
+      'Replaced the broken Google Gemini integration with a unified zero-SDK server-side Mistral AI REST client configured via MISTRAL_API_KEY, MISTRAL_BASE_URL, and Chat/Vision/Audio/OCR models with strict timeouts and sanitized bilingual errors',
+      'Upgraded the AI Warehouse Assistant (AiAssistantDrawer) with Mistral tool-calling over live warehouse query tools (4-step cap), live engine badge ("Mistral AI" vs. "Local Engine"), and inline Retry on errors',
+      'Added a Superuser-only Mistral AI Status & Live Connection Test card in Users & Audit mirroring SMTP diagnostics with latency and active model visibility',
+      'Rebuilt Universal Smart Packing & Document Intake: hybrid column-mapping strategy for arbitrary supplier Excel/CSV files (100% deterministic row extraction without token truncation), strict Scanned-PDF Mistral OCR vs. raster image Mistral Vision routing, and mandatory editable RTL Preview & Validation Table with confidence badges before applying',
+      'Implemented Dual-Layer Persian Voice-to-Form in Packing Wizard & Smart Intake: Layer A cross-device MediaRecorder (iPhone Safari & desktop, 60s timer) routed to /api/ai/voice-to-fields and Layer B browser dictation + natural-language command box routed to /api/ai/text-to-fields, with recognized transcript display, highlighted auto-filled fields, and one-click Undo',
+      'Removed unused @google/genai dependency from package.json and maintained full offline local engine parity with zero PostgreSQL schema changes',
+    ],
+  },
   {
     version: '2.27.1',
     buildId: '2026.06.17-1',

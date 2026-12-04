@@ -237,7 +237,7 @@ test('5. Storage Label 500-label A4 print batch guard splits 21,775 rows cleanly
   assert.equal(batch2Ids[124], 'id-250');
 });
 
-test('6. Unified release version 2.27.1 parity across package.json, appVersion.ts, and public/app-version.json', () => {
+test('6. Unified release version parity across package.json, appVersion.ts, and public/app-version.json', () => {
   const rootDir = process.cwd();
   const pkg = JSON.parse(fs.readFileSync(path.join(rootDir, 'package.json'), 'utf8')) as { version: string };
   const pub = JSON.parse(fs.readFileSync(path.join(rootDir, 'public/app-version.json'), 'utf8')) as {
@@ -246,12 +246,12 @@ test('6. Unified release version 2.27.1 parity across package.json, appVersion.t
     latestRelease?: { version: string; titleFa: string; titleEn: string; changesFa: string[]; changesEn: string[] };
   };
 
-  assert.equal(APP_VERSION, '2.27.1');
-  assert.equal(pkg.version, '2.27.1');
-  assert.equal(pub.version, '2.27.1');
+  assert.equal(pkg.version, APP_VERSION);
+  assert.equal(pub.version, APP_VERSION);
   assert.equal(pub.buildId, APP_BUILD_ID);
-  assert.ok(APP_CHANGELOG.length > 0 && APP_CHANGELOG[0].version === '2.27.1');
-  assert.equal(pub.latestRelease?.version, '2.27.1');
+  assert.ok(APP_CHANGELOG.length > 0 && APP_CHANGELOG[0].version === APP_VERSION);
+  assert.ok(APP_CHANGELOG.some((r) => r.version === '2.27.1'));
+  assert.equal(pub.latestRelease?.version, APP_VERSION);
   assert.ok(Boolean(pub.latestRelease?.titleFa?.trim()));
   assert.ok(Boolean(pub.latestRelease?.titleEn?.trim()));
   assert.ok((pub.latestRelease?.changesFa?.length || 0) >= 4);

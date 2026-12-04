@@ -80,7 +80,14 @@ import {
   parseCustomFiltersParam,
   parsePackingNosParam,
 } from '../shared/customFilters.ts';
-import { extractEquipmentOffline } from '../shared/smartExtractor.ts';
+import {
+  extractEquipmentOffline,
+  inferSpreadsheetColumnMappingLocally,
+  mapTextToFormFieldsLocally,
+  prepareSpreadsheetSample,
+  validateAudioPayload,
+  type FieldSchemaDescriptor,
+} from '../shared/smartExtractor.ts';
 import { getLocalVersionPayload } from '../shared/appVersion.ts';
 import { computeOpenOpiInvitations } from '../shared/opiInvitation.ts';
 import { analyzeImportDelta, hasRecordMeaningfulChanges } from '../shared/importDelta.ts';
@@ -8509,7 +8516,16 @@ async function handleStaticApiRequestInner<T>(
   if (pathname === '/api/ai/extract-equipment' && method === 'POST') {
     requireAuth(['admin', 'operator']);
     const target = (body.target as 'general' | 'detailed') || 'general';
-    const mode = (body.mode as 'file' | 'scan' | 'voice') || 'voice';
+    const mode = (body.mode as 'file' | 'scan' | 'voice' | 'spreadsheet_map') || 'voice';
+    if (mode === 'spreadsheet_map') {
+      const sampleMatrix = Array.isArray(body.sampleMatrix) ? (body.sampleMatrix as string[][]) : [];
+      if (sampleMatrix.length === 0) {
+        throw new StaticEngineError(errMsg('نمونه ردیف‌های شیت ارسال نشده است.', 'No spreadsheet sample rows provided.'), 400);
+      }
+      const bounded = prepareSpreadsheetSample(sampleMatrix, 18, 35);
+      const columnMapping = inferSpreadsheetColumnMappingLocally(bounded, target);
+      return { columnMapping, engine: 'local', route: 'spreadsheet_hybrid' } as T;
+    }
     const textData = typeof body.textData === 'string' ? body.textData : '';
     const base64Data = typeof body.base64Data === 'string' ? body.base64Data : '';
     const mimeType = typeof body.mimeType === 'string' ? body.mimeType : '';
@@ -8517,7 +8533,51 @@ async function handleStaticApiRequestInner<T>(
       throw new StaticEngineError(errMsg('داده‌ای برای تحلیل ارسال نشده است', 'No input data provided for extraction'), 400);
     }
     const result = extractEquipmentOffline({ target, mode, textData, base64Data, mimeType });
-    return { result, engine: 'local' } as T;
+    return { result: { ...result, engine: 'local', route: 'local' }, engine: 'local', route: 'local' } as T;
+  }
+
+  if (pathname === '/api/ai/text-to-fields' && method === 'POST') {
+    requireAuth(['admin', 'operator']);
+    const text = String(body.text || '').trim();
+    if (!text) {
+      throw new StaticEngineError(errMsg('متن دستور نمی‌تواند خالی باشد.', 'Command text cannot be empty.'), 400);
+    }
+    const target = body.target === 'detailed' ? 'detailed' : 'general';
+    const fieldSchema = Array.isArray(body.fieldSchema) ? (body.fieldSchema as FieldSchemaDescriptor[]) : [];
+    const calendar = body.calendar === 'gregorian' ? 'gregorian' : 'jalali';
+    return mapTextToFormFieldsLocally(text, fieldSchema, target, calendar) as T;
+  }
+
+  if (pathname === '/api/ai/voice-to-fields' && method === 'POST') {
+    requireAuth(['admin', 'operator']);
+    const audioCheck = validateAudioPayload({
+      base64Data: typeof body.audioBase64 === 'string' ? body.audioBase64 : '',
+      mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
+    });
+    if (!audioCheck.ok) {
+      throw new StaticEngineError(errMsg(audioCheck.errorFa, audioCheck.errorEn), audioCheck.status, audioCheck.code);
+    }
+    const target = body.target === 'detailed' ? 'detailed' : 'general';
+    const fieldSchema = Array.isArray(body.fieldSchema) ? (body.fieldSchema as FieldSchemaDescriptor[]) : [];
+    const calendar = body.calendar === 'gregorian' ? 'gregorian' : 'jalali';
+    const fallbackTranscript = String(body.fallbackTranscript || '').trim();
+    if (fallbackTranscript) {
+      return mapTextToFormFieldsLocally(fallbackTranscript, fieldSchema, target, calendar) as T;
+    }
+    return {
+      transcript: '',
+      fields: {},
+      fieldConfidence: {},
+      updatedKeys: [],
+      warnings: [
+        errMsg(
+          'در حالت آفلاین، تبدیل فایل صوتی ضبط‌شده به متن در دسترس نیست؛ لطفاً از دستور متنی یا دیکته سریع مرورگر استفاده کنید.',
+          'Offline mode cannot transcribe recorded audio on server. Please use the text command box or browser dictation.',
+        ),
+      ],
+      engine: 'local',
+      route: 'local',
+    } as T;
   }
 
   if (pathname === '/api/ai/assistant' && method === 'POST') {
