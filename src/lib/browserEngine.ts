@@ -41,6 +41,13 @@ import { validateSmrReturnQty } from '../shared/smr.ts';
 import { computeBmrBalance, parseOptionalQtyInput } from '../shared/bmr.ts';
 import { buildDetailedMerDescription } from '../shared/opiMinutes.ts';
 import {
+  buildVisualSearchCandidates,
+  filterImageRowsLocally,
+  validateVisualSearchRequest,
+  type VisualSearchItemResult,
+  type VisualSearchResponse,
+} from '../shared/visualSearch.ts';
+import {
   queryEstimationTemplates,
   queryMaterialEstimates,
 } from '../shared/materialEstimation.ts';
@@ -85,7 +92,6 @@ import {
   inferSpreadsheetColumnMappingLocally,
   mapTextToFormFieldsLocally,
   prepareSpreadsheetSample,
-  validateAudioPayload,
   type FieldSchemaDescriptor,
 } from '../shared/smartExtractor.ts';
 import { getLocalVersionPayload } from '../shared/appVersion.ts';
@@ -8487,12 +8493,11 @@ async function handleStaticApiRequestInner<T>(
     return {
       configured: false,
       mode: 'local_fallback',
-      baseUrl: 'https://api.mistral.ai',
+      baseUrl: 'https://api.z.ai/api/paas/v4',
       baseUrlInvalid: false,
-      chatModel: 'mistral-large-latest',
-      visionModel: 'pixtral-large-latest',
-      audioModel: 'voxtral-mini-latest',
-      ocrModel: 'mistral-ocr-latest',
+      chatModel: 'glm-4.6v-flash',
+      visionModel: 'glm-4.6v-flash',
+      fallbackChatModels: ['glm-4.7-flash', 'glm-4.5-flash'],
     } as T;
   }
 
@@ -8503,20 +8508,20 @@ async function handleStaticApiRequestInner<T>(
       configured: false,
       mode: 'local_fallback',
       latencyMs: 0,
-      baseUrl: 'https://api.mistral.ai',
-      chatModel: 'mistral-large-latest',
-      visionModel: 'pixtral-large-latest',
-      audioModel: 'voxtral-mini-latest',
+      baseUrl: 'https://api.z.ai/api/paas/v4',
+      chatModel: 'glm-4.6v-flash',
+      visionModel: 'glm-4.6v-flash',
+      fallbackChatModels: ['glm-4.7-flash', 'glm-4.5-flash'],
       code: 'OFFLINE_MODE',
-      messageFa: 'سامانه در حالت آفلاین قرار دارد؛ آزمون اتصال زنده Mistral AI پس از اتصال به سرور در دسترس است.',
-      messageEn: 'Application is offline. Live Mistral AI connection test is available once connected to the server.',
+      messageFa: 'سامانه در حالت آفلاین قرار دارد؛ آزمون اتصال زنده Z.AI پس از اتصال به سرور در دسترس است.',
+      messageEn: 'Application is offline. Live Z.AI connection test is available once connected to the server.',
     } as T;
   }
 
   if (pathname === '/api/ai/extract-equipment' && method === 'POST') {
     requireAuth(['admin', 'operator']);
     const target = (body.target as 'general' | 'detailed') || 'general';
-    const mode = (body.mode as 'file' | 'scan' | 'voice' | 'spreadsheet_map') || 'voice';
+    const mode = (body.mode as 'file' | 'scan' | 'text' | 'spreadsheet_map') || 'text';
     if (mode === 'spreadsheet_map') {
       const sampleMatrix = Array.isArray(body.sampleMatrix) ? (body.sampleMatrix as string[][]) : [];
       if (sampleMatrix.length === 0) {
@@ -8529,10 +8534,20 @@ async function handleStaticApiRequestInner<T>(
     const textData = typeof body.textData === 'string' ? body.textData : '';
     const base64Data = typeof body.base64Data === 'string' ? body.base64Data : '';
     const mimeType = typeof body.mimeType === 'string' ? body.mimeType : '';
-    if (!textData && !base64Data) {
+    const images = Array.isArray(body.images) ? body.images : [];
+    if (!textData && !base64Data && images.length === 0) {
       throw new StaticEngineError(errMsg('داده‌ای برای تحلیل ارسال نشده است', 'No input data provided for extraction'), 400);
     }
     const result = extractEquipmentOffline({ target, mode, textData, base64Data, mimeType });
+    if (images.length > 0 && !textData) {
+      result.warnings = [
+        errMsg(
+          'در حالت آفلاین، تحلیل تصویری (Z.AI Vision) در دسترس نیست؛ لطفاً پس از اتصال به سرور مجدداً تلاش کنید یا فیلدها را دستی تکمیل نمایید.',
+          'Offline mode cannot run Z.AI Vision on images; reconnect to the server or edit fields manually.',
+        ),
+        ...(result.warnings || []),
+      ];
+    }
     return { result: { ...result, engine: 'local', route: 'local' }, engine: 'local', route: 'local' } as T;
   }
 
@@ -8546,38 +8561,6 @@ async function handleStaticApiRequestInner<T>(
     const fieldSchema = Array.isArray(body.fieldSchema) ? (body.fieldSchema as FieldSchemaDescriptor[]) : [];
     const calendar = body.calendar === 'gregorian' ? 'gregorian' : 'jalali';
     return mapTextToFormFieldsLocally(text, fieldSchema, target, calendar) as T;
-  }
-
-  if (pathname === '/api/ai/voice-to-fields' && method === 'POST') {
-    requireAuth(['admin', 'operator']);
-    const audioCheck = validateAudioPayload({
-      base64Data: typeof body.audioBase64 === 'string' ? body.audioBase64 : '',
-      mimeType: typeof body.mimeType === 'string' ? body.mimeType : '',
-    });
-    if (!audioCheck.ok) {
-      throw new StaticEngineError(errMsg(audioCheck.errorFa, audioCheck.errorEn), audioCheck.status, audioCheck.code);
-    }
-    const target = body.target === 'detailed' ? 'detailed' : 'general';
-    const fieldSchema = Array.isArray(body.fieldSchema) ? (body.fieldSchema as FieldSchemaDescriptor[]) : [];
-    const calendar = body.calendar === 'gregorian' ? 'gregorian' : 'jalali';
-    const fallbackTranscript = String(body.fallbackTranscript || '').trim();
-    if (fallbackTranscript) {
-      return mapTextToFormFieldsLocally(fallbackTranscript, fieldSchema, target, calendar) as T;
-    }
-    return {
-      transcript: '',
-      fields: {},
-      fieldConfidence: {},
-      updatedKeys: [],
-      warnings: [
-        errMsg(
-          'در حالت آفلاین، تبدیل فایل صوتی ضبط‌شده به متن در دسترس نیست؛ لطفاً از دستور متنی یا دیکته سریع مرورگر استفاده کنید.',
-          'Offline mode cannot transcribe recorded audio on server. Please use the text command box or browser dictation.',
-        ),
-      ],
-      engine: 'local',
-      route: 'local',
-    } as T;
   }
 
   if (pathname === '/api/ai/assistant' && method === 'POST') {
@@ -8642,6 +8625,58 @@ async function handleStaticApiRequestInner<T>(
     }
     const classification = classifyItemLocally(description, size, itemCode, lang);
     return { classification, engine: 'local', model: 'local-deterministic' } as T;
+  }
+
+  if (pathname === '/api/ai/visual-search' && method === 'POST') {
+    requireAuth(['admin', 'operator', 'viewer']);
+    const validation = validateVisualSearchRequest(body || {});
+    if (!validation.ok) {
+      throw new StaticEngineError(
+        errMsg(validation.errorFa, validation.errorEn),
+        validation.status,
+        validation.code,
+      );
+    }
+
+    const { candidates, totalImageRowsInProject } = buildVisualSearchCandidates(
+      db.general,
+      db.detailed,
+    );
+    const itemsToProcess =
+      validation.images.length > 0
+        ? validation.images
+        : [{ id: 'offline-kw-1', fileName: 'keyword-filter', mimeType: 'image/jpeg', base64Data: '', byteSize: 0 }];
+
+    const results: VisualSearchItemResult[] = itemsToProcess.map((img) => {
+      const localRes = filterImageRowsLocally({
+        manualKeywords: validation.manualKeywords,
+        fileName: img.fileName === 'keyword-filter' ? '' : img.fileName,
+        candidates,
+        onlyWithImages: validation.onlyWithImages,
+        maxResults: validation.maxResults,
+      });
+      return {
+        queryId: img.id,
+        fileName: img.fileName,
+        engine: 'local',
+        features: localRes.features,
+        matches: localRes.matches,
+        visualVerificationUsed: false,
+      };
+    });
+
+    const responsePayload: VisualSearchResponse = {
+      mode: validation.mode,
+      engine: 'local',
+      totalImageRowsInProject,
+      totalScannedRows: candidates.length,
+      results,
+      noticeFa:
+        'حالت آفلاین / موتور محلی فعال است؛ تحلیل تصویری Z.AI Vision نیازمند اتصال سرور است، اما فیلتر سریع کلیدواژه و تگ روی ردیف‌های دارای تصویر بدون خطا انجام شد.',
+      noticeEn:
+        'Offline / Local mode is active; Z.AI Vision requires server connectivity, so instant local keyword/tag filtering across image-bearing rows was executed.',
+    };
+    return responsePayload as T;
   }
 
   // ---------------- AUDIT & BACKUP ----------------

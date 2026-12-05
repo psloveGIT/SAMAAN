@@ -48,7 +48,7 @@ interface WarehouseAnalysis {
   followUpSuggestions: string[];
 }
 
-type AiEngineMode = 'mistral' | 'local';
+type AiEngineMode = 'zai' | 'local';
 
 interface ChatMessage {
   id: string;
@@ -112,7 +112,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
       });
       setAnalysis(res.analysis);
       setMetrics(res.metrics);
-      if (res.engine === 'mistral' || res.engine === 'local') {
+      if (res.engine === 'zai' || res.engine === 'local') {
         setActiveEngine(res.engine);
       }
       if (res.model) {
@@ -176,7 +176,7 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
         }),
       });
       if (res.metrics) setMetrics(res.metrics);
-      if (res.engine === 'mistral' || res.engine === 'local') {
+      if (res.engine === 'zai' || res.engine === 'local') {
         setActiveEngine(res.engine);
       }
       if (res.model) {
@@ -299,13 +299,13 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
                     data-testid="ai-engine-badge"
                     title={activeModel || undefined}
                     className={`px-2 py-0.5 rounded-md text-[10.5px] font-bold shrink-0 ${
-                      activeEngine === 'mistral'
+                      activeEngine === 'zai'
                         ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
                         : 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
                     }`}
                   >
-                    {activeEngine === 'mistral'
-                      ? 'Mistral AI'
+                    {activeEngine === 'zai'
+                      ? 'Z.AI'
                       : isFa
                         ? 'موتور محلی'
                         : 'Local Engine'}
@@ -379,8 +379,8 @@ export const AiAssistantDrawer: React.FC<AiAssistantDrawerProps> = ({ open, onCl
                 <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                 <span>
                   {isFa
-                    ? 'دستیار اکنون با «موتور محلی» مستقیم روی پایگاه داده پاسخ می‌دهد. برای فعال‌سازی تحلیل زبانی زنده Mistral AI، متغیر MISTRAL_API_KEY را در تنظیمات سرور ثبت کنید.'
-                    : 'Assistant is currently answering via the Local Deterministic Engine directly from the live database. Configure MISTRAL_API_KEY on the server to enable live Mistral AI reasoning.'}
+                    ? 'دستیار اکنون با «موتور محلی» مستقیم روی پایگاه داده پاسخ می‌دهد. برای فعال‌سازی تحلیل زبانی زنده Z.AI، متغیر ZAI_API_KEY را در تنظیمات سرور ثبت کنید.'
+                    : 'Assistant is currently answering via the Local Deterministic Engine directly from the live database. Configure ZAI_API_KEY on the server to enable live Z.AI reasoning.'}
                 </span>
               </div>
             )}

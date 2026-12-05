@@ -279,6 +279,9 @@ function getTimeoutMs(url: string): number {
   ) {
     return 180000;
   }
+  if (url.startsWith('/api/ai/visual-search')) {
+    return 150000;
+  }
   if (url.startsWith('/api/ai/') || url.startsWith('/api/admin/ai/')) {
     return 60000;
   }
@@ -568,25 +571,25 @@ export async function hydrateOperationalRefs(
 
 export interface AdminAiStatusResponse {
   configured: boolean;
-  mode: 'mistral' | 'local_fallback';
+  mode: 'zai' | 'local_fallback';
   baseUrl: string;
   baseUrlInvalid?: boolean;
   chatModel: string;
   visionModel: string;
-  audioModel: string;
-  ocrModel?: string;
+  fallbackChatModels: string[];
 }
 
 export interface AdminAiTestResponse {
   ok: boolean;
   configured: boolean;
-  mode: 'mistral' | 'local_fallback';
+  mode: 'zai' | 'local_fallback';
   latencyMs: number;
   baseUrl: string;
   chatModel: string;
   visionModel: string;
-  audioModel: string;
-  availableModelsCount?: number;
+  fallbackChatModels: string[];
+  testedModel?: string;
+  replySnippet?: string;
   code?: string;
   messageFa: string;
   messageEn: string;
@@ -610,7 +613,7 @@ export async function requestSpreadsheetColumnMapping(payload: {
   lang?: 'fa' | 'en';
 }): Promise<{
   columnMapping: import('../shared/smartExtractor.ts').SpreadsheetColumnMapping;
-  engine: 'mistral' | 'local';
+  engine: 'zai' | 'local';
   route: 'spreadsheet_hybrid';
 }> {
   return apiRequest('/api/ai/extract-equipment', {
@@ -622,32 +625,31 @@ export async function requestSpreadsheetColumnMapping(payload: {
   });
 }
 
-export async function postVoiceToFields(payload: {
-  audioBase64: string;
-  mimeType: string;
-  filename?: string;
-  target: 'general' | 'detailed';
-  fieldSchema: import('../shared/smartExtractor.ts').FieldSchemaDescriptor[];
-  lang?: 'fa' | 'en';
-  calendar?: 'jalali' | 'gregorian';
-  fallbackTranscript?: string;
-}): Promise<import('../shared/smartExtractor.ts').VoiceToFieldsResult> {
-  return apiRequest('/api/ai/voice-to-fields', {
-    method: 'POST',
-    body: JSON.stringify(payload),
-  });
-}
-
 export async function postTextToFields(payload: {
   text: string;
   target: 'general' | 'detailed';
   fieldSchema: import('../shared/smartExtractor.ts').FieldSchemaDescriptor[];
   lang?: 'fa' | 'en';
   calendar?: 'jalali' | 'gregorian';
-}): Promise<import('../shared/smartExtractor.ts').VoiceToFieldsResult> {
+}): Promise<import('../shared/smartExtractor.ts').TextToFieldsResult> {
   return apiRequest('/api/ai/text-to-fields', {
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
+
+export async function postVisualSearch(payload: {
+  images: import('../shared/visualSearch.ts').VisualQueryImageInput[];
+  manualKeywords?: string;
+  onlyWithImages?: boolean;
+  enableVisualVerify?: boolean;
+  maxResults?: number;
+}): Promise<import('../shared/visualSearch.ts').VisualSearchResponse> {
+  return apiRequest('/api/ai/visual-search', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+
 

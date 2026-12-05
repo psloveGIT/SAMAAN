@@ -2875,7 +2875,7 @@ export const DetailedView: React.FC<DetailedViewProps> = ({
                     className="h-8 px-3 rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:opacity-90 text-xs font-semibold flex items-center gap-1.5"
                   >
                     <Sparkles className="w-3.5 h-3.5" />
-                    <span>{isFa ? 'ثبت خودکار (فایل / اسکن / صدا)' : 'Auto Intake'}</span>
+                    <span>{isFa ? 'ثبت خودکار (فایل / اسکن / متن)' : 'Auto Intake (File / Scan / Text)'}</span>
                   </button>
                 )}
                 <button type="button" onClick={() => setFormModalOpen(false)}>

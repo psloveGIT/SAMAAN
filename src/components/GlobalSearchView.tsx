@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Printer, RefreshCw, X } from 'lucide-react';
+import { AlertTriangle, Camera, Printer, RefreshCw, Search, X } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
 import { apiRequest, ApiError, isAbortError } from '../lib/api.ts';
 import { formatDisplayNumber } from '../shared/jalali.ts';
@@ -16,6 +16,7 @@ import { MultiPackingAndFieldFilter } from './MultiPackingAndFieldFilter.tsx';
 import { type PrintColumnDef, PrintReportModal } from './PrintReportModal.tsx';
 import { SearchInputWithClear } from './SearchInputWithClear.tsx';
 import { TablePaginationBar } from './TablePaginationBar.tsx';
+import { VisualSearchPanel } from './VisualSearchPanel.tsx';
 
 interface SearchResponse {
   general: GeneralEntry[];
@@ -36,6 +37,7 @@ interface SearchResponse {
 interface GlobalSearchViewProps {
   refreshSignal?: number;
   onJumpToDetailed: (shipmentNo: string, packageNo: string) => void;
+  onJumpToGeneral?: (packingNo: string) => void;
 }
 
 type PrintScope = 'general' | 'detailed' | 'transit' | null;
@@ -56,9 +58,11 @@ const DEFAULT_SCOPE_PAGINATION: GlobalSearchScopePagination = {
 export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
   refreshSignal = 0,
   onJumpToDetailed,
+  onJumpToGeneral,
 }) => {
   const { prefs, t, formatDate, notify } = useApp();
   const isFa = prefs.language === 'fa';
+  const [searchMode, setSearchMode] = useState<'text' | 'visual'>('text');
   const [query, setQuery] = useState('');
   const [selectedPackings, setSelectedPackings] = useState<string[]>([]);
   const [customFilters, setCustomFilters] = useState<CustomFieldFilter[]>([]);
@@ -342,6 +346,43 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
 
   return (
     <div className="space-y-6">
+      {/* Mode Switcher: Standard Text/Filter Search vs Visual / Image Search */}
+      <div className="flex flex-wrap items-center gap-2 border-b border-[var(--border-subtle)] pb-3">
+        <button
+          type="button"
+          data-testid="global-search-tab-text"
+          onClick={() => setSearchMode('text')}
+          className={`inline-flex items-center gap-2 h-9 px-4 rounded-lg text-xs font-bold transition-colors border ${
+            searchMode === 'text'
+              ? 'bg-[var(--accent-primary)] text-[var(--accent-contrast)] border-[var(--accent-primary)]'
+              : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Search className="w-3.5 h-3.5" />
+          {isFa ? 'جستجوی متنی و فیلتری' : 'Text & Field Search'}
+        </button>
+        <button
+          type="button"
+          data-testid="global-search-tab-visual"
+          onClick={() => setSearchMode('visual')}
+          className={`inline-flex items-center gap-2 h-9 px-4 rounded-lg text-xs font-bold transition-colors border ${
+            searchMode === 'visual'
+              ? 'bg-[var(--accent-primary)] text-[var(--accent-contrast)] border-[var(--accent-primary)]'
+              : 'bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:text-[var(--text-primary)]'
+          }`}
+        >
+          <Camera className="w-3.5 h-3.5" />
+          {isFa ? 'جستجوی تصویری (تک / دسته‌ای)' : 'Visual / Image Search'}
+        </button>
+      </div>
+
+      {searchMode === 'visual' ? (
+        <VisualSearchPanel
+          onJumpToDetailed={onJumpToDetailed}
+          onJumpToGeneral={onJumpToGeneral}
+        />
+      ) : (
+        <>
       <form
         onSubmit={runSearch}
         className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4 space-y-3"
@@ -769,6 +810,8 @@ export const GlobalSearchView: React.FC<GlobalSearchViewProps> = ({
           rows={results.transit}
           columns={transitPrintCols}
         />
+      )}
+        </>
       )}
     </div>
   );

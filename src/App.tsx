@@ -186,6 +186,7 @@ const SamaanWorkspace: React.FC = () => {
   // Cross-tab navigation filters (General -> Detailed, Dashboard -> Detailed)
   const [detailedShipmentFilter, setDetailedShipmentFilter] = useState('');
   const [detailedPackageFilter, setDetailedPackageFilter] = useState('');
+  const [generalPackingFilter, setGeneralPackingFilter] = useState('');
   const [detailedAutoOpenToken, setDetailedAutoOpenToken] = useState(0);
 
   const renderOperationalFormSection = (
@@ -256,6 +257,11 @@ const SamaanWorkspace: React.FC = () => {
     setActiveTab('detailed');
   };
 
+  const jumpToGeneral = (packingNo: string) => {
+    setGeneralPackingFilter(packingNo);
+    setActiveTab('general');
+  };
+
   const goToDetailedCreate = (packingNo: string, packageNo = '') => {
     setDetailedShipmentFilter(packingNo);
     setDetailedPackageFilter(packageNo);
@@ -268,6 +274,9 @@ const SamaanWorkspace: React.FC = () => {
     if (tab !== 'detailed') {
       setDetailedShipmentFilter('');
       setDetailedPackageFilter('');
+    }
+    if (tab !== 'general') {
+      setGeneralPackingFilter('');
     }
     setActiveTab(tab);
   };
@@ -511,6 +520,7 @@ const SamaanWorkspace: React.FC = () => {
               <GeneralView
                 categories={categories}
                 refreshSignal={refreshSignal}
+                initialPackingFilter={generalPackingFilter}
                 onDataChanged={bumpRefresh}
                 onOpenNewPacking={openNewPacking}
                 onOpenLinkedDetailed={jumpToDetailed}
@@ -610,7 +620,11 @@ const SamaanWorkspace: React.FC = () => {
             )}
 
             {activeTab === 'search' && (
-              <GlobalSearchView refreshSignal={refreshSignal} onJumpToDetailed={jumpToDetailed} />
+              <GlobalSearchView
+                refreshSignal={refreshSignal}
+                onJumpToDetailed={jumpToDetailed}
+                onJumpToGeneral={jumpToGeneral}
+              />
             )}
 
             {activeTab === 'categories' && (

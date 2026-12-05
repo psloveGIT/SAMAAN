@@ -5,19 +5,21 @@ import { parseCsvMatrix, parseDetailedCsv, parseGeneralCsv } from './csvParser.t
 import type { CalendarMode, DetailedEntry } from './types.ts';
 
 export type CellConfidenceLevel = 'high' | 'medium' | 'low';
-export type ExtractionEngine = 'mistral' | 'local';
+export type ExtractionEngine = 'zai' | 'local';
 export type ExtractionRoute =
   | 'spreadsheet_hybrid'
   | 'spreadsheet_standard'
   | 'pdf_text'
-  | 'pdf_ocr'
+  | 'pdf_vision'
   | 'vision'
-  | 'voice'
   | 'text'
   | 'local';
 
 export const MAX_DOCUMENT_BYTES = 15 * 1024 * 1024; // 15 MB
-export const MAX_AUDIO_BYTES = 10 * 1024 * 1024; // 10 MB
+export const SCANNED_PDF_MAX_PAGES = 5;
+export const SCANNED_PDF_MAX_DIMENSION = 1400; // px longest side
+export const SCANNED_PDF_JPEG_QUALITY = 0.78;
+export const SCANNED_PDF_MAX_TOTAL_BYTES = 8 * 1024 * 1024; // 8 MB combined across up to 5 pages
 
 export const ALLOWED_IMAGE_MIME_TYPES = new Set([
   'image/png',
@@ -38,24 +40,6 @@ export const ALLOWED_DOCUMENT_MIME_TYPES = new Set([
   'application/csv',
 ]);
 
-export const ALLOWED_AUDIO_MIME_TYPES = new Set([
-  'audio/webm',
-  'video/webm',
-  'audio/mp4',
-  'video/mp4',
-  'audio/x-m4a',
-  'audio/m4a',
-  'audio/aac',
-  'audio/mpeg',
-  'audio/mp3',
-  'audio/wav',
-  'audio/x-wav',
-  'audio/wave',
-  'audio/ogg',
-  'audio/opus',
-  'audio/flac',
-]);
-
 export interface FieldSchemaDescriptor {
   key: string;
   labelFa: string;
@@ -73,14 +57,14 @@ export interface SpreadsheetColumnMapping {
   warnings?: string[];
 }
 
-export interface VoiceToFieldsResult {
+export interface TextToFieldsResult {
   transcript: string;
   fields: Record<string, string | number>;
   fieldConfidence: Record<string, CellConfidenceLevel>;
   updatedKeys: string[];
   warnings: string[];
   engine: ExtractionEngine;
-  route: 'voice' | 'text' | 'local';
+  route: 'text' | 'local';
 }
 
 export interface SmartGeneralPackageLine {
@@ -183,12 +167,18 @@ export interface DetailedAiExtractionResult {
   columnMapping?: SpreadsheetColumnMapping;
 }
 
+export interface VisionImageInput {
+  mimeType: string;
+  base64Data: string;
+}
+
 export type DocumentRouteDecision =
   | {
       ok: true;
-      route: 'vision' | 'pdf_text' | 'pdf_ocr' | 'voice' | 'text';
+      route: 'vision' | 'pdf_vision' | 'pdf_text' | 'text';
       normalizedMime: string;
       extractedText?: string;
+      images?: VisionImageInput[];
       byteSize: number;
     }
   | {
@@ -224,43 +214,104 @@ export function estimateBase64ByteSize(base64Data: string): number {
   return Math.max(0, Math.floor((clean.length * 3) / 4) - padding);
 }
 
-export function validateAudioPayload(params: {
-  base64Data?: string;
-  mimeType?: string;
-}):
-  | { ok: true; normalizedMime: string; byteSize: number; cleanBase64: string }
+/**
+ * Computes capped canvas render dimensions for client-side scanned PDF page rasterization
+ * so longest side never exceeds maxDimension (default 1400px).
+ */
+export function computePdfPageRenderDimensions(
+  pageWidth: number,
+  pageHeight: number,
+  maxDimension = SCANNED_PDF_MAX_DIMENSION,
+): { width: number; height: number; scale: number } {
+  const safeW = Math.max(1, Number(pageWidth) || 1);
+  const safeH = Math.max(1, Number(pageHeight) || 1);
+  const safeMax = Math.max(200, Number(maxDimension) || SCANNED_PDF_MAX_DIMENSION);
+  const longest = Math.max(safeW, safeH);
+  const baseScale = Math.min(2.0, safeMax / longest);
+  const scale = Number(Math.max(0.2, baseScale).toFixed(4));
+  return {
+    width: Math.max(1, Math.min(safeMax, Math.round(safeW * scale))),
+    height: Math.max(1, Math.min(safeMax, Math.round(safeH * scale))),
+    scale,
+  };
+}
+
+/**
+ * Validates a batch of raster images (single photo or up to 5 scanned PDF JPEG pages)
+ * against MIME allowlist, max page count (5), and combined decoded payload cap (8 MB).
+ */
+export function validateVisionImageBatch(
+  rawImages: Array<{ mimeType?: string; base64Data?: string }>,
+  options?: { maxPages?: number; maxTotalBytes?: number },
+):
+  | { ok: true; images: VisionImageInput[]; totalBytes: number }
   | { ok: false; status: number; code: string; errorFa: string; errorEn: string } {
-  const cleanBase64 = stripBase64DataUrl(params.base64Data || '');
-  if (!cleanBase64) {
+  const maxPages = options?.maxPages ?? SCANNED_PDF_MAX_PAGES;
+  const maxTotalBytes = options?.maxTotalBytes ?? SCANNED_PDF_MAX_TOTAL_BYTES;
+
+  if (!Array.isArray(rawImages) || rawImages.length === 0) {
     return {
       ok: false,
       status: 400,
-      code: 'AUDIO_EMPTY',
-      errorFa: 'داده صوتی ارسال نشده است.',
-      errorEn: 'No audio payload was provided.',
+      code: 'IMAGES_EMPTY',
+      errorFa: 'هیچ تصویری برای تحلیل ارسال نشده است.',
+      errorEn: 'No images were provided for Vision extraction.',
     };
   }
-  const normalizedMime = normalizeMimeType(params.mimeType) || 'audio/webm';
-  if (!ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime)) {
-    return {
-      ok: false,
-      status: 415,
-      code: 'UNSUPPORTED_AUDIO_MIME',
-      errorFa: `فرمت صوتی «${normalizedMime}» پشتیبانی نمی‌شود. فرمت‌های مجاز: WebM، MP4/M4A، MP3، WAV و OGG.`,
-      errorEn: `Unsupported audio MIME type "${normalizedMime}". Supported formats: WebM, MP4/M4A, MP3, WAV, OGG.`,
-    };
-  }
-  const byteSize = estimateBase64ByteSize(cleanBase64);
-  if (byteSize > MAX_AUDIO_BYTES) {
+  if (rawImages.length > maxPages) {
     return {
       ok: false,
       status: 413,
-      code: 'AUDIO_TOO_LARGE',
-      errorFa: 'حجم فایل صوتی بیش از سقف مجاز ۱۰ مگابایت است. لطفاً ضبط کوتاه‌تری انجام دهید.',
-      errorEn: 'Audio payload exceeds the 10 MB maximum limit. Please record a shorter clip.',
+      code: 'TOO_MANY_PAGES',
+      errorFa: `حداکثر ${maxPages} صفحه تصویر در هر درخواست قابل پردازش است.`,
+      errorEn: `A maximum of ${maxPages} pages/images can be processed per request.`,
     };
   }
-  return { ok: true, normalizedMime, byteSize, cleanBase64 };
+
+  const normalized: VisionImageInput[] = [];
+  let totalBytes = 0;
+
+  for (let i = 0; i < rawImages.length; i += 1) {
+    const item = rawImages[i];
+    const cleanB64 = stripBase64DataUrl(item?.base64Data || '');
+    if (!cleanB64) {
+      return {
+        ok: false,
+        status: 400,
+        code: 'EMPTY_IMAGE_ITEM',
+        errorFa: `داده تصویر صفحه ${i + 1} خالی است.`,
+        errorEn: `Image payload for page ${i + 1} is empty.`,
+      };
+    }
+    const normMime = normalizeMimeType(item?.mimeType);
+    if (!normMime || !ALLOWED_IMAGE_MIME_TYPES.has(normMime)) {
+      return {
+        ok: false,
+        status: 415,
+        code: 'UNSUPPORTED_IMAGE_MIME',
+        errorFa: `فرمت تصویر «${normMime || 'نامشخص'}» مجاز نیست. فرمت‌های مجاز: JPEG، PNG و WEBP.`,
+        errorEn: `Unsupported image MIME type "${normMime || 'unknown'}". Allowed: JPEG, PNG, WEBP.`,
+      };
+    }
+    const bytes = estimateBase64ByteSize(cleanB64);
+    totalBytes += bytes;
+    if (totalBytes > maxTotalBytes) {
+      const mb = Math.round(maxTotalBytes / (1024 * 1024));
+      return {
+        ok: false,
+        status: 413,
+        code: 'VISION_PAYLOAD_TOO_LARGE',
+        errorFa: `مجموع حجم تصاویر ارسالی بیش از سقف مجاز (${mb} مگابایت) است. لطفاً تعداد صفحات یا کیفیت تصویر را کاهش دهید.`,
+        errorEn: `Total image payload exceeds the ${mb} MB maximum limit. Please reduce page count or image size.`,
+      };
+    }
+    normalized.push({
+      mimeType: normMime === 'image/jpg' ? 'image/jpeg' : normMime,
+      base64Data: cleanB64,
+    });
+  }
+
+  return { ok: true, images: normalized, totalBytes };
 }
 
 function decodeBase64ToBytes(base64Data: string): Uint8Array {
@@ -283,7 +334,7 @@ const PDF_SYNTAX_NOISE_RE =
 
 /**
  * Inspects a PDF payload heuristically to distinguish selectable-text PDFs from scanned/image-only PDFs.
- * Note: Scanned PDFs must ALWAYS be routed to Mistral OCR (/v1/ocr), NEVER passed inside image_url to Vision.
+ * Note: Scanned PDFs must be converted client-side to compressed JPEG pages (max 5) and routed to Z.AI Vision, never passed as raw PDF bytes.
  */
 export function extractPdfTextHeuristically(base64Data: string): {
   text: string;
@@ -354,10 +405,11 @@ export function extractPdfTextHeuristically(base64Data: string): {
 }
 
 /**
- * Enforces strict MIME allowlist, payload size limits, and the critical Scanned-PDF vs. Image routing rule:
- * - Raster images (png/jpeg/webp) -> 'vision' (Mistral Vision)
- * - PDFs -> 'pdf_text' (when rich text extracted) or 'pdf_ocr' (Mistral /v1/ocr) — NEVER 'vision'
- * - Audio -> 'voice' (max 10 MB)
+ * Enforces strict MIME allowlist, payload size limits, and Scanned-PDF vs. Image routing:
+ * - Multi-image batch (`images`, e.g. client-rendered scanned PDF JPEGs max 5 pages) -> 'pdf_vision' or 'vision'
+ * - Single raster image (png/jpeg/webp) -> 'vision' (Z.AI Vision glm-4.6v-flash)
+ * - Text-based PDF -> 'pdf_text' (local extracted text -> Z.AI Chat JSON structuring)
+ * - Scanned PDF without rendered images -> 422 guidance instructing client-side JPEG rendering
  * - Plain/CSV text -> 'text'
  */
 export function decideDocumentExtractionRoute(params: {
@@ -365,10 +417,25 @@ export function decideDocumentExtractionRoute(params: {
   base64Data?: string;
   textData?: string;
   mode?: string;
+  images?: Array<{ mimeType?: string; base64Data?: string }>;
+  sourceType?: 'scanned_pdf' | 'image';
 }): DocumentRouteDecision {
   const normalizedMime = normalizeMimeType(params.mimeType);
+  const hasImageBatch = Array.isArray(params.images) && params.images.length > 0;
   const hasBase64 = Boolean(params.base64Data && stripBase64DataUrl(params.base64Data).length > 0);
   const trimmedText = String(params.textData || '').trim();
+
+  if (hasImageBatch) {
+    const batchCheck = validateVisionImageBatch(params.images!);
+    if (!batchCheck.ok) return batchCheck;
+    return {
+      ok: true,
+      route: params.sourceType === 'scanned_pdf' ? 'pdf_vision' : 'vision',
+      normalizedMime: batchCheck.images[0].mimeType,
+      images: batchCheck.images,
+      byteSize: batchCheck.totalBytes,
+    };
+  }
 
   if (!hasBase64 && !trimmedText) {
     return {
@@ -377,20 +444,6 @@ export function decideDocumentExtractionRoute(params: {
       code: 'EMPTY_INPUT',
       errorFa: 'داده‌ای برای تحلیل ارسال نشده است.',
       errorEn: 'No input data provided for extraction.',
-    };
-  }
-
-  if (hasBase64 && (params.mode === 'voice' || ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime))) {
-    const audioCheck = validateAudioPayload({
-      base64Data: params.base64Data,
-      mimeType: normalizedMime || 'audio/webm',
-    });
-    if (!audioCheck.ok) return audioCheck;
-    return {
-      ok: true,
-      route: 'voice',
-      normalizedMime: audioCheck.normalizedMime,
-      byteSize: audioCheck.byteSize,
     };
   }
 
@@ -417,16 +470,22 @@ export function decideDocumentExtractionRoute(params: {
     }
 
     if (ALLOWED_IMAGE_MIME_TYPES.has(normalizedMime)) {
+      const cleanMime = normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime;
+      const batchCheck = validateVisionImageBatch([
+        { mimeType: cleanMime, base64Data: params.base64Data! },
+      ]);
+      if (!batchCheck.ok) return batchCheck;
       return {
         ok: true,
         route: 'vision',
-        normalizedMime: normalizedMime === 'image/jpg' ? 'image/jpeg' : normalizedMime,
-        byteSize,
+        normalizedMime: cleanMime,
+        images: batchCheck.images,
+        byteSize: batchCheck.totalBytes,
       };
     }
 
     if (normalizedMime === 'application/pdf') {
-      if (trimmedText.length >= 120) {
+      if (trimmedText.length >= 80) {
         return {
           ok: true,
           route: 'pdf_text',
@@ -445,17 +504,20 @@ export function decideDocumentExtractionRoute(params: {
           byteSize,
         };
       }
-      // Scanned PDF: MUST route to Mistral OCR (/v1/ocr), NEVER to Vision image_url
       return {
-        ok: true,
-        route: 'pdf_ocr',
-        normalizedMime,
-        byteSize,
+        ok: false,
+        status: 422,
+        code: 'SCANNED_PDF_REQUIRES_IMAGE_RENDER',
+        errorFa:
+          'این فایل PDF اسکن‌شده (تصویری) است و باید پیش از ارسال به تصاویر JPEG تبدیل شود (حداکثر ۵ صفحه).',
+        errorEn:
+          'This PDF appears to be scanned/image-only and must be converted client-side to compressed JPEG pages (max 5 pages) for Z.AI Vision.',
       };
     }
 
     // Text / CSV base64 upload
-    const decodedText = trimmedText || new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64ToBytes(params.base64Data!));
+    const decodedText =
+      trimmedText || new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64ToBytes(params.base64Data!));
     return {
       ok: true,
       route: 'text',
@@ -467,7 +529,7 @@ export function decideDocumentExtractionRoute(params: {
 
   return {
     ok: true,
-    route: 'text',
+    route: normalizedMime === 'application/pdf' ? 'pdf_text' : 'text',
     normalizedMime: normalizedMime || 'text/plain',
     extractedText: trimmedText,
     byteSize: trimmedText.length,
@@ -807,7 +869,7 @@ function extractMetadataFromPreHeaderRows(rows: string[][]): Record<string, stri
 
 /**
  * Deterministically infers column mapping for arbitrary supplier Excel/CSV spreadsheets
- * when Mistral AI is unavailable or offline.
+ * when Z.AI is unavailable or offline.
  */
 export function inferSpreadsheetColumnMappingLocally(
   matrix: string[][],
@@ -910,7 +972,7 @@ function isSummaryFooterRow(cells: string[]): boolean {
 }
 
 /**
- * Applies a confirmed (Mistral-inferred or locally-inferred) column mapping deterministically
+ * Applies a confirmed (Z.AI-inferred or locally-inferred) column mapping deterministically
  * across 100% of rows in a spreadsheet matrix (zero AI token-limit truncation even on 500+ rows).
  */
 export function applyColumnMappingToMatrix(
@@ -1206,7 +1268,7 @@ export function applyColumnMappingToMatrix(
   };
 }
 
-// ---------------- DUAL-LAYER VOICE / TEXT TO FORM FIELDS ----------------
+// ---------------- PERSIAN / ENGLISH TEXT TO FORM FIELDS ----------------
 
 function matchCanonicalOption(rawValue: string, options: readonly string[]): { value: string; exact: boolean } {
   const clean = normalizeHeaderToken(rawValue);
@@ -1233,10 +1295,10 @@ function matchCanonicalOption(rawValue: string, options: readonly string[]): { v
 }
 
 /**
- * Strictly validates and normalizes extracted voice/text field values against the active form's fieldSchema.
+ * Strictly validates and normalizes extracted text-to-fields values against the active form's fieldSchema.
  * Strips any hallucinated/undeclared keys, enforces types, and snaps options where matched.
  */
-export function validateAndNormalizeVoiceFieldValues(
+export function validateAndNormalizeTextFieldValues(
   rawFields: Record<string, unknown>,
   fieldSchema: FieldSchemaDescriptor[],
   calendar: CalendarMode = 'jalali',
@@ -1325,14 +1387,14 @@ export function validateAndNormalizeVoiceFieldValues(
 }
 
 /**
- * Deterministic local Persian & English natural-language command mapper for Layer B / offline voice-to-fields.
+ * Deterministic local Persian & English natural-language command mapper for text-to-fields.
  */
 export function mapTextToFormFieldsLocally(
   rawText: string,
   fieldSchema: FieldSchemaDescriptor[],
   target: 'general' | 'detailed' = 'general',
   calendar: CalendarMode = 'jalali',
-): VoiceToFieldsResult {
+): TextToFieldsResult {
   const transcript = cleanText(rawText);
   if (!transcript) {
     return {
@@ -1354,7 +1416,7 @@ export function mapTextToFormFieldsLocally(
   // Use general/detailed offline extractor first for canonical warehouse patterns
   const base = extractEquipmentOffline({
     target,
-    mode: 'voice',
+    mode: 'text',
     textData: transcript,
     calendar,
   });
@@ -1447,10 +1509,10 @@ export function mapTextToFormFieldsLocally(
     if (found) extracted[field.key] = found;
   }
 
-  const normalized = validateAndNormalizeVoiceFieldValues(extracted, fieldSchema, calendar);
+  const normalized = validateAndNormalizeTextFieldValues(extracted, fieldSchema, calendar);
   if (normalized.updatedKeys.length === 0) {
     normalized.warnings.push(
-      'فیلد مشخصی از متن/دستور تشخیص داده نشد. نمونه: «شماره پکینگ PL-4020 تامین‌کننده زیمنس محل ارسال تهران».',
+      'فیلد مشخصی از متن دستور تشخیص داده نشد. نمونه: «شماره پکینگ PL-4020 تامین‌کننده زیمنس محل ارسال تهران».',
     );
   }
 
@@ -1603,12 +1665,12 @@ function tryTabularParse(
 }
 
 /**
- * Fully offline deterministic extractor supporting voice commands, pasted/uploaded text,
+ * Fully offline deterministic extractor supporting text commands, pasted/uploaded text,
  * arbitrary-header CSV/TSV files, and basic PDF text extraction — works without any network or API key.
  */
 export function extractEquipmentOffline(params: {
   target: 'general' | 'detailed';
-  mode?: 'file' | 'scan' | 'voice' | 'spreadsheet_map';
+  mode?: 'file' | 'scan' | 'text' | 'spreadsheet_map';
   textData?: string;
   base64Data?: string;
   mimeType?: string;
@@ -1734,7 +1796,7 @@ export function extractEquipmentOffline(params: {
 
     return {
       summary: 'استخراج آفلاین مشخصات پکینگ لیست (پیش از ثبت می‌توانید فیلدها را بررسی و تکمیل کنید)',
-      transcript: params.mode === 'voice' ? text : undefined,
+      transcript: params.mode === 'text' ? text : undefined,
       ...header,
       header,
       packages: [pkgLine],
@@ -1794,7 +1856,7 @@ export function extractEquipmentOffline(params: {
 
   return {
     summary: 'استخراج آفلاین اقلام تجهیز (پیش از ثبت می‌توانید فیلدهای ناقص را تکمیل کنید)',
-    transcript: params.mode === 'voice' ? text : undefined,
+    transcript: params.mode === 'text' ? text : undefined,
     shipmentNo: packingListNo,
     packageNo,
     arrivalDate,

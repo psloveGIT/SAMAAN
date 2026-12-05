@@ -7,23 +7,21 @@ import {
   Cpu,
   Loader2,
   Lock,
-  Mic,
   Plus,
   RotateCcw,
   Sparkles,
-  Square,
   Trash2,
   Truck,
   X,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext.tsx';
-import { apiRequest, ApiError, postTextToFields, postVoiceToFields } from '../lib/api.ts';
+import { apiRequest, ApiError, postTextToFields } from '../lib/api.ts';
 import { getTodayIso } from '../shared/jalali.ts';
 import type {
   CellConfidenceLevel,
   ExtractionEngine,
   FieldSchemaDescriptor,
-  VoiceToFieldsResult,
+  TextToFieldsResult,
 } from '../shared/smartExtractor.ts';
 import type { CategoryStore, TransitEntry } from '../shared/types.ts';
 import {
@@ -45,7 +43,6 @@ import { MultiImageDropzone } from './ItemImageDropzone.tsx';
 import { JalaliDateInput } from './JalaliDateInput.tsx';
 import {
   type GeneralAiExtractionResult,
-  selectBestRecorderMime,
   SmartIntakeModal,
 } from './SmartIntakeModal.tsx';
 
@@ -170,12 +167,9 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
   const lastAutoFilledPkRef = useRef<string>('');
   const releaseEditedRef = useRef<boolean>(false);
 
-  // Inline Dual-Layer Persian Voice & Text-to-Fields state
+  // Inline Persian Text-to-Fields state (with highlight rings & one-click undo)
   const [voiceInputText, setVoiceInputText] = useState('');
   const [voiceBusy, setVoiceBusy] = useState(false);
-  const [voiceRecording, setVoiceRecording] = useState(false);
-  const [voiceSeconds, setVoiceSeconds] = useState(0);
-  const [voiceListening, setVoiceListening] = useState(false);
   const [voiceBanner, setVoiceBanner] = useState<{
     transcript: string;
     engine: ExtractionEngine;
@@ -202,10 +196,6 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
     driverName: string;
     lines: PackageLineDraft[];
   } | null>(null);
-  const voiceRecorderRef = useRef<MediaRecorder | null>(null);
-  const voiceChunksRef = useRef<Blob[]>([]);
-  const voiceTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const voiceRecogRef = useRef<{ stop: () => void } | null>(null);
 
   // Post-save "Go to Detailed?" prompt
   const [savedNavigationPrompt, setSavedNavigationPrompt] = useState<{
@@ -245,20 +235,7 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
   );
 
   useEffect(() => {
-    if (!open) {
-      if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
-      try {
-        if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
-          voiceRecorderRef.current.stop();
-        }
-        voiceRecogRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setVoiceRecording(false);
-      setVoiceListening(false);
-      return;
-    }
+    if (!open) return;
     setFormError('');
     setSavedNavigationPrompt(null);
     setIsContinuation(Boolean(prefillPackingNo));
@@ -387,7 +364,7 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
       : 'ring-2 ring-amber-500/80 border-amber-500 bg-amber-500/5';
   };
 
-  const applyVoiceFieldsResult = (res: VoiceToFieldsResult) => {
+  const applyTextFieldsResult = (res: TextToFieldsResult) => {
     const fields = res.fields || {};
     const updatedKeys = res.updatedKeys || Object.keys(fields);
 
@@ -508,7 +485,7 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
         lang: prefs.language,
         calendar: prefs.calendar,
       });
-      applyVoiceFieldsResult(res);
+      applyTextFieldsResult(res);
     } catch (err) {
       setFormError(
         err instanceof Error ? err.message : isFa ? 'خطا در تحلیل دستور متنی.' : 'Failed to parse command.',
@@ -516,156 +493,6 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
     } finally {
       setVoiceBusy(false);
     }
-  };
-
-  const stopInlineVoiceRecording = () => {
-    if (voiceTimerRef.current) {
-      clearInterval(voiceTimerRef.current);
-      voiceTimerRef.current = null;
-    }
-    if (voiceRecorderRef.current && voiceRecorderRef.current.state !== 'inactive') {
-      try {
-        voiceRecorderRef.current.stop();
-      } catch {
-        // ignore
-      }
-    }
-    setVoiceRecording(false);
-  };
-
-  const startInlineVoiceRecording = async () => {
-    setFormError('');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setFormError(
-        isFa
-          ? 'مرورگر امکان ضبط صدا ندارد؛ لطفاً دستور فارسی را در کادر متنی وارد کنید.'
-          : 'Microphone capture is unavailable; please type your command in the box.',
-      );
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const best = selectBestRecorderMime();
-      const recorder = MediaRecorder.isTypeSupported(best.mimeType)
-        ? new MediaRecorder(stream, { mimeType: best.mimeType })
-        : new MediaRecorder(stream);
-      voiceChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((tr) => tr.stop());
-        const effectiveMime = recorder.mimeType || best.mimeType || 'audio/webm';
-        const blob = new Blob(voiceChunksRef.current, { type: effectiveMime });
-        if (blob.size < 400) return;
-        const audioBase64 = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => {
-            const s = typeof reader.result === 'string' ? reader.result : '';
-            const idx = s.indexOf(',');
-            resolve(idx >= 0 ? s.slice(idx + 1) : s);
-          };
-          reader.onerror = () => reject(new Error('Failed to read recording'));
-          reader.readAsDataURL(blob);
-        });
-        setVoiceBusy(true);
-        try {
-          const res = await postVoiceToFields({
-            audioBase64,
-            mimeType: effectiveMime,
-            filename: `recording.${best.ext}`,
-            target: 'general',
-            fieldSchema: packingFieldSchema,
-            lang: prefs.language,
-            calendar: prefs.calendar,
-            fallbackTranscript: voiceInputText.trim() || undefined,
-          });
-          if (res.transcript) setVoiceInputText(res.transcript);
-          applyVoiceFieldsResult(res);
-        } catch (err) {
-          setFormError(
-            err instanceof Error ? err.message : isFa ? 'خطا در تبدیل گفتار به فیلدها.' : 'Voice-to-fields failed.',
-          );
-        } finally {
-          setVoiceBusy(false);
-        }
-      };
-
-      voiceRecorderRef.current = recorder;
-      recorder.start();
-      setVoiceRecording(true);
-      setVoiceSeconds(0);
-      if (voiceTimerRef.current) clearInterval(voiceTimerRef.current);
-      voiceTimerRef.current = setInterval(() => {
-        setVoiceSeconds((prev) => {
-          const next = prev + 1;
-          if (next >= 60) stopInlineVoiceRecording();
-          return next;
-        });
-      }, 1000);
-    } catch {
-      setFormError(
-        isFa
-          ? 'مجوز میکروفن رد شد. می‌توانید از کادر دستور متنی فارسی استفاده کنید.'
-          : 'Microphone permission denied. Use the text command input instead.',
-      );
-    }
-  };
-
-  const toggleInlineDictation = () => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        continuous: boolean;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        continuous: boolean;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-    };
-    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SR) {
-      setFormError(
-        isFa
-          ? 'دیکته سریع مرورگر در این دستگاه پشتیبانی نمی‌شود؛ از دکمه ضبط صدا یا تایپ دستور استفاده کنید.'
-          : 'Browser dictation is not supported here; use audio recording or text command.',
-      );
-      return;
-    }
-    if (voiceListening) {
-      voiceRecogRef.current?.stop();
-      setVoiceListening(false);
-      return;
-    }
-    const rec = new SR();
-    rec.lang = isFa ? 'fa-IR' : 'en-US';
-    rec.continuous = false;
-    rec.interimResults = false;
-    rec.onresult = (ev) => {
-      const parts: string[] = [];
-      for (let i = 0; i < ev.results.length; i += 1) {
-        parts.push(ev.results[i][0]?.transcript || '');
-      }
-      const heard = parts.join(' ').trim();
-      if (heard) setVoiceInputText((prev) => (prev ? `${prev} ${heard}` : heard));
-    };
-    rec.onerror = () => setVoiceListening(false);
-    rec.onend = () => setVoiceListening(false);
-    voiceRecogRef.current = rec;
-    setVoiceListening(true);
-    rec.start();
   };
 
   const handleApplySmartGeneral = (result: GeneralAiExtractionResult) => {
@@ -934,7 +761,7 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
                 className="h-9 px-3 rounded-lg border border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:opacity-90 text-xs font-semibold flex items-center gap-1.5"
               >
                 <Sparkles className="w-3.5 h-3.5" />
-                <span>{isFa ? 'ثبت خودکار (فایل / اسکن / صدا)' : 'Auto Intake (File / Scan / Voice)'}</span>
+                <span>{isFa ? 'ثبت خودکار (فایل / اسکن / متن)' : 'Auto Intake (File / Scan / Text)'}</span>
               </button>
             )}
             <button
@@ -1103,52 +930,12 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
                 </div>
               )}
 
-              {/* Inline Dual-Layer Persian Voice & Text-to-Fields Bar */}
+              {/* Inline Persian Text-to-Fields Command Bar (Highlight Rings + One-Click Undo) */}
               <div
-                data-testid="packing-voice-bar"
+                data-testid="packing-text-command-bar"
                 className="p-3.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2.5"
               >
                 <div className="flex flex-wrap items-center gap-2">
-                  {!voiceRecording ? (
-                    <button
-                      type="button"
-                      disabled={voiceBusy}
-                      onClick={startInlineVoiceRecording}
-                      data-testid="packing-voice-record-btn"
-                      className="h-9 px-3 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-                    >
-                      <Mic className="w-3.5 h-3.5" />
-                      <span>{isFa ? 'ضبط صوت' : 'Voice'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={stopInlineVoiceRecording}
-                      className="h-9 px-3 rounded-lg bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 animate-pulse"
-                    >
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span className="tabular-nums">
-                        {String(Math.floor(voiceSeconds / 60)).padStart(2, '0')}:
-                        {String(voiceSeconds % 60).padStart(2, '0')} / 01:00
-                      </span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={voiceBusy || voiceRecording}
-                    onClick={toggleInlineDictation}
-                    title={isFa ? 'دیکته سریع مرورگر (لایه دوم)' : 'Quick browser dictation (Layer B)'}
-                    className={`h-9 px-2.5 rounded-lg border text-xs font-medium inline-flex items-center gap-1 shrink-0 ${
-                      voiceListening
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-600'
-                        : 'border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    <Mic className="w-3.5 h-3.5" />
-                    <span className="hidden sm:inline">{voiceListening ? (isFa ? 'در حال شنیدن...' : 'Listening...') : (isFa ? 'دیکته' : 'Dictate')}</span>
-                  </button>
-
                   <input
                     type="text"
                     value={voiceInputText}
@@ -1159,11 +946,11 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
                         void handleApplyVoiceTextCommand();
                       }
                     }}
-                    data-testid="packing-voice-text-input"
+                    data-testid="packing-text-command-input"
                     placeholder={
                       isFa
-                        ? 'دستور متنی یا صوتی به فرم... (مثلاً: شماره پکینگ PL-4020 تامین‌کننده زیمنس محل ارسال تهران خودرو 60 ایران 985 ع 14)'
-                        : 'Voice or text command to fill fields... (e.g., Packing PL-4020 supplier Siemens origin Tehran)'
+                        ? 'دستور متنی فارسی به فرم... (مثلاً: شماره پکینگ PL-4020 تامین‌کننده زیمنس محل ارسال تهران خودرو 60 ایران 985 ع 14)'
+                        : 'Persian/English text command to fill fields... (e.g., Packing PL-4020 supplier Siemens origin Tehran)'
                     }
                     className="flex-1 min-w-[200px] h-9 px-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs focus:outline-none focus:border-[var(--accent-primary)]"
                   />
@@ -1172,7 +959,7 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
                     type="button"
                     disabled={voiceBusy || !voiceInputText.trim()}
                     onClick={() => void handleApplyVoiceTextCommand()}
-                    data-testid="packing-voice-apply-btn"
+                    data-testid="packing-text-apply-btn"
                     className="h-9 px-3.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45"
                   >
                     {voiceBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
@@ -1182,14 +969,14 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
 
                 {voiceBanner && (
                   <div
-                    data-testid="packing-voice-transcript"
+                    data-testid="packing-text-command-result"
                     className="p-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 text-xs flex flex-wrap items-start justify-between gap-2"
                   >
                     <div className="space-y-1 flex-1 min-w-[200px]">
                       <div className="flex flex-wrap items-center gap-2">
                         <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-bold bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
                           <Cpu className="w-3 h-3" />
-                          {voiceBanner.engine === 'mistral' ? 'Mistral AI' : isFa ? 'موتور محلی' : 'Local Engine'}
+                          {voiceBanner.engine === 'zai' ? 'Z.AI' : isFa ? 'موتور محلی' : 'Local Engine'}
                         </span>
                         <span className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-300 tabular-nums">
                           {isFa
@@ -1200,7 +987,7 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
                       {voiceBanner.transcript && (
                         <p className="text-[11px] text-[var(--text-primary)]">
                           <span className="font-semibold text-[var(--text-secondary)]">
-                            {isFa ? 'متن تشخیص‌داده‌شده: ' : 'Transcript: '}
+                            {isFa ? 'دستور پردازش‌شده: ' : 'Command: '}
                           </span>
                           {voiceBanner.transcript}
                         </p>
@@ -1215,7 +1002,7 @@ export const PackingWizardModal: React.FC<PackingWizardModalProps> = ({
                       <button
                         type="button"
                         onClick={handleUndoVoiceFill}
-                        data-testid="packing-voice-undo"
+                        data-testid="packing-text-undo-btn"
                         className="h-7 px-2.5 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] hover:bg-[var(--bg-subtle)] text-[11px] font-semibold inline-flex items-center gap-1 shrink-0"
                       >
                         <RotateCcw className="w-3 h-3" />

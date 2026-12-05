@@ -41,6 +41,7 @@ services:
       - .env
     environment:
       NODE_ENV: production
+      NODE_OPTIONS: "--dns-result-order=ipv4first --no-network-family-autoselection"
       PORT: ${PORT:-3000}
       SAMAAN_STORAGE_MODE: postgres
       SAMAAN_UPLOADS_DIR: /app/uploads
@@ -50,11 +51,11 @@ services:
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
       SMTP_FROM: ${SMTP_FROM:-}
-      MISTRAL_API_KEY: ${MISTRAL_API_KEY:-}
-      MISTRAL_BASE_URL: ${MISTRAL_BASE_URL:-https://api.mistral.ai}
-      MISTRAL_CHAT_MODEL: ${MISTRAL_CHAT_MODEL:-mistral-large-latest}
-      MISTRAL_VISION_MODEL: ${MISTRAL_VISION_MODEL:-pixtral-large-latest}
-      MISTRAL_AUDIO_MODEL: ${MISTRAL_AUDIO_MODEL:-voxtral-mini-latest}
+      ZAI_API_KEY: ${ZAI_API_KEY:-}
+      ZAI_BASE_URL: ${ZAI_BASE_URL:-https://api.z.ai/api/paas/v4}
+      ZAI_CHAT_MODEL: ${ZAI_CHAT_MODEL:-glm-4.6v-flash}
+      ZAI_VISION_MODEL: ${ZAI_VISION_MODEL:-glm-4.6v-flash}
+      ZAI_FALLBACK_CHAT_MODELS: ${ZAI_FALLBACK_CHAT_MODELS:-glm-4.7-flash,glm-4.5-flash}
     volumes:
       - samaan_uploads:/app/uploads
       - samaan_data:/app/data

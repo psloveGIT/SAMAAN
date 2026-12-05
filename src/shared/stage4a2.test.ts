@@ -2,13 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   applyColumnMappingToMatrix,
+  computePdfPageRenderDimensions,
   decideDocumentExtractionRoute,
   inferSpreadsheetColumnMappingLocally,
   mapTextToFormFieldsLocally,
-  MAX_AUDIO_BYTES,
   prepareSpreadsheetSample,
-  validateAndNormalizeVoiceFieldValues,
-  validateAudioPayload,
+  SCANNED_PDF_MAX_DIMENSION,
+  SCANNED_PDF_MAX_PAGES,
+  SCANNED_PDF_MAX_TOTAL_BYTES,
+  validateAndNormalizeTextFieldValues,
+  validateVisionImageBatch,
   type FieldSchemaDescriptor,
   type GeneralAiExtractionResult,
 } from './smartExtractor.ts';
@@ -69,8 +72,64 @@ test('Hybrid Excel/CSV mapping extracts 100% of 260 arbitrary-header rows determ
   assert.equal(extracted.packages?.[259].packageNo, 'PKG-260');
 });
 
-test('Scanned PDF vs. Text PDF vs. Raster Image routing enforces strict guardrail (PDF NEVER routes to Vision)', () => {
-  // 1. Raster image -> vision
+test('Scanned PDF-to-JPEG guardrails cap resolution (<=1400px), max pages (5), MIME allowlist, and total bytes (8 MB)', () => {
+  // Huge 4000x2800 page must be scaled down so longest side <= 1400px preserving aspect ratio
+  const dims = computePdfPageRenderDimensions(4000, 2800);
+  assert.ok(dims.width <= SCANNED_PDF_MAX_DIMENSION);
+  assert.ok(dims.height <= SCANNED_PDF_MAX_DIMENSION);
+  assert.equal(dims.width, SCANNED_PDF_MAX_DIMENSION);
+  assert.equal(dims.height, 980);
+
+  // Small 595x842 A4 page scales cleanly within cap
+  const a4 = computePdfPageRenderDimensions(595, 842);
+  assert.ok(a4.height <= SCANNED_PDF_MAX_DIMENSION);
+  assert.ok(a4.width < a4.height);
+
+  // Valid batch of 5 compressed JPEGs
+  const fivePages = Array.from({ length: SCANNED_PDF_MAX_PAGES }, (_, idx) => ({
+    mimeType: 'image/jpeg',
+    base64Data: Buffer.from(`fake-jpeg-page-${idx + 1}`).toString('base64'),
+  }));
+  const validBatch = validateVisionImageBatch(fivePages);
+  assert.equal(validBatch.ok, true);
+  if (validBatch.ok) {
+    assert.equal(validBatch.images.length, 5);
+  }
+
+  // > 5 pages rejected with 413 TOO_MANY_PAGES
+  const sixPages = [
+    ...fivePages,
+    { mimeType: 'image/jpeg', base64Data: Buffer.from('page-6').toString('base64') },
+  ];
+  const tooMany = validateVisionImageBatch(sixPages);
+  assert.equal(tooMany.ok, false);
+  if (!tooMany.ok) {
+    assert.equal(tooMany.status, 413);
+    assert.equal(tooMany.code, 'TOO_MANY_PAGES');
+  }
+
+  // Unsupported MIME inside image batch rejected with 415
+  const badMime = validateVisionImageBatch([
+    { mimeType: 'application/pdf', base64Data: Buffer.from('%PDF-1.4').toString('base64') },
+  ]);
+  assert.equal(badMime.ok, false);
+  if (!badMime.ok) {
+    assert.equal(badMime.status, 415);
+    assert.equal(badMime.code, 'UNSUPPORTED_IMAGE_MIME');
+  }
+
+  // Oversized combined payload > 8 MB rejected with 413
+  const hugePage = 'A'.repeat(Math.ceil(((SCANNED_PDF_MAX_TOTAL_BYTES + 2048) * 4) / 3));
+  const oversized = validateVisionImageBatch([{ mimeType: 'image/jpeg', base64Data: hugePage }]);
+  assert.equal(oversized.ok, false);
+  if (!oversized.ok) {
+    assert.equal(oversized.status, 413);
+    assert.equal(oversized.code, 'VISION_PAYLOAD_TOO_LARGE');
+  }
+});
+
+test('Document routing cleanly separates single photo -> vision, client-rendered scanned PDF -> pdf_vision, text PDF -> pdf_text, and raw scanned PDF -> 422', () => {
+  // 1. Single raster photo -> vision
   const pngDecision = decideDocumentExtractionRoute({
     mimeType: 'image/png',
     base64Data: Buffer.from('fake-png-bytes').toString('base64'),
@@ -79,25 +138,40 @@ test('Scanned PDF vs. Text PDF vs. Raster Image routing enforces strict guardrai
   assert.equal(pngDecision.ok, true);
   if (pngDecision.ok) {
     assert.equal(pngDecision.route, 'vision');
+    assert.equal(pngDecision.images?.length, 1);
   }
 
-  // 2. Scanned PDF (image XObject + no selectable text) -> pdf_ocr (NEVER vision!)
+  // 2. Client-rendered scanned PDF JPEG batch -> pdf_vision (free Z.AI Vision)
+  const pdfVisionDecision = decideDocumentExtractionRoute({
+    sourceType: 'scanned_pdf',
+    images: [
+      { mimeType: 'image/jpeg', base64Data: Buffer.from('jpeg-p1').toString('base64') },
+      { mimeType: 'image/jpeg', base64Data: Buffer.from('jpeg-p2').toString('base64') },
+    ],
+  });
+  assert.equal(pdfVisionDecision.ok, true);
+  if (pdfVisionDecision.ok) {
+    assert.equal(pdfVisionDecision.route, 'pdf_vision');
+    assert.equal(pdfVisionDecision.images?.length, 2);
+  }
+
+  // 3. Raw scanned PDF without client-rendered images -> 422 guidance (no paid OCR, never raw PDF in Vision)
   const scannedPdfBytes = Buffer.from(
     '%PDF-1.4\n1 0 obj << /Type /XObject /Subtype /Image /Filter /DCTDecode >> stream \xFF\xD8\xFF endstream endobj\n%%EOF',
     'latin1',
   );
-  const scannedDecision = decideDocumentExtractionRoute({
+  const rawScanned = decideDocumentExtractionRoute({
     mimeType: 'application/pdf',
     base64Data: scannedPdfBytes.toString('base64'),
     mode: 'file',
   });
-  assert.equal(scannedDecision.ok, true);
-  if (scannedDecision.ok) {
-    assert.equal(scannedDecision.route, 'pdf_ocr');
-    assert.notEqual(scannedDecision.route, 'vision');
+  assert.equal(rawScanned.ok, false);
+  if (!rawScanned.ok) {
+    assert.equal(rawScanned.status, 422);
+    assert.equal(rawScanned.code, 'SCANNED_PDF_REQUIRES_IMAGE_RENDER');
   }
 
-  // 3. Selectable-text PDF -> pdf_text
+  // 4. Selectable-text PDF -> pdf_text
   const richTextPdf = Buffer.from(
     '%PDF-1.4\nBT (Packing List Number PL-9001 Supplier Mapna Group Dispatch Location Karaj Factory) Tj ' +
       '(Package 1 Wooden Box Control Valve Assembly Gross Weight 450 kg Net Weight 410 kg Quantity 12 pcs) Tj ET\n%%EOF',
@@ -114,7 +188,7 @@ test('Scanned PDF vs. Text PDF vs. Raster Image routing enforces strict guardrai
     assert.ok(textPdfDecision.extractedText?.includes('PL-9001'));
   }
 
-  // 4. Unsupported MIME type -> HTTP 415 rejection
+  // 5. Unsupported MIME type -> HTTP 415 rejection
   const badMime = decideDocumentExtractionRoute({
     mimeType: 'application/x-msdownload',
     base64Data: Buffer.from('MZ...').toString('base64'),
@@ -126,31 +200,7 @@ test('Scanned PDF vs. Text PDF vs. Raster Image routing enforces strict guardrai
   }
 });
 
-test('Voice & text-to-fields validates audio MIME/size bounds, strips undeclared keys, and parses Persian commands locally', () => {
-  // Audio validation: valid mp4 (iPhone Safari)
-  const validAudio = validateAudioPayload({
-    base64Data: Buffer.from('small-audio-sample').toString('base64'),
-    mimeType: 'audio/mp4',
-  });
-  assert.equal(validAudio.ok, true);
-
-  // Audio validation: invalid MIME
-  const badAudioMime = validateAudioPayload({
-    base64Data: Buffer.from('not-audio').toString('base64'),
-    mimeType: 'text/html',
-  });
-  assert.equal(badAudioMime.ok, false);
-  if (!badAudioMime.ok) assert.equal(badAudioMime.status, 415);
-
-  // Audio validation: > 10 MB payload rejected with 413
-  const hugeBase64 = 'A'.repeat(Math.ceil(((MAX_AUDIO_BYTES + 1024) * 4) / 3));
-  const oversized = validateAudioPayload({
-    base64Data: hugeBase64,
-    mimeType: 'audio/webm',
-  });
-  assert.equal(oversized.ok, false);
-  if (!oversized.ok) assert.equal(oversized.status, 413);
-
+test('Persian Text-to-Fields strips undeclared keys, snaps canonical options, and parses natural Persian commands locally', () => {
   const schema: FieldSchemaDescriptor[] = [
     { key: 'packingListNo', labelFa: 'شماره پکینگ لیست', type: 'string' },
     { key: 'supplier', labelFa: 'تامین‌کننده', type: 'string' },
@@ -162,7 +212,7 @@ test('Voice & text-to-fields validates audio MIME/size bounds, strips undeclared
   ];
 
   // Strict schema validation strips hallucinated keys and snaps canonical options
-  const validated = validateAndNormalizeVoiceFieldValues(
+  const validated = validateAndNormalizeTextFieldValues(
     {
       packingListNo: 'PL-4020',
       freightCost: '45,000,000',
@@ -177,19 +227,19 @@ test('Voice & text-to-fields validates audio MIME/size bounds, strips undeclared
   assert.equal('undeclaredSecretKey' in validated.fields, false);
 
   // Deterministic Persian natural-language command parsing
-  const localVoice = mapTextToFormFieldsLocally(
+  const localCmd = mapTextToFormFieldsLocally(
     'شماره پکینگ PL-4020 تامین کننده زیمنس محل ارسال تهران خودرو 60 ایران 985 ع 14 راننده علی محمدی کرایه حمل 45000000 ریال نوع بسته بندی صندوق چوبی',
     schema,
     'general',
     'jalali',
   );
-  assert.equal(localVoice.engine, 'local');
-  assert.equal(localVoice.fields.packingListNo, 'PL-4020');
-  assert.equal(localVoice.fields.supplier, 'زیمنس');
-  assert.equal(localVoice.fields.dispatchLocation, 'تهران');
-  assert.equal(localVoice.fields.vehicleNo, '60 ایران 985 ع 14');
-  assert.equal(localVoice.fields.driverName, 'علی محمدی');
-  assert.equal(localVoice.fields.freightCost, 45000000);
-  assert.equal(localVoice.fields.packageType, 'صندوق چوبی');
-  assert.ok(localVoice.updatedKeys.length >= 6);
+  assert.equal(localCmd.engine, 'local');
+  assert.equal(localCmd.fields.packingListNo, 'PL-4020');
+  assert.equal(localCmd.fields.supplier, 'زیمنس');
+  assert.equal(localCmd.fields.dispatchLocation, 'تهران');
+  assert.equal(localCmd.fields.vehicleNo, '60 ایران 985 ع 14');
+  assert.equal(localCmd.fields.driverName, 'علی محمدی');
+  assert.equal(localCmd.fields.freightCost, 45000000);
+  assert.equal(localCmd.fields.packageType, 'صندوق چوبی');
+  assert.ok(localCmd.updatedKeys.length >= 6);
 });

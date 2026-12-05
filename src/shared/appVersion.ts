@@ -16,11 +16,53 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.28.0';
-export const APP_BUILD_ID = '2026.06.18-1';
-export const APP_RELEASED_AT = '2026-06-18';
+export const APP_VERSION = '2.28.2';
+export const APP_BUILD_ID = '2026.06.20-1';
+export const APP_RELEASED_AT = '2026-06-20';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.28.2',
+    buildId: '2026.06.20-1',
+    releasedAt: '2026-06-20',
+    titleFa: 'افزودن جستجوی تصویری هوشمند (تک‌تصویر و دسته‌ای تا ۵ عکس) با مدل رایگان Z.AI Vision و فیلتر فوری آفلاین',
+    titleEn: 'Visual / Image Search (Single & Batch up to 5 Photos) via Free Z.AI Vision with Bounded Verification & Offline Fallback',
+    changesFa: [
+      'افزودن تب «جستجوی تصویری (تک / دسته‌ای)» در صفحه جستجوی سراسری با پشتیبانی از بارگذاری تصویر از دسکتاپ، انتخاب از گالری و عکس‌برداری مستقیم با دوربین آیفون (Safari/PWA) همراه با فشرده‌سازی خودکار سمت کلاینت (حداکثر ۱۰۲۴ پیکسل و کیفیت JPEG 0.75)',
+      'پیاده‌سازی معماری دومرحله‌ای ایمن و سریع در مسیر احراز هویت‌شده POST /api/ai/visual-search: استخراج JSON ساختاریافته (کد قطعه، سریال، متن چاپی، دسته تجهیز، جنس، رنگ و کلیدواژه دوزبانه) با مدل رایگان Z.AI Vision (glm-4.6v-flash) و تطبیق دقیق در پروژه فعال با اولویت ردیف‌های دارای تصویر و تأیید بصری اختیاری روی ۲ تا ۳ گزینه برتر',
+      'اجرای جستجوی دسته‌ای (تا ۵ تصویر) با صف ترتیبی ایمن (Concurrency = 1)، فاصله زمانی میان درخواست‌ها و تلاش مجدد خودکار در خطای ۴۲۹/۱۳۰۵ جهت جلوگیری از محدودیت همزمانی سرویس رایگان Z.AI',
+      'نمایش ردیف‌های منطبق با درصد اطمینان، توضیح فارسی دلیل تطابق، پیش‌نمایش تصویر بندانگشتی و دکمه پرش تک‌کلیکی به ردیف مورد نظر در تجهیزات کلی یا جزئیات تجهیزات',
+      'پشتیبانی کامل از حالت آفلاین یا نبود کلید ZAI_API_KEY در موتور محلی (browserEngine) با نمایش اعلان شفاف فارسی و امکان فیلتر فوری کلیدواژه/تگ روی ردیف‌های دارای تصویر بدون هیچ تغییر در جداول PostgreSQL',
+    ],
+    changesEn: [
+      'Added a Visual / Image Search tab (Single & Batch modes) inside Global Search supporting desktop drag-and-drop, photo library selection, and iPhone Safari/PWA camera capture with client-side compression (max 1024px longest edge, JPEG quality 0.75)',
+      'Implemented the 2-step authenticated RBAC endpoint POST /api/ai/visual-search: extracts structured equipment metadata (part/tag numbers, serials, printed text, category, material, color, bilingual keywords) via free Z.AI Vision (glm-4.6v-flash), ranks active-project records prioritizing image-bearing rows, and supports optional bounded visual verification on top 2–3 close candidates',
+      'Enforced strict concurrency = 1 serial batch processing (up to 5 photos) with inter-request spacing and HTTP 429/1305 backoff retry to respect Z.AI free-tier concurrency limits',
+      'Rendered ranked matches with confidence badges, Persian match explanations, stored thumbnail previews, and one-click navigation directly to the matched General or Detailed item',
+      'Added resilient offline/unconfigured fallback in browserEngine with a clear Persian notice and instant local keyword/tag filtering across image-bearing rows with zero PostgreSQL schema changes',
+    ],
+  },
+  {
+    version: '2.28.1',
+    buildId: '2026.06.19-1',
+    releasedAt: '2026-06-19',
+    titleFa: 'مهاجرت هوش مصنوعی به مدل‌های رایگان Z.AI، حذف کامل بخش صوتی، خوانش PDF اسکن‌شده با Vision رایگان و مقاوم‌سازی شبکه داکر',
+    titleEn: 'Z.AI Free-Tier AI Migration, Complete Voice/Audio Removal, Client-Rendered Scanned PDF Vision Flow & Docker IPv4 Networking Hardening',
+    changesFa: [
+      'جایگزینی کامل سرویس هوش مصنوعی سمت سرور با مدل‌های رایگان Z.AI (سازگار با OpenAI: glm-4.6v-flash و چرخش خودکار روی مدل‌های پشتیبان glm-4.7-flash و glm-4.5-flash) با غیرفعال‌سازی همیشگی حالت thinking برای دریافت پاسخ مستقیم، پاک‌سازی ایمن خروجی JSON از کادرهای Markdown، تلاش مجدد خودکار در خطای 429/1305 و بازگشت بی‌دردسر به موتور محلی آفلاین در صورت خطا یا نبود کلید',
+      'حذف کامل تمام قابلیت‌ها و مسیرهای صوتی/گفتاری (POST /api/ai/voice-to-fields، ضبط صدا و دیکته مرورگر) با حفظ کامل و پایدار فرمان متنی طبیعی فارسی (Text-to-Fields) همراه با هایلایت فیلدها و دکمه بازگردانی (Undo) در فرم پکینگ و پنجره ورود هوشمند',
+      'حذف کامل OCR پولی و پیاده‌سازی تبدیل سمت کلاینت صفحات PDF اسکن‌شده به تصاویر JPEG فشرده (حداکثر ۵ صفحه، سقف ۱۴۰۰ پیکسل و ۸ مگابایت) جهت استخراج مستقیم با مدل رایگان Z.AI Vision در همان جدول پیش‌نمایش و ویرایش اجباری RTL',
+      'ارتقای کارت وضعیت هوش مصنوعی ویژه مدیر ارشد (Superuser) به مشخصات Z.AI (نشانی سرور، مدل گفتگو، مدل بینایی و مدل‌های پشتیبان) همراه با آزمون واقعی POST /chat/completions با max_tokens: 15 و نمایش دقیق تاخیر (ms) و خطاهای شفاف فارسی',
+      'افزودن تنظیمات مقاوم‌سازی DNS/IPv4 در docker-compose.yml (NODE_OPTIONS با ipv4first و no-network-family-autoselection) برای جلوگیری از تایم‌اوت اتصال Node.js 20 به api.z.ai بدون هیچ‌گونه تغییر در جداول PostgreSQL',
+    ],
+    changesEn: [
+      'Migrated server-side AI completely to Z.AI free-tier OpenAI-compatible models (glm-4.6v-flash with automatic fallback rotation across glm-4.7-flash and glm-4.5-flash), enforcing thinking: { type: "disabled" }, resilient markdown-fence JSON parsing, HTTP 429/1305 retry backoff, and seamless local offline engine fallback',
+      'Completely removed all Voice/Audio endpoints, MediaRecorder capture, browser speech dictation, and audio tabs while keeping Persian natural-language Text-to-Fields (highlight rings + one-click Undo) working cleanly with Z.AI and local fallback',
+      'Removed paid OCR calls and implemented client-side scanned PDF-to-JPEG conversion via bundled pdfjs-dist (strict max 5 pages, 1400px longest side, 8 MB total cap) routed to free Z.AI Vision into the mandatory editable RTL preview table',
+      'Updated the Superuser AI diagnostics card to Z.AI configuration (Base URL, Chat Model, Vision Model, Fallback Models; Audio row removed) and upgraded the live connection test to a real POST /chat/completions probe (max_tokens: 15) reporting latency and sanitized Persian errors',
+      'Hardened Docker Node.js 20 networking via NODE_OPTIONS (--dns-result-order=ipv4first --no-network-family-autoselection) in docker-compose.yml and updated .env.example to ZAI_* variables with zero PostgreSQL schema changes',
+    ],
+  },
   {
     version: '2.28.0',
     buildId: '2026.06.18-1',

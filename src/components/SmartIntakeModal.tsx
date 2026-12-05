@@ -9,12 +9,11 @@ import {
   FileSpreadsheet,
   FileText,
   Loader2,
-  Mic,
+  MessageSquareText,
   Plus,
   RefreshCw,
   RotateCcw,
   Sparkles,
-  Square,
   Trash2,
   Upload,
   X,
@@ -24,19 +23,21 @@ import {
   apiRequest,
   ApiError,
   postTextToFields,
-  postVoiceToFields,
   requestSpreadsheetColumnMapping,
 } from '../lib/api.ts';
+import { inspectAndPreparePdfForIntake } from '../lib/pdfToImages.ts';
 import {
   applyColumnMappingToMatrix,
   extractEquipmentOffline,
   inferSpreadsheetColumnMappingLocally,
   prepareSpreadsheetSample,
+  SCANNED_PDF_MAX_PAGES,
   type CellConfidenceLevel,
   type ExtractionEngine,
   type ExtractionRoute,
   type FieldSchemaDescriptor,
   type SmartGeneralHeaderFields,
+  type VisionImageInput,
 } from '../shared/smartExtractor.ts';
 import { parseSpreadsheetFile } from '../shared/spreadsheetImport.ts';
 import type { DetailedEntry } from '../shared/types.ts';
@@ -146,30 +147,7 @@ interface SmartIntakeModalProps {
   onApplyDetailed?: (result: DetailedAiExtractionResult, mode: 'fill_first' | 'save_all') => void | Promise<void>;
 }
 
-type IntakeTab = 'file' | 'scan' | 'voice';
-
-const MAX_RECORD_SECONDS = 60;
-
-export function selectBestRecorderMime(): { mimeType: string; ext: string } {
-  if (typeof MediaRecorder === 'undefined' || typeof MediaRecorder.isTypeSupported !== 'function') {
-    return { mimeType: 'audio/webm', ext: 'webm' };
-  }
-  const candidates: Array<{ mimeType: string; ext: string }> = [
-    { mimeType: 'audio/webm;codecs=opus', ext: 'webm' },
-    { mimeType: 'audio/webm', ext: 'webm' },
-    { mimeType: 'audio/mp4', ext: 'm4a' },
-    { mimeType: 'audio/ogg;codecs=opus', ext: 'ogg' },
-    { mimeType: 'audio/ogg', ext: 'ogg' },
-  ];
-  for (const c of candidates) {
-    try {
-      if (MediaRecorder.isTypeSupported(c.mimeType)) return c;
-    } catch {
-      // ignore
-    }
-  }
-  return { mimeType: 'audio/webm', ext: 'webm' };
-}
+type IntakeTab = 'file' | 'scan' | 'text';
 
 function readFileAsBase64(file: File | Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -184,26 +162,18 @@ function readFileAsBase64(file: File | Blob): Promise<string> {
   });
 }
 
-function formatTimer(sec: number): string {
-  const m = Math.floor(sec / 60);
-  const s = sec % 60;
-  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
-}
-
 function routeLabel(route: ExtractionRoute | undefined, isFa: boolean): string {
   switch (route) {
     case 'spreadsheet_hybrid':
       return isFa ? 'نگاشت هیبریدی اکسل' : 'Hybrid Sheet Map';
     case 'spreadsheet_standard':
       return isFa ? 'جدول استاندارد' : 'Standard Sheet';
-    case 'pdf_ocr':
-      return 'Mistral OCR';
+    case 'pdf_vision':
+      return isFa ? 'Z.AI Vision (PDF اسکن‌شده)' : 'Z.AI Vision (Scanned PDF)';
     case 'pdf_text':
       return isFa ? 'متن PDF' : 'PDF Text';
     case 'vision':
-      return 'Mistral Vision';
-    case 'voice':
-      return isFa ? 'تبدیل گفتار' : 'Voice Audio';
+      return 'Z.AI Vision';
     case 'text':
       return isFa ? 'دستور متنی' : 'Text Command';
     default:
@@ -258,15 +228,8 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
   } | null>(null);
   const lastRunRef = useRef<(() => Promise<void>) | null>(null);
 
-  // Voice Layer A (MediaRecorder) + Layer B (SpeechRecognition + text command)
-  const [voiceCommandText, setVoiceCommandText] = useState('');
-  const [recording, setRecording] = useState(false);
-  const [recordSeconds, setRecordSeconds] = useState(0);
-  const [browserListening, setBrowserListening] = useState(false);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
-  const recordTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  // Persian/English Text-to-Fields command input
+  const [commandText, setCommandText] = useState('');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const scanInputRef = useRef<HTMLInputElement | null>(null);
@@ -325,23 +288,10 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
   };
 
   useEffect(() => {
-    if (!open) {
-      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
-      try {
-        if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-          mediaRecorderRef.current.stop();
-        }
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setRecording(false);
-      setBrowserListening(false);
-      return;
-    }
+    if (!open) return;
     clearPreviewState();
     setParsedWorkbook(null);
-    setVoiceCommandText('');
+    setCommandText('');
     setBusy(false);
     setStatusLabel('');
     lastRunRef.current = null;
@@ -519,28 +469,36 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
   };
 
   const runDocumentAiRequest = async (payload: {
-    mode: 'file' | 'scan' | 'voice';
+    mode: 'file' | 'scan' | 'text';
     mimeType?: string;
     base64Data?: string;
     textData?: string;
+    images?: VisionImageInput[];
+    sourceType?: 'scanned_pdf' | 'image';
+    extraWarnings?: string[];
   }) => {
     setBusy(true);
     setErrorMsg('');
     setStatusLabel(
-      payload.mode === 'scan'
+      payload.sourceType === 'scanned_pdf'
         ? isFa
-          ? 'در حال تحلیل تصویر سند با Mistral Vision...'
-          : 'Analyzing document image with Mistral Vision...'
-        : payload.mimeType === 'application/pdf'
+          ? `در حال تحلیل ${(payload.images?.length || 1).toLocaleString('fa-IR')} صفحه PDF اسکن‌شده با Z.AI Vision...`
+          : `Analyzing ${payload.images?.length || 1} scanned PDF page(s) with Z.AI Vision...`
+        : payload.mode === 'scan'
           ? isFa
-            ? 'در حال بررسی متن PDF و اجرای OCR هوشمند...'
-            : 'Extracting PDF text / running Mistral OCR...'
-          : isFa
-            ? 'در حال استخراج هوشمند اطلاعات...'
-            : 'Extracting structured data...',
+            ? 'در حال تحلیل تصویر سند با Z.AI Vision...'
+            : 'Analyzing document image with Z.AI Vision...'
+          : payload.mimeType === 'application/pdf'
+            ? isFa
+              ? 'در حال ساختاردهی متن PDF با Z.AI...'
+              : 'Structuring PDF text with Z.AI...'
+            : isFa
+              ? 'در حال استخراج هوشمند اطلاعات...'
+              : 'Extracting structured data...',
     );
 
     try {
+      const { extraWarnings, ...requestBody } = payload;
       const res = await apiRequest<{
         result: Record<string, unknown>;
         engine?: ExtractionEngine;
@@ -551,18 +509,23 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
           target,
           lang: prefs.language,
           calendar: prefs.calendar,
-          ...payload,
+          ...requestBody,
         }),
       });
-      const eng: ExtractionEngine = res.engine === 'mistral' ? 'mistral' : 'local';
-      const rt: ExtractionRoute = res.route || (eng === 'mistral' ? 'text' : 'local');
+      const eng: ExtractionEngine = res.engine === 'zai' ? 'zai' : 'local';
+      const rt: ExtractionRoute = res.route || (eng === 'zai' ? 'text' : 'local');
+      const resultObj = { ...(res.result || {}) };
+      if (extraWarnings && extraWarnings.length > 0) {
+        const existingWarns = Array.isArray(resultObj.warnings) ? (resultObj.warnings as string[]) : [];
+        resultObj.warnings = [...extraWarnings, ...existingWarns];
+      }
       if (target === 'general') {
-        hydrateGeneralPreview(res.result || {}, eng, rt);
+        hydrateGeneralPreview(resultObj, eng, rt);
       } else {
-        hydrateDetailedPreview(res.result || {}, eng, rt);
+        hydrateDetailedPreview(resultObj, eng, rt);
       }
     } catch (err) {
-      if (err instanceof ApiError && (err.status === 413 || err.status === 415 || err.status === 400)) {
+      if (err instanceof ApiError && (err.status === 413 || err.status === 415 || err.status === 400 || err.status === 422)) {
         setErrorMsg(err.message);
       } else {
         const offline = extractEquipmentOffline({
@@ -581,7 +544,11 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
               : 'AI server unavailable; used local deterministic extractor.';
         const merged = {
           ...(offline as unknown as Record<string, unknown>),
-          warnings: [warnMsg, ...((offline.warnings as string[]) || [])],
+          warnings: [
+            ...(payload.extraWarnings || []),
+            warnMsg,
+            ...((offline.warnings as string[]) || []),
+          ],
         };
         if (target === 'general') {
           hydrateGeneralPreview(merged, 'local', 'local');
@@ -649,23 +616,74 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
       return;
     }
 
+    if (lower.endsWith('.pdf') || file.type === 'application/pdf') {
+      setBusy(true);
+      setStatusLabel(isFa ? 'در حال بررسی فایل PDF...' : 'Inspecting PDF document...');
+      try {
+        const prep = await inspectAndPreparePdfForIntake(file, (lbl) => setStatusLabel(lbl), isFa);
+        if (prep.kind === 'pdf_text') {
+          const runFn = () =>
+            runDocumentAiRequest({
+              mode: 'file',
+              mimeType: 'application/pdf',
+              textData: prep.text,
+            });
+          lastRunRef.current = runFn;
+          await runFn();
+        } else {
+          const extraWarnings: string[] = [];
+          if (prep.truncatedPagesCount > 0) {
+            extraWarnings.push(
+              isFa
+                ? `فایل PDF اسکن‌شده دارای ${prep.totalPages.toLocaleString('fa-IR')} صفحه بود؛ برای رعایت محدودیت حجم و سرعت، تنها ${prep.renderedPages.toLocaleString('fa-IR')} صفحه اول (حداکثر ${SCANNED_PDF_MAX_PAGES.toLocaleString('fa-IR')} صفحه) به تصویر JPEG فشرده تبدیل و تحلیل شد.`
+                : `Scanned PDF had ${prep.totalPages} pages; only the first ${prep.renderedPages} pages (max ${SCANNED_PDF_MAX_PAGES}) were rendered to compressed JPEGs for Z.AI Vision.`,
+            );
+          }
+          const runFn = () =>
+            runDocumentAiRequest({
+              mode: 'scan',
+              sourceType: 'scanned_pdf',
+              images: prep.images,
+              extraWarnings,
+            });
+          lastRunRef.current = runFn;
+          await runFn();
+        }
+      } catch (err) {
+        setBusy(false);
+        setStatusLabel('');
+        setErrorMsg(
+          err instanceof Error
+            ? err.message
+            : isFa
+              ? 'خطا در پردازش فایل PDF.'
+              : 'Failed to process PDF document.',
+        );
+      }
+      return;
+    }
+
     const base64Data = await readFileAsBase64(file);
     const mimeType =
       file.type ||
-      (lower.endsWith('.pdf')
-        ? 'application/pdf'
-        : lower.endsWith('.png')
-          ? 'image/png'
-          : lower.endsWith('.webp')
-            ? 'image/webp'
-            : 'image/jpeg');
-    const runFn = () => runDocumentAiRequest({ mode: sourceMode, mimeType, base64Data });
+      (lower.endsWith('.png')
+        ? 'image/png'
+        : lower.endsWith('.webp')
+          ? 'image/webp'
+          : 'image/jpeg');
+    const runFn = () =>
+      runDocumentAiRequest({
+        mode: sourceMode,
+        mimeType,
+        base64Data,
+        sourceType: 'image',
+      });
     lastRunRef.current = runFn;
     await runFn();
   };
 
-  const applyVoiceFieldsToPreview = (res: Awaited<ReturnType<typeof postTextToFields>>) => {
-    setTranscript(res.transcript || voiceCommandText);
+  const applyTextFieldsToPreview = (res: Awaited<ReturnType<typeof postTextToFields>>) => {
+    setTranscript(res.transcript || commandText);
     setWarnings(res.warnings || []);
     setEngineUsed(res.engine);
     setRouteUsed(res.route);
@@ -771,9 +789,9 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
   };
 
   const handleAnalyzeTextCommand = async () => {
-    const trimmed = voiceCommandText.trim();
+    const trimmed = commandText.trim();
     if (!trimmed) {
-      setErrorMsg(isFa ? 'لطفاً ابتدا دستور متنی یا صوتی را وارد کنید.' : 'Please enter a command first.');
+      setErrorMsg(isFa ? 'لطفاً ابتدا دستور متنی را وارد کنید.' : 'Please enter a text command first.');
       return;
     }
     const runFn = async () => {
@@ -788,7 +806,7 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
           lang: prefs.language,
           calendar: prefs.calendar,
         });
-        applyVoiceFieldsToPreview(res);
+        applyTextFieldsToPreview(res);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : isFa ? 'خطا در تحلیل دستور متنی.' : 'Failed to parse command.');
       } finally {
@@ -798,166 +816,6 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
     };
     lastRunRef.current = runFn;
     await runFn();
-  };
-
-  const stopRecording = () => {
-    if (recordTimerRef.current) {
-      clearInterval(recordTimerRef.current);
-      recordTimerRef.current = null;
-    }
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
-      try {
-        mediaRecorderRef.current.stop();
-      } catch {
-        // ignore
-      }
-    }
-    setRecording(false);
-  };
-
-  const startVoiceRecording = async () => {
-    setErrorMsg('');
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      setErrorMsg(
-        isFa
-          ? 'مرورگر امکان دسترسی به میکروفن را ندارد. می‌توانید از کادر دستور متنی (لایه دوم) استفاده کنید.'
-          : 'Microphone access is unavailable in this browser. Use the Layer B text command box instead.',
-      );
-      return;
-    }
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const best = selectBestRecorderMime();
-      const recorder = MediaRecorder.isTypeSupported(best.mimeType)
-        ? new MediaRecorder(stream, { mimeType: best.mimeType })
-        : new MediaRecorder(stream);
-      audioChunksRef.current = [];
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) audioChunksRef.current.push(ev.data);
-      };
-      recorder.onstop = async () => {
-        stream.getTracks().forEach((tr) => tr.stop());
-        const effectiveMime = recorder.mimeType || best.mimeType || 'audio/webm';
-        const blob = new Blob(audioChunksRef.current, { type: effectiveMime });
-        if (blob.size < 400) {
-          setErrorMsg(isFa ? 'صدایی ضبط نشد. لطفاً دوباره تلاش کنید.' : 'No audio captured. Please retry.');
-          return;
-        }
-        const audioBase64 = await readFileAsBase64(blob);
-        const runFn = async () => {
-          setBusy(true);
-          setErrorMsg('');
-          setStatusLabel(isFa ? 'در حال تبدیل گفتار به متن و استخراج فیلدها...' : 'Transcribing speech & extracting fields...');
-          try {
-            const res = await postVoiceToFields({
-              audioBase64,
-              mimeType: effectiveMime,
-              filename: `recording.${best.ext}`,
-              target,
-              fieldSchema,
-              lang: prefs.language,
-              calendar: prefs.calendar,
-              fallbackTranscript: voiceCommandText.trim() || undefined,
-            });
-            if (res.transcript) setVoiceCommandText(res.transcript);
-            applyVoiceFieldsToPreview(res);
-          } catch (err) {
-            setErrorMsg(
-              err instanceof Error
-                ? err.message
-                : isFa
-                  ? 'خطا در تبدیل فایل صوتی.'
-                  : 'Failed to transcribe audio.',
-            );
-          } finally {
-            setBusy(false);
-            setStatusLabel('');
-          }
-        };
-        lastRunRef.current = runFn;
-        await runFn();
-      };
-
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setRecording(true);
-      setRecordSeconds(0);
-      if (recordTimerRef.current) clearInterval(recordTimerRef.current);
-      recordTimerRef.current = setInterval(() => {
-        setRecordSeconds((prev) => {
-          const next = prev + 1;
-          if (next >= MAX_RECORD_SECONDS) {
-            stopRecording();
-          }
-          return next;
-        });
-      }, 1000);
-    } catch {
-      setErrorMsg(
-        isFa
-          ? 'مجوز میکروفن صادر نشد. لطفاً دسترسی میکروفن را فعال کنید یا از کادر دستور متنی استفاده نمایید.'
-          : 'Microphone permission was denied. Enable microphone access or use the text command box.',
-      );
-    }
-  };
-
-  const toggleBrowserDictation = () => {
-    const win = window as unknown as {
-      SpeechRecognition?: new () => {
-        lang: string;
-        continuous: boolean;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-      webkitSpeechRecognition?: new () => {
-        lang: string;
-        continuous: boolean;
-        interimResults: boolean;
-        onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-        onerror: (() => void) | null;
-        onend: (() => void) | null;
-        start: () => void;
-        stop: () => void;
-      };
-    };
-    const SR = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SR) {
-      setErrorMsg(
-        isFa
-          ? 'دیکته مستقیم مرورگر در این دستگاه پشتیبانی نمی‌شود؛ از دکمه ضبط صوت (لایه اول) یا تایپ دستور استفاده کنید.'
-          : 'Browser SpeechRecognition is unavailable on this device; use Layer A audio recording or text command.',
-      );
-      return;
-    }
-    if (browserListening) {
-      recognitionRef.current?.stop();
-      setBrowserListening(false);
-      return;
-    }
-    setErrorMsg('');
-    const rec = new SR();
-    rec.lang = isFa ? 'fa-IR' : 'en-US';
-    rec.continuous = false;
-    rec.interimResults = false;
-    rec.onresult = (ev) => {
-      const parts: string[] = [];
-      for (let i = 0; i < ev.results.length; i += 1) {
-        parts.push(ev.results[i][0]?.transcript || '');
-      }
-      const heard = parts.join(' ').trim();
-      if (heard) {
-        setVoiceCommandText((prev) => (prev ? `${prev} ${heard}` : heard));
-      }
-    };
-    rec.onerror = () => setBrowserListening(false);
-    rec.onend = () => setBrowserListening(false);
-    recognitionRef.current = rec;
-    setBrowserListening(true);
-    rec.start();
   };
 
   const handleConfirmApply = async (detailedApplyMode: 'fill_first' | 'save_all' = 'save_all') => {
@@ -1054,16 +912,16 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
             </div>
             <div>
               <h3 className="text-sm sm:text-base font-bold">
-                {isFa ? 'ورود هوشمند اسناد، پکینگ لیست و فرمان صوتی' : 'Smart Document, Packing List & Voice Intake'}
+                {isFa ? 'ورود هوشمند اسناد، پکینگ لیست و دستور متنی' : 'Smart Document, Packing List & Text Intake'}
               </h3>
               <p className="text-[11px] text-[var(--text-muted)]">
                 {target === 'general'
                   ? isFa
-                    ? 'استخراج خودکار فایل‌های اکسل/CSV، PDF (متنی و اسکن‌شده)، عکس و صدای فارسی همراه با جدول ویرایش پیش از ثبت'
-                    : 'Extract Excel/CSV, text/scanned PDF, photos & Persian voice with editable validation table before applying'
+                    ? 'استخراج خودکار فایل‌های اکسل/CSV، PDF (متنی و اسکن‌شده)، عکس و دستور متنی فارسی همراه با جدول ویرایش پیش از ثبت'
+                    : 'Extract Excel/CSV, text/scanned PDF, photos & Persian text commands with editable validation table before applying'
                   : isFa
-                    ? 'استخراج اقلام جزئیات تجهیز از فایل، اسکن سند یا فرمان صوتی با بررسی و ویرایش کامل پیش از ثبت'
-                    : 'Extract detailed equipment rows from files, scans, or voice with full inline preview & validation'}
+                    ? 'استخراج اقلام جزئیات تجهیز از فایل، اسکن سند یا دستور متنی با بررسی و ویرایش کامل پیش از ثبت'
+                    : 'Extract detailed equipment rows from files, scans, or text commands with full inline preview & validation'}
               </p>
             </div>
           </div>
@@ -1107,16 +965,16 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
           </button>
           <button
             type="button"
-            onClick={() => setTab('voice')}
-            data-testid="smart-tab-voice"
+            onClick={() => setTab('text')}
+            data-testid="smart-tab-text"
             className={`px-3.5 py-2 text-xs font-semibold rounded-t-lg border-b-2 transition-colors flex items-center gap-1.5 ${
-              tab === 'voice'
+              tab === 'text'
                 ? 'border-[var(--accent-primary)] text-[var(--accent-primary)] bg-[var(--accent-soft)]/50'
                 : 'border-transparent text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
             }`}
           >
-            <Mic className="w-4 h-4" />
-            <span>{isFa ? 'فرمان صوتی و متنی فارسی' : 'Persian Voice & Text'}</span>
+            <MessageSquareText className="w-4 h-4" />
+            <span>{isFa ? 'دستور متنی فارسی' : 'Persian Text Command'}</span>
           </button>
         </div>
 
@@ -1136,8 +994,8 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
                 </p>
                 <p className="text-[11px] text-[var(--text-muted)]">
                   {isFa
-                    ? 'فرمت‌های مجاز: XLSX، XLS، CSV، PDF (متنی یا اسکن‌شده با OCR) و TXT — حداکثر ۱۵ مگابایت'
-                    : 'Supported: XLSX, XLS, CSV, PDF (text or scanned via OCR), TXT — max 15 MB'}
+                    ? 'فرمت‌های مجاز: XLSX، XLS، CSV، PDF (متنی یا اسکن‌شده تا ۵ صفحه با Z.AI Vision) و TXT — حداکثر ۱۵ مگابایت'
+                    : 'Supported: XLSX, XLS, CSV, PDF (text or scanned up to 5 pages via Z.AI Vision), TXT — max 15 MB'}
                 </p>
               </div>
               <input
@@ -1205,8 +1063,8 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
                 </p>
                 <p className="text-[11px] text-[var(--text-muted)]">
                   {isFa
-                    ? 'تصاویر PNG، JPG و WEBP با مدل بینایی Mistral Vision تحلیل می‌شوند (PDF اسکن‌شده از تب فایل با OCR تحلیل می‌شود).'
-                    : 'PNG, JPG, WEBP images are analyzed by Mistral Vision (scanned PDFs route via OCR from the File tab).'}
+                    ? 'تصاویر PNG، JPG و WEBP با مدل بینایی رایگان Z.AI Vision تحلیل می‌شوند (فایل‌های PDF اسکن‌شده نیز از تب فایل به‌صورت خودکار تا ۵ صفحه به تصویر فشرده تبدیل می‌شوند).'
+                    : 'PNG, JPG, WEBP images are analyzed by Z.AI Vision (scanned PDFs convert automatically up to 5 compressed JPEG pages from the File tab).'}
                 </p>
               </div>
               <input
@@ -1233,79 +1091,37 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
             </div>
           )}
 
-          {tab === 'voice' && (
+          {tab === 'text' && (
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 space-y-3.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="space-y-0.5">
-                  <div className="text-xs font-bold">
-                    {isFa ? 'ورود صوتی و متنی دولایه فارسی (سازگار با موبایل، آیفون و دسکتاپ)' : 'Dual-Layer Persian Voice & Text Command'}
-                  </div>
-                  <p className="text-[11px] text-[var(--text-muted)]">
-                    {isFa
-                      ? 'لایه ۱: ضبط صدای مستقیم (حداکثر ۶۰ ثانیه) با تبدیل گفتار سرور | لایه ۲: دیکته سریع مرورگر یا تایپ دستور طبیعی فارسی'
-                      : 'Layer A: Cross-device audio recording (max 60s) | Layer B: Quick browser dictation or natural-language command'}
-                  </p>
+              <div className="space-y-0.5">
+                <div className="text-xs font-bold">
+                  {isFa ? 'دستور متنی هوشمند فارسی به فیلدهای فرم (Text-to-Fields)' : 'Persian / English Text-to-Fields Command'}
                 </div>
-                <div className="flex items-center gap-2">
-                  {!recording ? (
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={startVoiceRecording}
-                      data-testid="smart-voice-record-btn"
-                      className="h-9 px-3.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 disabled:opacity-50"
-                    >
-                      <Mic className="w-4 h-4" />
-                      <span>{isFa ? 'ضبط صدا (لایه ۱)' : 'Record Audio (Layer A)'}</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={stopRecording}
-                      data-testid="smart-voice-stop-btn"
-                      className="h-9 px-3.5 rounded-lg bg-rose-600 text-white text-xs font-semibold inline-flex items-center gap-2 animate-pulse"
-                    >
-                      <Square className="w-3.5 h-3.5 fill-current" />
-                      <span className="tabular-nums">
-                        {isFa ? 'توقف ضبط' : 'Stop'} ({formatTimer(recordSeconds)} / 01:00)
-                      </span>
-                    </button>
-                  )}
-
-                  <button
-                    type="button"
-                    disabled={busy || recording}
-                    onClick={toggleBrowserDictation}
-                    className={`h-9 px-3 rounded-lg border text-xs font-medium inline-flex items-center gap-1.5 ${
-                      browserListening
-                        ? 'border-emerald-500 bg-emerald-500/15 text-emerald-600'
-                        : 'border-[var(--border-strong)] hover:bg-[var(--bg-subtle)]'
-                    }`}
-                  >
-                    <Mic className="w-3.5 h-3.5" />
-                    <span>{browserListening ? (isFa ? 'در حال شنیدن...' : 'Listening...') : (isFa ? 'دیکته مرورگر' : 'Dictate')}</span>
-                  </button>
-                </div>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  {isFa
+                    ? 'مشخصات پکینگ لیست یا تجهیز را به زبان طبیعی فارسی/انگلیسی بنویسید تا با Z.AI (یا موتور محلی در حالت آفلاین) در جدول پیش‌نمایش نگاشت شود.'
+                    : 'Type natural-language Persian/English warehouse details to populate the editable preview table via Z.AI (with local offline fallback).'}
+                </p>
               </div>
 
               <div className="flex flex-col sm:flex-row gap-2">
                 <textarea
                   rows={2}
-                  value={voiceCommandText}
-                  onChange={(e) => setVoiceCommandText(e.target.value)}
-                  data-testid="smart-voice-textarea"
+                  value={commandText}
+                  onChange={(e) => setCommandText(e.target.value)}
+                  data-testid="smart-text-textarea"
                   placeholder={
                     isFa
-                      ? 'دستور متنی یا صوتی به فرم... مثال: شماره پکینگ PL-4020 تامین‌کننده زیمنس محل ارسال تهران خودرو 60 ایران 985 ع 14 نگله 1 نوع بسته‌بندی صندوق چوبی تعداد اقلام 5 شرح کالا شیر کنترلی وزن ناخالص 420'
-                      : 'Type or dictate command... e.g., Packing list PL-4020 supplier Siemens origin Tehran package 1 wooden box 5 items control valve gross weight 420'
+                      ? 'دستور متنی به فرم... مثال: شماره پکینگ PL-4020 تامین‌کننده زیمنس محل ارسال تهران خودرو 60 ایران 985 ع 14 نگله 1 نوع بسته‌بندی صندوق چوبی تعداد اقلام 5 شرح کالا شیر کنترلی وزن ناخالص 420'
+                      : 'Type command... e.g., Packing list PL-4020 supplier Siemens origin Tehran package 1 wooden box 5 items control valve gross weight 420'
                   }
                   className="flex-1 px-3 py-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs leading-relaxed focus:outline-none focus:border-[var(--accent-primary)]"
                 />
                 <button
                   type="button"
-                  disabled={busy || !voiceCommandText.trim()}
+                  disabled={busy || !commandText.trim()}
                   onClick={handleAnalyzeTextCommand}
-                  data-testid="smart-voice-parse-btn"
+                  data-testid="smart-text-parse-btn"
                   className="sm:w-36 h-10 sm:h-auto px-4 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-hover)] text-[var(--accent-contrast)] text-xs font-semibold inline-flex items-center justify-center gap-1.5 disabled:opacity-50"
                 >
                   <Sparkles className="w-4 h-4" />
@@ -1354,13 +1170,13 @@ export const SmartIntakeModal: React.FC<SmartIntakeModalProps> = ({
                   <span
                     data-testid="smart-intake-engine-badge"
                     className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-[11px] font-bold border ${
-                      engineUsed === 'mistral'
+                      engineUsed === 'zai'
                         ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
                         : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/40'
                     }`}
                   >
                     <Cpu className="w-3.5 h-3.5" />
-                    <span>{engineUsed === 'mistral' ? 'Mistral AI' : isFa ? 'موتور محلی' : 'Local Engine'}</span>
+                    <span>{engineUsed === 'zai' ? 'Z.AI' : isFa ? 'موتور محلی' : 'Local Engine'}</span>
                   </span>
                   <span className="inline-flex items-center px-2 py-1 rounded-md text-[11px] font-medium bg-[var(--bg-subtle)] text-[var(--text-secondary)]">
                     {routeLabel(routeUsed, isFa)}

@@ -297,6 +297,7 @@ const GeneralTableRow = React.memo<GeneralTableRowProps>(({
 interface GeneralViewProps {
   categories: CategoryStore;
   refreshSignal: number;
+  initialPackingFilter?: string;
   onDataChanged: () => void;
   onOpenNewPacking: (prefillPackingNo?: string) => void;
   onOpenLinkedDetailed: (packingNo: string, packageNo: string) => void;
@@ -305,6 +306,7 @@ interface GeneralViewProps {
 export const GeneralView: React.FC<GeneralViewProps> = ({
   categories,
   refreshSignal,
+  initialPackingFilter = '',
   onDataChanged,
   onOpenNewPacking,
   onOpenLinkedDetailed,
@@ -321,10 +323,19 @@ export const GeneralView: React.FC<GeneralViewProps> = ({
   const [packageType, setPackageType] = useState('');
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState('');
-  const [colFilters, setColFilters] = useState<Record<string, string[]>>({});
+  const [colFilters, setColFilters] = useState<Record<string, string[]>>(() =>
+    initialPackingFilter ? ({ packingListNo: [initialPackingFilter] } as Record<string, string[]>) : {},
+  );
   const [sortBy, setSortBy] = useState('');
   const [sortDir, setSortDir] = useState<'asc' | 'desc' | ''>('');
   const [page, setPage] = useState(1);
+
+  useEffect(() => {
+    if (initialPackingFilter) {
+      setColFilters({ packingListNo: [initialPackingFilter] });
+      setPage(1);
+    }
+  }, [initialPackingFilter]);
   const [pageSize, setPageSize] = useState(50);
   const [showExtraCols, setShowExtraCols] = useState(false);
 

@@ -105,7 +105,7 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
   const [sendingTestEmail, setSendingTestEmail] = useState(false);
   const [testEmailResult, setTestEmailResult] = useState<{ ok: boolean; text: string } | null>(null);
 
-  // Superuser Mistral AI status & connection test state
+  // Superuser Z.AI status & connection test state
   const [aiStatus, setAiStatus] = useState<AdminAiStatusResponse | null>(null);
   const [loadingAiStatus, setLoadingAiStatus] = useState(false);
   const [testingAi, setTestingAi] = useState(false);
@@ -284,7 +284,7 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
         baseUrl: res.baseUrl,
         chatModel: res.chatModel,
         visionModel: res.visionModel,
-        audioModel: res.audioModel,
+        fallbackChatModels: Array.isArray(res.fallbackChatModels) ? res.fallbackChatModels : [],
       });
       const text = isFa ? res.messageFa : res.messageEn;
       setAiTestResult({
@@ -298,8 +298,8 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
         err instanceof ApiError
           ? err.message
           : isFa
-            ? 'آزمون اتصال به سرویس Mistral AI با خطا مواجه شد.'
-            : 'Mistral AI connectivity test failed.';
+            ? 'آزمون اتصال به سرویس Z.AI با خطا مواجه شد.'
+            : 'Z.AI connectivity test failed.';
       setAiTestResult({ ok: false, text });
       notify('error', text);
     } finally {
@@ -746,7 +746,7 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
         </div>
       )}
 
-      {/* SUPERUSER ONLY: Mistral AI Service Status & Connection Test Card */}
+      {/* SUPERUSER ONLY: Z.AI Service Status & Live Connection Test Card */}
       {isSuperuser && (
         <div
           data-testid="admin-ai-card"
@@ -758,8 +758,8 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                 <Sparkles className="w-4 h-4 text-[var(--accent-primary)]" />
                 <span>
                   {isFa
-                    ? 'وضعیت و آزمون سرویس هوش مصنوعی (Mistral AI)'
-                    : 'Mistral AI Service Status & Connection Test'}
+                    ? 'وضعیت و آزمون سرویس هوش مصنوعی (Z.AI)'
+                    : 'Z.AI Service Status & Connection Test'}
                 </span>
                 {aiStatus && (
                   <span
@@ -772,8 +772,8 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                   >
                     {aiStatus.configured
                       ? isFa
-                        ? 'پیکربندی‌شده (Mistral AI)'
-                        : 'Configured (Mistral AI)'
+                        ? 'پیکربندی‌شده (Z.AI)'
+                        : 'Configured (Z.AI)'
                       : isFa
                         ? 'حالت موتور محلی (کلید تنظیم نشده)'
                         : 'Local Fallback Mode (Key Unset)'}
@@ -782,8 +782,8 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
               </div>
               <p className="text-[11px] text-[var(--text-muted)]">
                 {isFa
-                  ? 'دستیار هوشمند انبار، تحلیل ریسک و ورود هوشمند اسناد از طریق سرویس سرورمحور Mistral AI پردازش می‌شوند (کلید API هرگز به مرورگر ارسال نمی‌شود).'
-                  : 'Warehouse AI Assistant, risk analysis, and smart document intake run through the server-side Mistral AI service (API key never leaves the server).'}
+                  ? 'دستیار هوشمند انبار، تحلیل ریسک، ورود هوشمند اسناد و دستور متنی از طریق سرویس سرورمحور Z.AI پردازش می‌شوند (کلید API هرگز به مرورگر ارسال نمی‌شود).'
+                  : 'Warehouse AI Assistant, risk analysis, smart document intake, and text-to-fields run through the server-side Z.AI service (API key never leaves the server).'}
               </p>
             </div>
 
@@ -811,8 +811,8 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                       ? 'در حال آزمون...'
                       : 'Testing...'
                     : isFa
-                      ? 'آزمون اتصال Mistral AI'
-                      : 'Test Mistral AI Connection'}
+                      ? 'آزمون اتصال Z.AI'
+                      : 'Test AI Connection'}
                 </span>
               </button>
             </div>
@@ -846,10 +846,12 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
               </div>
               <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
                 <div className="text-[10.5px] text-[var(--text-muted)]">
-                  {isFa ? 'مدل صوتی (Audio)' : 'Audio Model'}
+                  {isFa ? 'مدل‌های پشتیبان چت (Fallback)' : 'Fallback Chat Models'}
                 </div>
                 <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
-                  {aiStatus.audioModel}
+                  {aiStatus.fallbackChatModels && aiStatus.fallbackChatModels.length > 0
+                    ? aiStatus.fallbackChatModels.join(', ')
+                    : '—'}
                 </div>
               </div>
             </div>

@@ -11,719 +11,297 @@ import express from "express";
 import rateLimit from "express-rate-limit";
 import helmet from "helmet";
 
-// src/server/mistralService.ts
-var DEFAULT_MISTRAL_BASE_URL = "https://api.mistral.ai";
-var DEFAULT_MISTRAL_CHAT_MODEL = "mistral-large-latest";
-var DEFAULT_MISTRAL_VISION_MODEL = "pixtral-large-latest";
-var DEFAULT_MISTRAL_AUDIO_MODEL = "voxtral-mini-latest";
-var DEFAULT_MISTRAL_OCR_MODEL = "mistral-ocr-latest";
-var MAX_TOOL_CALL_ITERATIONS = 4;
-var MistralServiceError = class extends Error {
-  constructor(opts) {
-    super(opts.messageEn);
-    this.name = "MistralServiceError";
-    this.status = opts.status;
-    this.code = opts.code;
-    this.messageFa = opts.messageFa;
-    this.messageEn = opts.messageEn;
-    this.transient = Boolean(opts.transient);
+// src/shared/generalDescription.ts
+var UPPERCASE_ACRONYMS = /* @__PURE__ */ new Set([
+  "IPE",
+  "HBA",
+  "HEA",
+  "HEB",
+  "HEM",
+  "UPN",
+  "UPE",
+  "IPN",
+  "RHS",
+  "SHS",
+  "CHS",
+  "PVC",
+  "UPVC",
+  "CPVC",
+  "HDPE",
+  "LDPE",
+  "MDPE",
+  "PEX",
+  "PPR",
+  "PP",
+  "PE",
+  "PTFE",
+  "FRP",
+  "GRP",
+  "GRE",
+  "SS",
+  "CS",
+  "AS",
+  "LTCS",
+  "PLC",
+  "DCS",
+  "HMI",
+  "SCADA",
+  "HVAC",
+  "UPS",
+  "VFD",
+  "VSD",
+  "MCC",
+  "MCB",
+  "MCCB",
+  "ACB",
+  "VCB",
+  "RCCB",
+  "RCBO",
+  "ELCB",
+  "CT",
+  "PT",
+  "VT",
+  "RTD",
+  "LED",
+  "LCD",
+  "OPI",
+  "MTO",
+  "MER",
+  "GCV",
+  "MIV",
+  "SMR",
+  "REP",
+  "OSDR",
+  "NCR",
+  "API",
+  "ASME",
+  "ANSI",
+  "ASTM",
+  "DIN",
+  "ISO",
+  "IEC",
+  "NEMA",
+  "DN",
+  "PN",
+  "SCH",
+  "SMLS",
+  "ERW",
+  "SAW",
+  "LSAW",
+  "SSAW",
+  "BW",
+  "SW",
+  "NPT",
+  "BSP",
+  "BSPT",
+  "BSPP",
+  "RF",
+  "FF",
+  "RTJ",
+  "WN",
+  "SO",
+  "BL",
+  "LJ",
+  "SF6",
+  "AC",
+  "DC",
+  "ID",
+  "OD",
+  "CNC",
+  "GIS",
+  "AIS",
+  "HV",
+  "MV",
+  "LV",
+  "XLPE",
+  "SWA",
+  "AWA",
+  "UV",
+  "PRV",
+  "PSV",
+  "PCV",
+  "FCV",
+  "LCV",
+  "TCV",
+  "XV",
+  "MOV",
+  "SDV",
+  "BDV",
+  "NRV",
+  "OEM",
+  "MAPNA"
+]);
+function formatWord(word) {
+  const clean = word.trim();
+  if (!clean) return "";
+  if (clean === "&" || clean === "/" || clean === "-") return clean;
+  if (clean.includes("-")) {
+    return clean.split("-").map((part) => formatWord(part)).join("-");
   }
-};
-function validateMistralBaseUrl(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) {
-    return { url: DEFAULT_MISTRAL_BASE_URL, invalid: false };
+  const upper = clean.toUpperCase();
+  if (UPPERCASE_ACRONYMS.has(upper)) {
+    return upper;
   }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-      return { url: DEFAULT_MISTRAL_BASE_URL, invalid: true };
+  const alphaOnly = upper.replace(/[^A-Z0-9]/g, "");
+  if (alphaOnly && UPPERCASE_ACRONYMS.has(alphaOnly)) {
+    return upper;
+  }
+  return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
+}
+function formatGeneralDescriptionCase(raw) {
+  const trimmed = (raw || "").replace(/\s+/g, " ").trim();
+  if (!trimmed) return "";
+  return trimmed.split(" ").map((token) => formatWord(token)).filter(Boolean).join(" ");
+}
+var MATERIAL_RULES = [
+  // Valves (specific types first)
+  { pattern: /\b(safety\s+relief\s+valve|psv|prv)\b/i, label: "Safety Relief Valve" },
+  { pattern: /\b(safety\s+valve)\b/i, label: "Safety Valve" },
+  { pattern: /\b(relief\s+valve)\b/i, label: "Relief Valve" },
+  { pattern: /\b(control\s+valve|fcv|pcv|lcv|tcv)\b/i, label: "Control Valve" },
+  { pattern: /\b(solenoid\s+valve)\b/i, label: "Solenoid Valve" },
+  { pattern: /\b(butterfly\s+valve)\b/i, label: "Butterfly Valve" },
+  { pattern: /\b(ball\s+valve)\b/i, label: "Ball Valve" },
+  { pattern: /\b(gate\s+valve)\b/i, label: "Gate Valve" },
+  { pattern: /\b(globe\s+valve)\b/i, label: "Globe Valve" },
+  { pattern: /\b(check\s+valve|non[\s-]*return\s+valve|nrv)\b/i, label: "Check Valve" },
+  { pattern: /\b(needle\s+valve)\b/i, label: "Needle Valve" },
+  { pattern: /\b(plug\s+valve)\b/i, label: "Plug Valve" },
+  { pattern: /\b(diaphragm\s+valve)\b/i, label: "Diaphragm Valve" },
+  { pattern: /\b(pinch\s+valve)\b/i, label: "Pinch Valve" },
+  { pattern: /\b(relief|shut[\s-]*off|isolation|drain|vent|bleed)\s+valve\b/i, label: "Valve" },
+  { pattern: /\bvalve\b|شیر/i, label: "Valve" },
+  // Steel profiles & structural acronyms (keep acronyms uppercase!)
+  { pattern: /\bipe[\s\-_]*\d*\b/i, label: "IPE Beam" },
+  { pattern: /\bhba[\s\-_]*\d*\b/i, label: "HBA Beam" },
+  { pattern: /\bheb[\s\-_]*\d*\b/i, label: "HEB Beam" },
+  { pattern: /\bhea[\s\-_]*\d*\b/i, label: "HEA Beam" },
+  { pattern: /\bhem[\s\-_]*\d*\b/i, label: "HEM Beam" },
+  { pattern: /\bupn[\s\-_]*\d*\b/i, label: "UPN Channel" },
+  { pattern: /\bupe[\s\-_]*\d*\b/i, label: "UPE Channel" },
+  { pattern: /\bipn[\s\-_]*\d*\b/i, label: "IPN Beam" },
+  { pattern: /\bh[\s-]*beam\b/i, label: "H-Beam" },
+  { pattern: /\bi[\s-]*beam\b/i, label: "I-Beam" },
+  { pattern: /\b(u[\s-]*channel|c[\s-]*channel|channel\s+bar)\b|ناودانی/i, label: "Channel" },
+  { pattern: /\b(angle\s+bar|equal\s+angle|unequal\s+angle|l[\s-]*angle)\b|نبشی/i, label: "Angle" },
+  { pattern: /\b(grating)\b|گریتینگ/i, label: "Grating" },
+  { pattern: /\b(steel\s+plate|chequered\s+plate|plate)\b|ورق/i, label: "Plate" },
+  { pattern: /\b(sheet)\b/i, label: "Sheet" },
+  { pattern: /\b(rebar|deformed\s+bar|round\s+bar|flat\s+bar)\b|میلگرد|تسمه/i, label: "Steel Bar" },
+  // Flanges, Fittings, Piping
+  { pattern: /\b(blind\s+flange)\b/i, label: "Blind Flange" },
+  { pattern: /\b(spectacle\s+blind)\b/i, label: "Spectacle Blind" },
+  { pattern: /\b(weld\s*neck\s+flange|wn\s+flange|wnrf|slip[\s-]*on\s+flange|flange|flanges)\b|فلنج/i, label: "Flange" },
+  { pattern: /\b(concentric\s+reducer|eccentric\s+reducer|reducer)\b|تبدیل/i, label: "Reducer" },
+  { pattern: /\b(elbow|90\s*deg|45\s*deg|bend)\b|زانو/i, label: "Elbow" },
+  { pattern: /\b(equal\s+tee|reducing\s+tee|tee)\b|سه‌راهی|سه راهی/i, label: "Tee" },
+  { pattern: /\b(weldolet|sockolet|threadolet|latrolet|elbolet|olet)\b/i, label: "Olet" },
+  { pattern: /\b(coupling|full\s+coupling|half\s+coupling)\b|بوشن/i, label: "Coupling" },
+  { pattern: /\b(union)\b|مهره ماسوره/i, label: "Union" },
+  { pattern: /\b(nipple)\b|مغزی/i, label: "Nipple" },
+  { pattern: /\b(pipe\s+cap|end\s+cap|cap)\b|درپوش/i, label: "Cap" },
+  { pattern: /\b(bushing)\b/i, label: "Bushing" },
+  { pattern: /\b(saddle)\b/i, label: "Saddle" },
+  { pattern: /\b(expansion\s+joint|bellows)\b|لرزه‌گیر|لرزه گیر/i, label: "Expansion Joint" },
+  { pattern: /\b(steam\s+trap)\b|تله بخار/i, label: "Steam Trap" },
+  { pattern: /\b(y[\s-]*strainer|basket\s+strainer|strainer)\b|صافی/i, label: "Strainer" },
+  { pattern: /\b(manifold)\b|منیفولد/i, label: "Manifold" },
+  { pattern: /\b(hdpe\s+pipe)\b/i, label: "HDPE Pipe" },
+  { pattern: /\b(upvc\s+pipe)\b/i, label: "UPVC Pipe" },
+  { pattern: /\b(cpvc\s+pipe)\b/i, label: "CPVC Pipe" },
+  { pattern: /\b(pvc\s+pipe)\b/i, label: "PVC Pipe" },
+  { pattern: /\b(ss\s+pipe|stainless\s+steel\s+pipe)\b/i, label: "SS Pipe" },
+  { pattern: /\b(pipe|piping|spool)\b|لوله/i, label: "Pipe" },
+  { pattern: /\b(tubing|tube)\b|تیوب/i, label: "Tube" },
+  { pattern: /\b(flexible\s+hose|hydraulic\s+hose|hose)\b|شلنگ/i, label: "Hose" },
+  // Gaskets, Seals, Fasteners, Supports
+  { pattern: /\b(spiral\s+wound\s+gasket|ring\s+joint\s+gasket|gasket)\b|گسکت|واشر آب‌بندی/i, label: "Gasket" },
+  { pattern: /\b(o[\s-]*ring)\b/i, label: "O-Ring" },
+  { pattern: /\b(mechanical\s+seal|oil\s+seal|seal)\b|سیل/i, label: "Seal" },
+  { pattern: /\b(stud\s+bolt|studbolt)\b|استاد بولت/i, label: "Stud Bolt" },
+  { pattern: /\b(anchor\s+bolt)\b|انکر بولت/i, label: "Anchor Bolt" },
+  { pattern: /\b(u[\s-]*bolt)\b/i, label: "U-Bolt" },
+  { pattern: /\b(hex\s+bolt|bolt\s*&\s*nut|bolt)\b|پیچ/i, label: "Bolt & Nut" },
+  { pattern: /\b(hex\s+nut|lock\s+nut|nut)\b|مهره/i, label: "Nut" },
+  { pattern: /\b(spring\s+washer|flat\s+washer|washer)\b|واشر/i, label: "Washer" },
+  { pattern: /\b(pipe\s+clamp|clamp|clip)\b|بست/i, label: "Clamp" },
+  { pattern: /\b(pipe\s+support|spring\s+hanger|support|hanger|bracket)\b|ساپورت|براکت/i, label: "Support" },
+  // Electrical & Cable
+  { pattern: /\b(cable\s+tray|ladder\s+tray)\b|سینی کابل/i, label: "Cable Tray" },
+  { pattern: /\b(cable\s+gland|gland)\b|گلند/i, label: "Cable Gland" },
+  { pattern: /\b(cable\s+lug|lug)\b|کابلشو/i, label: "Cable Lug" },
+  { pattern: /\b(fiber\s+optic|foc)\b|فیبر نوری/i, label: "Fiber Optic Cable" },
+  { pattern: /\b(power\s+cable|control\s+cable|instrument\s+cable|xlpe|cable)\b|کابل/i, label: "Cable" },
+  { pattern: /\b(wire)\b|سیم/i, label: "Wire" },
+  { pattern: /\b(conduit)\b|کاندوئیت/i, label: "Conduit" },
+  { pattern: /\b(junction\s+box|terminal\s+box|pull\s+box)\b|جعبه تقسیم/i, label: "Junction Box" },
+  { pattern: /\b(terminal\s+block|terminal)\b|ترمینال/i, label: "Terminal Block" },
+  { pattern: /\b(mccb)\b/i, label: "MCCB Breaker" },
+  { pattern: /\b(mcb)\b/i, label: "MCB Breaker" },
+  { pattern: /\b(acb)\b/i, label: "ACB Breaker" },
+  { pattern: /\b(vcb)\b/i, label: "VCB Breaker" },
+  { pattern: /\b(circuit\s+breaker|breaker)\b|کلید اتوماتیک|بریکر/i, label: "Circuit Breaker" },
+  { pattern: /\b(contactor)\b|کنتاکتور/i, label: "Contactor" },
+  { pattern: /\b(relay)\b|رله/i, label: "Relay" },
+  { pattern: /\b(fuse)\b|فیوز/i, label: "Fuse" },
+  { pattern: /\b(switchgear|panel|cabinet|enclosure)\b|تابلو/i, label: "Panel & Switchgear" },
+  { pattern: /\b(transformer)\b|ترانسفورماتور/i, label: "Transformer" },
+  { pattern: /\b(busbar)\b|باسبار/i, label: "Busbar" },
+  { pattern: /\b(earthing|grounding)\b|ارت/i, label: "Earthing Material" },
+  { pattern: /\b(ups)\b/i, label: "UPS" },
+  { pattern: /\b(vfd|inverter|frequency\s+drive)\b|اینورتر|درایو/i, label: "VFD Drive" },
+  { pattern: /\b(battery|charger)\b|باتری/i, label: "Battery" },
+  { pattern: /\b(lighting|luminaire|floodlight|lamp)\b|چراغ|روشنایی/i, label: "Lighting Fixture" },
+  // Instrumentation & Control
+  { pattern: /\b(pressure\s+transmitter|dp\s+transmitter|temperature\s+transmitter|level\s+transmitter|flow\s+transmitter|transmitter)\b|ترانسمیتر/i, label: "Transmitter" },
+  { pattern: /\b(pressure\s+gauge|temperature\s+gauge|level\s+gauge|gauge|manometer)\b|گیج|مانومتر/i, label: "Gauge" },
+  { pattern: /\b(pressure\s+switch|temperature\s+switch|level\s+switch|flow\s+switch|limit\s+switch)\b/i, label: "Instrument Switch" },
+  { pattern: /\b(thermocouple)\b|ترموکوپل/i, label: "Thermocouple" },
+  { pattern: /\b(rtd|pt100)\b/i, label: "RTD Sensor" },
+  { pattern: /\b(thermowell)\b|ترمووِل/i, label: "Thermowell" },
+  { pattern: /\b(flow\s*meter|flowmeter)\b|فلومتر/i, label: "Flowmeter" },
+  { pattern: /\b(orifice\s+plate|orifice)\b|اوریفیس/i, label: "Orifice" },
+  { pattern: /\b(sensor|detector|analyzer)\b|سنسور/i, label: "Sensor" },
+  { pattern: /\b(plc)\b/i, label: "PLC" },
+  { pattern: /\b(dcs)\b/i, label: "DCS" },
+  { pattern: /\b(hmi)\b/i, label: "HMI" },
+  { pattern: /\b(actuator)\b|عملگر|اکچویتور/i, label: "Actuator" },
+  // Rotating & Mechanical Equipment
+  { pattern: /\b(centrifugal\s+pump|dosing\s+pump|metering\s+pump|pump)\b|پمپ/i, label: "Pump" },
+  { pattern: /\b(electric\s+motor|induction\s+motor|motor)\b|الکتروموتور|موتور/i, label: "Motor" },
+  { pattern: /\b(compressor)\b|کمپرسور/i, label: "Compressor" },
+  { pattern: /\b(blower|fan|ventilator)\b|فن|دمنده/i, label: "Fan & Blower" },
+  { pattern: /\b(gearbox|reducer\s+gear)\b|گیربکس/i, label: "Gearbox" },
+  { pattern: /\b(bearing)\b|بلبرینگ|یاتاقان/i, label: "Bearing" },
+  { pattern: /\b(filter\s+element|cartridge\s+filter|air\s+filter|oil\s+filter|filter)\b|فیلتر/i, label: "Filter" },
+  { pattern: /\b(heat\s+exchanger|exchanger|cooler|condenser|radiator)\b|مبدل/i, label: "Heat Exchanger" },
+  { pattern: /\b(hvac|ahu|chiller|damper)\b|دمپر/i, label: "HVAC Equipment" },
+  { pattern: /\b(tank|vessel|drum|separator)\b|مخزن/i, label: "Vessel & Tank" },
+  // Consumables & Insulation
+  { pattern: /\b(electrode|welding\s+rod|welding\s+wire|filler\s+metal)\b|الکترود/i, label: "Welding Consumable" },
+  { pattern: /\b(rock\s+wool|mineral\s+wool|glass\s+wool|insulation|cladding)\b|عایق/i, label: "Insulation" },
+  { pattern: /\b(paint|primer|coating|thinner)\b|رنگ/i, label: "Paint & Coating" },
+  { pattern: /\b(lubricant|grease|hydraulic\s+oil|turbine\s+oil|oil)\b|روغن|گریس/i, label: "Lubricant & Oil" }
+];
+function inferGeneralDescription(description) {
+  const clean = (description || "").replace(/\s+/g, " ").trim();
+  if (!clean) return "";
+  for (const rule of MATERIAL_RULES) {
+    if (rule.pattern.test(clean)) {
+      return formatGeneralDescriptionCase(rule.label);
     }
-    if (!parsed.hostname) {
-      return { url: DEFAULT_MISTRAL_BASE_URL, invalid: true };
+  }
+  const firstTokens = clean.replace(/["""'(),:;]/g, " ").split(/\s+/).filter((tok) => tok && !/^\d+(\.\d+)?$/.test(tok) && !/^\d+["']$/.test(tok));
+  if (firstTokens.length > 0) {
+    const first = firstTokens[0];
+    const acronymMatch = first.match(/^([A-Za-z]+)\d+$/);
+    if (acronymMatch && UPPERCASE_ACRONYMS.has(acronymMatch[1].toUpperCase())) {
+      return acronymMatch[1].toUpperCase();
     }
-    const cleanPath = parsed.pathname.replace(/\/+$/, "");
-    return {
-      url: `${parsed.origin}${cleanPath}`,
-      invalid: false
-    };
-  } catch {
-    return { url: DEFAULT_MISTRAL_BASE_URL, invalid: true };
-  }
-}
-function getMistralConfig(env = process.env) {
-  const apiKey = String(env.MISTRAL_API_KEY || "").trim();
-  const baseCheck = validateMistralBaseUrl(env.MISTRAL_BASE_URL);
-  return {
-    apiKey,
-    configured: apiKey.length > 0,
-    baseUrl: baseCheck.url,
-    baseUrlInvalid: baseCheck.invalid,
-    chatModel: String(env.MISTRAL_CHAT_MODEL || "").trim() || DEFAULT_MISTRAL_CHAT_MODEL,
-    visionModel: String(env.MISTRAL_VISION_MODEL || "").trim() || DEFAULT_MISTRAL_VISION_MODEL,
-    audioModel: String(env.MISTRAL_AUDIO_MODEL || "").trim() || DEFAULT_MISTRAL_AUDIO_MODEL,
-    ocrModel: String(env.MISTRAL_OCR_MODEL || "").trim() || DEFAULT_MISTRAL_OCR_MODEL
-  };
-}
-function getMistralPublicStatus(env = process.env) {
-  const cfg = getMistralConfig(env);
-  return {
-    configured: cfg.configured,
-    mode: cfg.configured ? "mistral" : "local_fallback",
-    baseUrl: cfg.baseUrl,
-    baseUrlInvalid: cfg.baseUrlInvalid,
-    chatModel: cfg.chatModel,
-    visionModel: cfg.visionModel,
-    audioModel: cfg.audioModel,
-    ocrModel: cfg.ocrModel
-  };
-}
-function stripHtmlAndSecrets(raw) {
-  const text = String(raw || "").replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, " ").replace(/Bearer\s+[A-Za-z0-9._\-]+/gi, "Bearer [REDACTED]").replace(/\s+/g, " ").trim();
-  return text.slice(0, 220);
-}
-function isLikelyHtmlPayload(raw) {
-  return /<!doctype\s+html|<html[\s>]|<head[\s>]|<body[\s>]|<title[\s>]/i.test(raw);
-}
-function sanitizeMistralError(status, rawBody) {
-  const body = String(rawBody || "");
-  let providerMsg = "";
-  if (body && !isLikelyHtmlPayload(body)) {
-    try {
-      const parsed = JSON.parse(body);
-      if (typeof parsed.message === "string") {
-        providerMsg = parsed.message;
-      } else if (typeof parsed.error === "string") {
-        providerMsg = parsed.error;
-      } else if (parsed.error && typeof parsed.error.message === "string") {
-        providerMsg = parsed.error.message;
-      } else if (typeof parsed.detail === "string") {
-        providerMsg = parsed.detail;
-      } else if (Array.isArray(parsed.detail) && parsed.detail[0]?.msg) {
-        providerMsg = parsed.detail[0].msg;
-      }
-    } catch {
-      providerMsg = "";
-    }
-  }
-  const safeDetail = providerMsg ? stripHtmlAndSecrets(providerMsg) : "";
-  if (status === 401) {
-    return new MistralServiceError({
-      status: 401,
-      code: "MISTRAL_UNAUTHORIZED",
-      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0645\u0642\u062F\u0627\u0631 \u06A9\u0644\u06CC\u062F \u0631\u0627 \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0633\u0631\u0648\u0631 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
-      messageEn: "Invalid or expired MISTRAL_API_KEY. Please verify the API key in server environment settings.",
-      transient: false
-    });
-  }
-  if (status === 403) {
-    return new MistralServiceError({
-      status: 403,
-      code: "MISTRAL_FORBIDDEN",
-      messageFa: "\u062F\u0633\u062A\u0631\u0633\u06CC \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0645\u0633\u062F\u0648\u062F \u0634\u062F (\u06A9\u062F \u06F4\u06F0\u06F3). \u062F\u0631 \u0635\u0648\u0631\u062A \u0645\u062D\u062F\u0648\u062F\u06CC\u062A \u0645\u0646\u0637\u0642\u0647\u200C\u0627\u06CC \u06CC\u0627 \u0641\u0627\u06CC\u0631\u0648\u0627\u0644\u060C \u0646\u0634\u0627\u0646\u06CC MISTRAL_BASE_URL \u06CC\u0627 \u062F\u0633\u062A\u0631\u0633\u06CC \u06A9\u0644\u06CC\u062F \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
-      messageEn: "Access to Mistral AI was denied (HTTP 403). Verify API key permissions or MISTRAL_BASE_URL proxy settings.",
-      transient: false
-    });
-  }
-  if (status === 404) {
-    return new MistralServiceError({
-      status: 404,
-      code: "MISTRAL_NOT_FOUND",
-      messageFa: "\u0645\u062F\u0644 \u06CC\u0627 \u0645\u0633\u06CC\u0631 \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC \u062F\u0631 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u06CC\u0627\u0641\u062A \u0646\u0634\u062F (\u06A9\u062F \u06F4\u06F0\u06F4). \u0646\u0627\u0645 \u0645\u062F\u0644\u200C\u0647\u0627 \u0648 MISTRAL_BASE_URL \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
-      messageEn: "Requested Mistral AI model or endpoint was not found (HTTP 404). Verify model names and MISTRAL_BASE_URL.",
-      transient: false
-    });
-  }
-  if (status === 413) {
-    return new MistralServiceError({
-      status: 413,
-      code: "MISTRAL_PAYLOAD_TOO_LARGE",
-      messageFa: "\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u06CC\u0627 \u062F\u0627\u062F\u0647 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 \u0627\u0633\u062A (\u06A9\u062F \u06F4\u06F1\u06F3).",
-      messageEn: "The uploaded payload exceeds the Mistral AI size limit (HTTP 413).",
-      transient: false
-    });
-  }
-  if (status === 429) {
-    return new MistralServiceError({
-      status: 429,
-      code: "MISTRAL_RATE_LIMITED",
-      messageFa: "\u0633\u0647\u0645\u06CC\u0647 \u06CC\u0627 \u0633\u0642\u0641 \u0646\u0631\u062E \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC Mistral AI \u0645\u0648\u0642\u062A\u0627\u064B \u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647 \u0627\u0633\u062A (\u06A9\u062F \u06F4\u06F2\u06F9). \u0644\u0637\u0641\u0627\u064B \u0686\u0646\u062F \u0644\u062D\u0638\u0647 \u062F\u06CC\u06AF\u0631 \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
-      messageEn: "Mistral AI rate limit or quota reached (HTTP 429). Please retry shortly.",
-      transient: true
-    });
-  }
-  if (status >= 500) {
-    return new MistralServiceError({
-      status: 502,
-      code: "MISTRAL_UPSTREAM_ERROR",
-      messageFa: `\u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u06CC\u0633\u062A (\u06A9\u062F ${status}). \u0644\u0637\u0641\u0627\u064B \u0686\u0646\u062F \u0644\u062D\u0638\u0647 \u062F\u06CC\u06AF\u0631 \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.`,
-      messageEn: `Mistral AI service is temporarily unavailable (HTTP ${status}). Please try again shortly.`,
-      transient: true
-    });
-  }
-  return new MistralServiceError({
-    status: status || 502,
-    code: "MISTRAL_REQUEST_FAILED",
-    messageFa: safeDetail ? `\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F (\u06A9\u062F ${status}): ${safeDetail}` : `\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F (\u06A9\u062F ${status}). \u0644\u0637\u0641\u0627\u064B \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.`,
-    messageEn: safeDetail ? `Mistral AI request failed (HTTP ${status}): ${safeDetail}` : `Mistral AI request failed (HTTP ${status}). Please try again.`,
-    transient: status === 408 || status >= 500
-  });
-}
-function normalizeThrownMistralError(err) {
-  if (err instanceof MistralServiceError) {
-    return err;
-  }
-  const isAbort = Boolean(
-    err && typeof err === "object" && "name" in err && String(err.name) === "AbortError"
-  );
-  if (isAbort) {
-    return new MistralServiceError({
-      status: 504,
-      code: "MISTRAL_TIMEOUT",
-      messageFa: "\u0632\u0645\u0627\u0646 \u067E\u0627\u0633\u062E\u200C\u06AF\u0648\u06CC\u06CC \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0647 \u067E\u0627\u06CC\u0627\u0646 \u0631\u0633\u06CC\u062F. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
-      messageEn: "Mistral AI request timed out. Please try again.",
-      transient: true
-    });
-  }
-  return new MistralServiceError({
-    status: 502,
-    code: "MISTRAL_NETWORK_ERROR",
-    messageFa: "\u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u0631 Mistral AI \u0628\u0631\u0642\u0631\u0627\u0631 \u0646\u0634\u062F. \u0648\u0636\u0639\u06CC\u062A \u0627\u062A\u0635\u0627\u0644 \u0627\u06CC\u0646\u062A\u0631\u0646\u062A \u0633\u0631\u0648\u0631 \u06CC\u0627 \u0646\u0634\u0627\u0646\u06CC MISTRAL_BASE_URL \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
-    messageEn: "Could not connect to the Mistral AI endpoint. Verify server network connectivity and MISTRAL_BASE_URL.",
-    transient: true
-  });
-}
-function resolveAudioUploadMeta(mimeType, filename) {
-  const cleanMime = String(mimeType || "").split(";")[0].trim().toLowerCase();
-  const mimeToExt = {
-    "audio/webm": { ext: "webm", normalizedMime: "audio/webm" },
-    "video/webm": { ext: "webm", normalizedMime: "audio/webm" },
-    "audio/mp4": { ext: "m4a", normalizedMime: "audio/mp4" },
-    "video/mp4": { ext: "mp4", normalizedMime: "audio/mp4" },
-    "audio/x-m4a": { ext: "m4a", normalizedMime: "audio/mp4" },
-    "audio/m4a": { ext: "m4a", normalizedMime: "audio/mp4" },
-    "audio/aac": { ext: "aac", normalizedMime: "audio/aac" },
-    "audio/mpeg": { ext: "mp3", normalizedMime: "audio/mpeg" },
-    "audio/mp3": { ext: "mp3", normalizedMime: "audio/mpeg" },
-    "audio/wav": { ext: "wav", normalizedMime: "audio/wav" },
-    "audio/x-wav": { ext: "wav", normalizedMime: "audio/wav" },
-    "audio/wave": { ext: "wav", normalizedMime: "audio/wav" },
-    "audio/ogg": { ext: "ogg", normalizedMime: "audio/ogg" },
-    "audio/opus": { ext: "ogg", normalizedMime: "audio/ogg" },
-    "audio/flac": { ext: "flac", normalizedMime: "audio/flac" }
-  };
-  const mapped = mimeToExt[cleanMime];
-  if (mapped) {
-    const cleanName = String(filename || "").trim().replace(/[^A-Za-z0-9._-]/g, "");
-    const finalName = cleanName && cleanName.includes(".") ? cleanName : `recording.${mapped.ext}`;
-    return {
-      mimeType: mapped.normalizedMime,
-      filename: finalName,
-      ext: mapped.ext
-    };
-  }
-  const extMatch = String(filename || "").trim().toLowerCase().match(/\.([a-z0-9]{2,5})$/);
-  const extFromName = extMatch?.[1];
-  if (extFromName === "mp4" || extFromName === "m4a") {
-    return { mimeType: "audio/mp4", filename: `recording.${extFromName}`, ext: extFromName };
-  }
-  if (extFromName === "mp3") {
-    return { mimeType: "audio/mpeg", filename: "recording.mp3", ext: "mp3" };
-  }
-  if (extFromName === "wav") {
-    return { mimeType: "audio/wav", filename: "recording.wav", ext: "wav" };
-  }
-  if (extFromName === "ogg") {
-    return { mimeType: "audio/ogg", filename: "recording.ogg", ext: "ogg" };
-  }
-  return { mimeType: "audio/webm", filename: "recording.webm", ext: "webm" };
-}
-async function fetchWithTimeout(url, init, timeoutMs, fetchImpl = fetch) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), Math.max(1e3, timeoutMs));
-  try {
-    return await fetchImpl(url, {
-      ...init,
-      signal: controller.signal
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-}
-function extractMistralMessageText(content) {
-  if (typeof content === "string") {
-    return content.trim();
-  }
-  if (Array.isArray(content)) {
-    const parts = [];
-    for (const part of content) {
-      if (part && typeof part === "object" && "text" in part && typeof part.text === "string") {
-        parts.push(part.text);
-      }
-    }
-    return parts.join("\n").trim();
+    return formatGeneralDescriptionCase(firstTokens.slice(0, 2).join(" "));
   }
   return "";
 }
-function extractJsonFromMistralText(rawText) {
-  const trimmed = String(rawText || "").trim();
-  if (!trimmed) {
-    return {};
-  }
-  try {
-    return JSON.parse(trimmed);
-  } catch {
-    const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
-    if (fenced && fenced[1]) {
-      return JSON.parse(fenced[1].trim());
-    }
-    const firstBrace = trimmed.indexOf("{");
-    const lastBrace = trimmed.lastIndexOf("}");
-    if (firstBrace >= 0 && lastBrace > firstBrace) {
-      return JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
-    }
-    throw new Error("Malformed JSON output from Mistral AI");
-  }
-}
-async function callMistralChat(options) {
-  const cfg = getMistralConfig(options.env);
-  if (!cfg.configured) {
-    throw new MistralServiceError({
-      status: 503,
-      code: "AI_KEY_REQUIRED",
-      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-      messageEn: "MISTRAL_API_KEY is not configured in the server environment.",
-      transient: false
-    });
-  }
-  const fetchImpl = options.fetchImpl || fetch;
-  const model = options.model || cfg.chatModel;
-  const timeoutMs = options.timeoutMs ?? 45e3;
-  const maxRetries = Math.max(1, Math.min(3, options.maxRetries ?? 2));
-  const payload = {
-    model,
-    messages: options.messages
-  };
-  if (typeof options.temperature === "number") {
-    payload.temperature = options.temperature;
-  }
-  if (typeof options.maxTokens === "number") {
-    payload.max_tokens = options.maxTokens;
-  }
-  if (options.responseFormat === "json_object") {
-    payload.response_format = { type: "json_object" };
-  }
-  if (options.tools && options.tools.length > 0) {
-    payload.tools = options.tools;
-    payload.tool_choice = options.toolChoice || "auto";
-  }
-  let lastErr = null;
-  for (let attempt = 1; attempt <= maxRetries; attempt++) {
-    try {
-      const res = await fetchWithTimeout(
-        `${cfg.baseUrl}/v1/chat/completions`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            Accept: "application/json",
-            Authorization: `Bearer ${cfg.apiKey}`
-          },
-          body: JSON.stringify(payload)
-        },
-        timeoutMs,
-        fetchImpl
-      );
-      const rawText = await res.text();
-      if (!res.ok) {
-        const mappedErr = sanitizeMistralError(res.status, rawText);
-        if (mappedErr.transient && attempt < maxRetries) {
-          lastErr = mappedErr;
-          await new Promise((resolve) => setTimeout(resolve, attempt * 650));
-          continue;
-        }
-        throw mappedErr;
-      }
-      if (isLikelyHtmlPayload(rawText)) {
-        throw sanitizeMistralError(502, rawText);
-      }
-      let parsed;
-      try {
-        parsed = JSON.parse(rawText);
-      } catch {
-        throw new MistralServiceError({
-          status: 502,
-          code: "MISTRAL_INVALID_JSON",
-          messageFa: "\u067E\u0627\u0633\u062E \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0632 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u062F\u0631\u06CC\u0627\u0641\u062A \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
-          messageEn: "Received malformed JSON response from Mistral AI. Please retry.",
-          transient: true
-        });
-      }
-      const choice = parsed.choices?.[0];
-      const msg = choice?.message;
-      const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls.filter((tc) => Boolean(tc?.function?.name)) : [];
-      return {
-        content: extractMistralMessageText(msg?.content),
-        toolCalls,
-        finishReason: String(choice?.finish_reason || ""),
-        model: String(parsed.model || model),
-        usage: parsed.usage ? {
-          promptTokens: parsed.usage.prompt_tokens,
-          completionTokens: parsed.usage.completion_tokens,
-          totalTokens: parsed.usage.total_tokens
-        } : void 0
-      };
-    } catch (err) {
-      const normalized = normalizeThrownMistralError(err);
-      if (normalized.transient && attempt < maxRetries) {
-        lastErr = normalized;
-        await new Promise((resolve) => setTimeout(resolve, attempt * 650));
-        continue;
-      }
-      throw normalized;
-    }
-  }
-  throw lastErr || new MistralServiceError({
-    status: 502,
-    code: "MISTRAL_UNKNOWN_ERROR",
-    messageFa: "\u062E\u0637\u0627\u06CC \u0646\u0627\u0645\u0634\u062E\u0635 \u062F\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 Mistral AI.",
-    messageEn: "Unknown Mistral AI error.",
-    transient: true
-  });
-}
-async function runMistralToolLoop(options) {
-  const maxIter = Math.max(1, Math.min(MAX_TOOL_CALL_ITERATIONS, options.maxIterations ?? MAX_TOOL_CALL_ITERATIONS));
-  const workingMessages = [...options.messages];
-  const toolsUsed = [];
-  let iterations = 0;
-  let finalAnswer = "";
-  let lastModel = options.model || getMistralConfig(options.env).chatModel;
-  for (let round = 0; round < maxIter; round++) {
-    iterations += 1;
-    const result = await callMistralChat({
-      messages: workingMessages,
-      tools: options.tools,
-      toolChoice: "auto",
-      model: options.model,
-      temperature: options.temperature ?? 0.2,
-      timeoutMs: options.timeoutMs ?? 45e3,
-      env: options.env,
-      fetchImpl: options.fetchImpl
-    });
-    lastModel = result.model;
-    if (result.toolCalls.length > 0) {
-      workingMessages.push({
-        role: "assistant",
-        content: result.content || "",
-        tool_calls: result.toolCalls
-      });
-      for (const call of result.toolCalls) {
-        const toolName = call.function?.name || "";
-        toolsUsed.push(toolName);
-        let parsedArgs = {};
-        if (call.function?.arguments) {
-          try {
-            const candidate = JSON.parse(call.function.arguments);
-            if (candidate && typeof candidate === "object") {
-              parsedArgs = candidate;
-            }
-          } catch {
-            parsedArgs = {};
-          }
-        }
-        const toolOutput = await options.executeTool(toolName, parsedArgs);
-        workingMessages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          name: toolName,
-          content: JSON.stringify(toolOutput)
-        });
-      }
-      continue;
-    }
-    finalAnswer = result.content;
-    break;
-  }
-  if (!finalAnswer) {
-    const synthesis = await callMistralChat({
-      messages: workingMessages,
-      model: options.model,
-      temperature: options.temperature ?? 0.2,
-      timeoutMs: options.timeoutMs ?? 45e3,
-      env: options.env,
-      fetchImpl: options.fetchImpl
-    });
-    lastModel = synthesis.model;
-    finalAnswer = synthesis.content;
-  }
-  return {
-    answer: finalAnswer,
-    toolsUsed: Array.from(new Set(toolsUsed)),
-    iterations,
-    model: lastModel
-  };
-}
-async function callMistralVision(options) {
-  const cfg = getMistralConfig(options.env);
-  const parts = [];
-  for (const img of options.images) {
-    const cleanMime = String(img.mimeType || "image/jpeg").split(";")[0].trim().toLowerCase();
-    const raw = String(img.base64Data || "").trim();
-    if (!raw) continue;
-    const dataUrl = raw.startsWith("data:") ? raw : `data:${cleanMime};base64,${raw}`;
-    parts.push({
-      type: "image_url",
-      image_url: dataUrl
-    });
-  }
-  parts.push({
-    type: "text",
-    text: options.prompt
-  });
-  const messages = [];
-  if (options.systemInstruction) {
-    messages.push({ role: "system", content: options.systemInstruction });
-  }
-  messages.push({ role: "user", content: parts });
-  return callMistralChat({
-    messages,
-    model: options.model || cfg.visionModel,
-    responseFormat: options.responseFormat,
-    temperature: options.temperature ?? 0.1,
-    maxTokens: options.maxTokens,
-    timeoutMs: options.timeoutMs ?? 55e3,
-    env: options.env,
-    fetchImpl: options.fetchImpl
-  });
-}
-async function transcribeAudioWithMistral(options) {
-  const cfg = getMistralConfig(options.env);
-  if (!cfg.configured) {
-    throw new MistralServiceError({
-      status: 503,
-      code: "AI_KEY_REQUIRED",
-      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-      messageEn: "MISTRAL_API_KEY is not configured in the server environment.",
-      transient: false
-    });
-  }
-  const fetchImpl = options.fetchImpl || fetch;
-  const model = options.model || cfg.audioModel;
-  const timeoutMs = options.timeoutMs ?? 45e3;
-  const meta = resolveAudioUploadMeta(options.mimeType, options.filename);
-  const form = new FormData();
-  form.append("model", model);
-  if (options.language) {
-    form.append("language", options.language);
-  }
-  const audioBytes = new Uint8Array(options.audioBuffer);
-  const blob = new Blob([audioBytes], { type: meta.mimeType });
-  form.append("file", blob, meta.filename);
-  try {
-    const res = await fetchWithTimeout(
-      `${cfg.baseUrl}/v1/audio/transcriptions`,
-      {
-        method: "POST",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`
-        },
-        body: form
-      },
-      timeoutMs,
-      fetchImpl
-    );
-    const rawText = await res.text();
-    if (!res.ok) {
-      throw sanitizeMistralError(res.status, rawText);
-    }
-    if (isLikelyHtmlPayload(rawText)) {
-      throw sanitizeMistralError(502, rawText);
-    }
-    const parsed = JSON.parse(rawText);
-    return {
-      text: String(parsed.text || "").trim(),
-      model: String(parsed.model || model),
-      mimeType: meta.mimeType,
-      filename: meta.filename
-    };
-  } catch (err) {
-    throw normalizeThrownMistralError(err);
-  }
-}
-async function callMistralOcr(options) {
-  const cfg = getMistralConfig(options.env);
-  if (!cfg.configured) {
-    throw new MistralServiceError({
-      status: 503,
-      code: "AI_KEY_REQUIRED",
-      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-      messageEn: "MISTRAL_API_KEY is not configured in the server environment.",
-      transient: false
-    });
-  }
-  const fetchImpl = options.fetchImpl || fetch;
-  const model = options.model || cfg.ocrModel;
-  const timeoutMs = options.timeoutMs ?? 55e3;
-  const cleanMime = String(options.mimeType || "application/pdf").split(";")[0].trim().toLowerCase();
-  const raw = String(options.base64Data || "").trim();
-  const dataUrl = raw.startsWith("data:") ? raw : `data:${cleanMime};base64,${raw}`;
-  const isPdf = cleanMime === "application/pdf";
-  const document = isPdf ? { type: "document_url", document_url: dataUrl } : { type: "image_url", image_url: dataUrl };
-  try {
-    const res = await fetchWithTimeout(
-      `${cfg.baseUrl}/v1/ocr`,
-      {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Accept: "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`
-        },
-        body: JSON.stringify({
-          model,
-          document,
-          include_image_base64: Boolean(options.includeImageBase64)
-        })
-      },
-      timeoutMs,
-      fetchImpl
-    );
-    const rawText = await res.text();
-    if (!res.ok) {
-      throw sanitizeMistralError(res.status, rawText);
-    }
-    if (isLikelyHtmlPayload(rawText)) {
-      throw sanitizeMistralError(502, rawText);
-    }
-    const parsed = JSON.parse(rawText);
-    const pages = Array.isArray(parsed.pages) ? parsed.pages.map((p, idx) => ({
-      index: typeof p.index === "number" ? p.index : idx,
-      markdown: String(p.markdown || "").trim()
-    })) : [];
-    return {
-      pages,
-      fullMarkdown: pages.map((p) => p.markdown).filter(Boolean).join("\n\n"),
-      model: String(parsed.model || model)
-    };
-  } catch (err) {
-    throw normalizeThrownMistralError(err);
-  }
-}
-async function testMistralConnection(options) {
-  const cfg = getMistralConfig(options?.env);
-  if (!cfg.configured) {
-    return {
-      ok: false,
-      configured: false,
-      mode: "local_fallback",
-      latencyMs: 0,
-      baseUrl: cfg.baseUrl,
-      chatModel: cfg.chatModel,
-      visionModel: cfg.visionModel,
-      audioModel: cfg.audioModel,
-      code: "AI_KEY_REQUIRED",
-      messageFa: "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 (.env) \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u0633\u0627\u0645\u0627\u0646\u0647 \u0627\u06A9\u0646\u0648\u0646 \u0631\u0648\u06CC \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u06A9\u0627\u0631 \u0645\u06CC\u200C\u06A9\u0646\u062F.",
-      messageEn: "MISTRAL_API_KEY is not configured in server environment (.env). System is currently running in local deterministic fallback mode."
-    };
-  }
-  const fetchImpl = options?.fetchImpl || fetch;
-  const timeoutMs = options?.timeoutMs ?? 12e3;
-  const startedAt = Date.now();
-  try {
-    const res = await fetchWithTimeout(
-      `${cfg.baseUrl}/v1/models`,
-      {
-        method: "GET",
-        headers: {
-          Accept: "application/json",
-          Authorization: `Bearer ${cfg.apiKey}`
-        }
-      },
-      timeoutMs,
-      fetchImpl
-    );
-    const latencyMs = Math.max(1, Date.now() - startedAt);
-    const rawText = await res.text();
-    if (!res.ok) {
-      const mapped = sanitizeMistralError(res.status, rawText);
-      return {
-        ok: false,
-        configured: true,
-        mode: "mistral",
-        latencyMs,
-        baseUrl: cfg.baseUrl,
-        chatModel: cfg.chatModel,
-        visionModel: cfg.visionModel,
-        audioModel: cfg.audioModel,
-        code: mapped.code,
-        messageFa: mapped.messageFa,
-        messageEn: mapped.messageEn
-      };
-    }
-    if (isLikelyHtmlPayload(rawText)) {
-      const mapped = sanitizeMistralError(502, rawText);
-      return {
-        ok: false,
-        configured: true,
-        mode: "mistral",
-        latencyMs,
-        baseUrl: cfg.baseUrl,
-        chatModel: cfg.chatModel,
-        visionModel: cfg.visionModel,
-        audioModel: cfg.audioModel,
-        code: mapped.code,
-        messageFa: mapped.messageFa,
-        messageEn: mapped.messageEn
-      };
-    }
-    let availableModelsCount;
-    try {
-      const parsed = JSON.parse(rawText);
-      if (Array.isArray(parsed.data)) {
-        availableModelsCount = parsed.data.length;
-      }
-    } catch {
-      availableModelsCount = void 0;
-    }
-    return {
-      ok: true,
-      configured: true,
-      mode: "mistral",
-      latencyMs,
-      baseUrl: cfg.baseUrl,
-      chatModel: cfg.chatModel,
-      visionModel: cfg.visionModel,
-      audioModel: cfg.audioModel,
-      availableModelsCount,
-      messageFa: availableModelsCount !== void 0 ? `\u0627\u062A\u0635\u0627\u0644 \u0632\u0646\u062F\u0647 \u0628\u0647 Mistral AI \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0634\u062F (${latencyMs} \u0645\u06CC\u0644\u06CC\u200C\u062B\u0627\u0646\u06CC\u0647 \xB7 ${availableModelsCount} \u0645\u062F\u0644 \u062F\u0631 \u062F\u0633\u062A\u0631\u0633).` : `\u0627\u062A\u0635\u0627\u0644 \u0632\u0646\u062F\u0647 \u0628\u0647 Mistral AI \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0634\u062F (${latencyMs} \u0645\u06CC\u0644\u06CC\u200C\u062B\u0627\u0646\u06CC\u0647).`,
-      messageEn: availableModelsCount !== void 0 ? `Connected to Mistral AI successfully (${latencyMs} ms \xB7 ${availableModelsCount} models available).` : `Connected to Mistral AI successfully (${latencyMs} ms).`
-    };
-  } catch (err) {
-    const latencyMs = Math.max(1, Date.now() - startedAt);
-    const normalized = normalizeThrownMistralError(err);
-    return {
-      ok: false,
-      configured: true,
-      mode: "mistral",
-      latencyMs,
-      baseUrl: cfg.baseUrl,
-      chatModel: cfg.chatModel,
-      visionModel: cfg.visionModel,
-      audioModel: cfg.audioModel,
-      code: normalized.code,
-      messageFa: normalized.messageFa,
-      messageEn: normalized.messageEn
-    };
-  }
-}
-
-// src/server/auth.ts
-import crypto2 from "node:crypto";
-import fs2 from "node:fs";
-import path2 from "node:path";
-import { generateSecret, generateURI, verifySync } from "otplib";
-import QRCode from "qrcode";
 
 // src/shared/jalali.ts
 function div(a, b) {
@@ -955,6 +533,4805 @@ function getTodayIso() {
   const now = /* @__PURE__ */ new Date();
   return `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`;
 }
+
+// src/shared/normalizers.ts
+var DEFAULT_TRANSIT_STATUSES = [
+  "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644",
+  "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC",
+  "\u0631\u0633\u06CC\u062F\u0647"
+];
+function normalizePersianChars(raw) {
+  return raw.replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/\u200c/g, " ").replace(/\s+/g, " ").trim();
+}
+var COUNTING_UNIT_EN_TO_FA = {
+  // Pieces / Each / Numbers
+  pc: "\u0639\u062F\u062F",
+  pcs: "\u0639\u062F\u062F",
+  pce: "\u0639\u062F\u062F",
+  pces: "\u0639\u062F\u062F",
+  piece: "\u0639\u062F\u062F",
+  pieces: "\u0639\u062F\u062F",
+  ea: "\u0639\u062F\u062F",
+  each: "\u0639\u062F\u062F",
+  no: "\u0639\u062F\u062F",
+  nos: "\u0639\u062F\u062F",
+  num: "\u0639\u062F\u062F",
+  number: "\u0639\u062F\u062F",
+  numbers: "\u0639\u062F\u062F",
+  unit: "\u0639\u062F\u062F",
+  units: "\u0639\u062F\u062F",
+  un: "\u0639\u062F\u062F",
+  unt: "\u0639\u062F\u062F",
+  item: "\u0639\u062F\u062F",
+  items: "\u0639\u062F\u062F",
+  itm: "\u0639\u062F\u062F",
+  qty: "\u0639\u062F\u062F",
+  cnt: "\u0639\u062F\u062F",
+  count: "\u0639\u062F\u062F",
+  one: "\u0639\u062F\u062F",
+  single: "\u0639\u062F\u062F",
+  comp: "\u0642\u0637\u0639\u0647",
+  component: "\u0642\u0637\u0639\u0647",
+  components: "\u0642\u0637\u0639\u0647",
+  part: "\u0642\u0637\u0639\u0647",
+  parts: "\u0642\u0637\u0639\u0647",
+  prt: "\u0642\u0637\u0639\u0647",
+  spare: "\u0642\u0637\u0639\u0647 \u06CC\u062F\u06A9\u06CC",
+  spares: "\u0642\u0637\u0639\u0647 \u06CC\u062F\u06A9\u06CC",
+  doz: "\u062F\u0648\u062C\u06CC\u0646",
+  dz: "\u062F\u0648\u062C\u06CC\u0646",
+  dozen: "\u062F\u0648\u062C\u06CC\u0646",
+  dozens: "\u062F\u0648\u062C\u06CC\u0646",
+  gross: "\u0642\u0631\u0627\u0635",
+  // Sets / Kits / Assemblies / Groups / Systems
+  set: "\u0633\u062A",
+  sets: "\u0633\u062A",
+  st: "\u0633\u062A",
+  kit: "\u06A9\u06CC\u062A",
+  kits: "\u06A9\u06CC\u062A",
+  kt: "\u06A9\u06CC\u062A",
+  assy: "\u0645\u062C\u0645\u0648\u0639\u0647",
+  assem: "\u0645\u062C\u0645\u0648\u0639\u0647",
+  assembly: "\u0645\u062C\u0645\u0648\u0639\u0647",
+  assemblies: "\u0645\u062C\u0645\u0648\u0639\u0647",
+  group: "\u06AF\u0631\u0648\u0647",
+  groups: "\u06AF\u0631\u0648\u0647",
+  grp: "\u06AF\u0631\u0648\u0647",
+  sys: "\u0633\u06CC\u0633\u062A\u0645",
+  system: "\u0633\u06CC\u0633\u062A\u0645",
+  systems: "\u0633\u06CC\u0633\u062A\u0645",
+  subsys: "\u0633\u0627\u0628\u200C\u0633\u06CC\u0633\u062A\u0645",
+  subsystem: "\u0633\u0627\u0628\u200C\u0633\u06CC\u0633\u062A\u0645",
+  module: "\u0645\u0627\u0698\u0648\u0644",
+  modules: "\u0645\u0627\u0698\u0648\u0644",
+  mod: "\u0645\u0627\u0698\u0648\u0644",
+  panel: "\u067E\u0646\u0644",
+  panels: "\u067E\u0646\u0644",
+  pnl: "\u067E\u0646\u0644",
+  cabinet: "\u06A9\u0627\u0628\u06CC\u0646\u062A",
+  cabinets: "\u06A9\u0627\u0628\u06CC\u0646\u062A",
+  cab: "\u06A9\u0627\u0628\u06CC\u0646\u062A",
+  rack: "\u0631\u06A9",
+  racks: "\u0631\u06A9",
+  skid: "\u0627\u0633\u06A9\u06CC\u062F",
+  skids: "\u0627\u0633\u06A9\u06CC\u062F",
+  frame: "\u0641\u0631\u06CC\u0645",
+  frames: "\u0641\u0631\u06CC\u0645",
+  bank: "\u0628\u0627\u0646\u06A9",
+  banks: "\u0628\u0627\u0646\u06A9",
+  bay: "\u0628\u06CC",
+  bays: "\u0628\u06CC",
+  stack: "\u0627\u0633\u062A\u06A9",
+  stacks: "\u0627\u0633\u062A\u06A9",
+  stage: "\u0645\u0631\u062D\u0644\u0647",
+  stages: "\u0645\u0631\u062D\u0644\u0647",
+  section: "\u0628\u062E\u0634",
+  sections: "\u0628\u062E\u0634",
+  sec: "\u0628\u062E\u0634",
+  block: "\u0628\u0644\u0648\u06A9",
+  blocks: "\u0628\u0644\u0648\u06A9",
+  blk: "\u0628\u0644\u0648\u06A9",
+  cell: "\u0633\u0644\u0648\u0644",
+  cells: "\u0633\u0644\u0648\u0644",
+  eq: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  equip: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  equipment: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  mach: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  machine: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  machines: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  dev: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  device: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  devices: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  inst: "\u062A\u062C\u0647\u06CC\u0632",
+  instrument: "\u062A\u062C\u0647\u06CC\u0632",
+  instruments: "\u062A\u062C\u0647\u06CC\u0632",
+  tool: "\u0627\u0628\u0632\u0627\u0631",
+  tools: "\u0627\u0628\u0632\u0627\u0631",
+  // Length
+  m: "\u0645\u062A\u0631",
+  mt: "\u0645\u062A\u0631",
+  mtr: "\u0645\u062A\u0631",
+  mtrs: "\u0645\u062A\u0631",
+  meter: "\u0645\u062A\u0631",
+  meters: "\u0645\u062A\u0631",
+  metre: "\u0645\u062A\u0631",
+  metres: "\u0645\u062A\u0631",
+  rm: "\u0645\u062A\u0631 \u0637\u0648\u0644",
+  lm: "\u0645\u062A\u0631 \u0637\u0648\u0644",
+  linm: "\u0645\u062A\u0631 \u0637\u0648\u0644",
+  cm: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
+  centimeter: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
+  centimeters: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
+  centimetre: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
+  mm: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
+  millimeter: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
+  millimeters: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
+  millimetre: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
+  um: "\u0645\u06CC\u06A9\u0631\u0648\u0645\u062A\u0631",
+  micron: "\u0645\u06CC\u06A9\u0631\u0648\u0646",
+  microns: "\u0645\u06CC\u06A9\u0631\u0648\u0646",
+  km: "\u06A9\u06CC\u0644\u0648\u0645\u062A\u0631",
+  kilometer: "\u06A9\u06CC\u0644\u0648\u0645\u062A\u0631",
+  kilometers: "\u06A9\u06CC\u0644\u0648\u0645\u062A\u0631",
+  ft: "\u0641\u0648\u062A",
+  feet: "\u0641\u0648\u062A",
+  foot: "\u0641\u0648\u062A",
+  lf: "\u0641\u0648\u062A \u0637\u0648\u0644",
+  in: "\u0627\u06CC\u0646\u0686",
+  inch: "\u0627\u06CC\u0646\u0686",
+  inches: "\u0627\u06CC\u0646\u0686",
+  yd: "\u06CC\u0627\u0631\u062F",
+  yds: "\u06CC\u0627\u0631\u062F",
+  yard: "\u06CC\u0627\u0631\u062F",
+  yards: "\u06CC\u0627\u0631\u062F",
+  mi: "\u0645\u0627\u06CC\u0644",
+  mile: "\u0645\u0627\u06CC\u0644",
+  miles: "\u0645\u0627\u06CC\u0644",
+  length: "\u0634\u0627\u062E\u0647",
+  lengths: "\u0634\u0627\u062E\u0647",
+  len: "\u0634\u0627\u062E\u0647",
+  lng: "\u0634\u0627\u062E\u0647",
+  bar: "\u0634\u0627\u062E\u0647",
+  bars: "\u0634\u0627\u062E\u0647",
+  rod: "\u0634\u0627\u062E\u0647",
+  rods: "\u0634\u0627\u062E\u0647",
+  pipe: "\u0634\u0627\u062E\u0647",
+  pipes: "\u0634\u0627\u062E\u0647",
+  branch: "\u0634\u0627\u062E\u0647",
+  branches: "\u0634\u0627\u062E\u0647",
+  beam: "\u0634\u0627\u062E\u0647",
+  beams: "\u0634\u0627\u062E\u0647",
+  joint: "\u0634\u0627\u062E\u0647",
+  joints: "\u0634\u0627\u062E\u0647",
+  jnt: "\u0634\u0627\u062E\u0647",
+  span: "\u062F\u0647\u0627\u0646\u0647",
+  spans: "\u062F\u0647\u0627\u0646\u0647",
+  line: "\u062E\u0637",
+  lines: "\u062E\u0637",
+  run: "\u0645\u0633\u06CC\u0631",
+  runs: "\u0645\u0633\u06CC\u0631",
+  // Area (including mm2, cm2, m2, sqft, in2)
+  m2: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  sqm: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  "sq.m": "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  sqmt: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  sqmtr: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  squaremeter: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  squaremeters: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  cm2: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  sqcm: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  "sq.cm": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  mm2: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  sqmm: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  "sq.mm": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  ft2: "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
+  sqft: "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
+  "sq.ft": "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
+  sf: "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
+  in2: "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639",
+  sqin: "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639",
+  "sq.in": "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639",
+  yd2: "\u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639",
+  sqyd: "\u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639",
+  "sq.yd": "\u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639",
+  ha: "\u0647\u06A9\u062A\u0627\u0631",
+  hectare: "\u0647\u06A9\u062A\u0627\u0631",
+  // Volume (including cc, cm3, mm3, m3, nm3, ft3)
+  m3: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cbm: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cum: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  "cu.m": "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cubicmeter: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cubicmeters: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  nm3: "\u0646\u0631\u0645\u0627\u0644 \u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  sm3: "\u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cm3: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cucm: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  "cu.cm": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cc: "\u0633\u06CC\u200C\u0633\u06CC",
+  ccs: "\u0633\u06CC\u200C\u0633\u06CC",
+  mm3: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  cumm: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  ft3: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
+  cuft: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
+  cft: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
+  cf: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
+  in3: "\u0627\u06CC\u0646\u0686\u200C\u0645\u06A9\u0639\u0628",
+  cuin: "\u0627\u06CC\u0646\u0686\u200C\u0645\u06A9\u0639\u0628",
+  yd3: "\u06CC\u0627\u0631\u062F\u0645\u06A9\u0639\u0628",
+  cuyd: "\u06CC\u0627\u0631\u062F\u0645\u06A9\u0639\u0628",
+  // Weight / Mass
+  kg: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
+  kgs: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
+  kilo: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
+  kilos: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
+  kilogram: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
+  kilograms: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
+  g: "\u06AF\u0631\u0645",
+  gr: "\u06AF\u0631\u0645",
+  gm: "\u06AF\u0631\u0645",
+  gms: "\u06AF\u0631\u0645",
+  gram: "\u06AF\u0631\u0645",
+  grams: "\u06AF\u0631\u0645",
+  mg: "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645",
+  milligram: "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645",
+  ug: "\u0645\u06CC\u06A9\u0631\u0648\u06AF\u0631\u0645",
+  ton: "\u062A\u0646",
+  tons: "\u062A\u0646",
+  tonne: "\u062A\u0646",
+  tonnes: "\u062A\u0646",
+  t: "\u062A\u0646",
+  tn: "\u062A\u0646",
+  mton: "\u062A\u0646",
+  metricton: "\u062A\u0646",
+  metrictons: "\u062A\u0646",
+  lb: "\u067E\u0648\u0646\u062F",
+  lbs: "\u067E\u0648\u0646\u062F",
+  pound: "\u067E\u0648\u0646\u062F",
+  pounds: "\u067E\u0648\u0646\u062F",
+  oz: "\u0627\u0648\u0646\u0633",
+  ounce: "\u0627\u0648\u0646\u0633",
+  ounces: "\u0627\u0648\u0646\u0633",
+  // Liquids / Containers / Chemical Packaging
+  l: "\u0644\u06CC\u062A\u0631",
+  lt: "\u0644\u06CC\u062A\u0631",
+  lts: "\u0644\u06CC\u062A\u0631",
+  ltr: "\u0644\u06CC\u062A\u0631",
+  ltrs: "\u0644\u06CC\u062A\u0631",
+  liter: "\u0644\u06CC\u062A\u0631",
+  liters: "\u0644\u06CC\u062A\u0631",
+  litre: "\u0644\u06CC\u062A\u0631",
+  litres: "\u0644\u06CC\u062A\u0631",
+  ml: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
+  mls: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
+  milliliter: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
+  milliliters: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
+  cl: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0644\u06CC\u062A\u0631",
+  dl: "\u062F\u0633\u06CC\u200C\u0644\u06CC\u062A\u0631",
+  kl: "\u06A9\u06CC\u0644\u0648\u0644\u06CC\u062A\u0631",
+  gal: "\u06AF\u0627\u0644\u0646",
+  gals: "\u06AF\u0627\u0644\u0646",
+  gallon: "\u06AF\u0627\u0644\u0646",
+  gallons: "\u06AF\u0627\u0644\u0646",
+  jerrycan: "\u06AF\u0627\u0644\u0646",
+  jerrycans: "\u06AF\u0627\u0644\u0646",
+  jcan: "\u06AF\u0627\u0644\u0646",
+  qt: "\u06A9\u0648\u0627\u0631\u062A",
+  quart: "\u06A9\u0648\u0627\u0631\u062A",
+  pt: "\u067E\u06CC\u0646\u062A",
+  pint: "\u067E\u06CC\u0646\u062A",
+  drum: "\u0628\u0634\u06A9\u0647",
+  drums: "\u0628\u0634\u06A9\u0647",
+  dr: "\u0628\u0634\u06A9\u0647",
+  drm: "\u0628\u0634\u06A9\u0647",
+  dm: "\u0628\u0634\u06A9\u0647",
+  barrel: "\u0628\u0634\u06A9\u0647",
+  barrels: "\u0628\u0634\u06A9\u0647",
+  bbl: "\u0628\u0634\u06A9\u0647",
+  can: "\u0642\u0648\u0637\u06CC",
+  cans: "\u0642\u0648\u0637\u06CC",
+  cn: "\u0642\u0648\u0637\u06CC",
+  tin: "\u0642\u0648\u0637\u06CC",
+  tins: "\u0642\u0648\u0637\u06CC",
+  canister: "\u0642\u0648\u0637\u06CC",
+  bottle: "\u0628\u0637\u0631\u06CC",
+  bottles: "\u0628\u0637\u0631\u06CC",
+  btl: "\u0628\u0637\u0631\u06CC",
+  btls: "\u0628\u0637\u0631\u06CC",
+  flask: "\u0641\u0644\u0627\u0633\u06A9",
+  jar: "\u0634\u06CC\u0634\u0647",
+  jars: "\u0634\u06CC\u0634\u0647",
+  vial: "\u0648\u06CC\u0627\u0644",
+  vials: "\u0648\u06CC\u0627\u0644",
+  ampoule: "\u0622\u0645\u067E\u0648\u0644",
+  ampoules: "\u0622\u0645\u067E\u0648\u0644",
+  amp: "\u0622\u0645\u067E\u0648\u0644",
+  syringe: "\u0633\u0631\u0646\u06AF",
+  syringes: "\u0633\u0631\u0646\u06AF",
+  tube: "\u062A\u06CC\u0648\u0628",
+  tubes: "\u062A\u06CC\u0648\u0628",
+  tb: "\u062A\u06CC\u0648\u0628",
+  cartridge: "\u06A9\u0627\u0631\u062A\u0631\u06CC\u062C",
+  cartridges: "\u06A9\u0627\u0631\u062A\u0631\u06CC\u062C",
+  ctg: "\u06A9\u0627\u0631\u062A\u0631\u06CC\u062C",
+  capsule: "\u06A9\u067E\u0633\u0648\u0644",
+  capsules: "\u06A9\u067E\u0633\u0648\u0644",
+  cap: "\u06A9\u067E\u0633\u0648\u0644",
+  bucket: "\u0633\u0637\u0644",
+  buckets: "\u0633\u0637\u0644",
+  bkt: "\u0633\u0637\u0644",
+  pail: "\u0633\u0637\u0644",
+  pails: "\u0633\u0637\u0644",
+  cyl: "\u0633\u06CC\u0644\u0646\u062F\u0631",
+  cyls: "\u0633\u06CC\u0644\u0646\u062F\u0631",
+  cylinder: "\u0633\u06CC\u0644\u0646\u062F\u0631",
+  cylinders: "\u0633\u06CC\u0644\u0646\u062F\u0631",
+  tank: "\u0645\u062E\u0632\u0646",
+  tanks: "\u0645\u062E\u0632\u0646",
+  vessel: "\u0645\u062E\u0632\u0646",
+  vessels: "\u0645\u062E\u0632\u0646",
+  ibc: "\u0645\u062E\u0632\u0646 IBC",
+  tote: "\u0645\u062E\u0632\u0646",
+  spray: "\u0627\u0633\u067E\u0631\u06CC",
+  aerosol: "\u0627\u0633\u067E\u0631\u06CC",
+  // Pairs / Packaging / Bulk / Hardware Forms
+  pair: "\u062C\u0641\u062A",
+  pairs: "\u062C\u0641\u062A",
+  pr: "\u062C\u0641\u062A",
+  prs: "\u062C\u0641\u062A",
+  triple: "\u0633\u0647\u200C\u062A\u0627\u06CC\u06CC",
+  quad: "\u0686\u0647\u0627\u0631\u062A\u0627\u06CC\u06CC",
+  box: "\u062C\u0639\u0628\u0647",
+  boxes: "\u062C\u0639\u0628\u0647",
+  bx: "\u062C\u0639\u0628\u0647",
+  bxs: "\u062C\u0639\u0628\u0647",
+  case: "\u062C\u0639\u0628\u0647",
+  cases: "\u062C\u0639\u0628\u0647",
+  cs: "\u062C\u0639\u0628\u0647",
+  crate: "\u0635\u0646\u062F\u0648\u0642",
+  crates: "\u0635\u0646\u062F\u0648\u0642",
+  crt: "\u0635\u0646\u062F\u0648\u0642",
+  chest: "\u0635\u0646\u062F\u0648\u0642",
+  container: "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631",
+  containers: "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631",
+  cntr: "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631",
+  pack: "\u0628\u0633\u062A\u0647",
+  packs: "\u0628\u0633\u062A\u0647",
+  pk: "\u0628\u0633\u062A\u0647",
+  pks: "\u0628\u0633\u062A\u0647",
+  pkg: "\u0628\u0633\u062A\u0647",
+  pkgs: "\u0628\u0633\u062A\u0647",
+  pkt: "\u0628\u0633\u062A\u0647",
+  packet: "\u0628\u0633\u062A\u0647",
+  packets: "\u0628\u0633\u062A\u0647",
+  package: "\u0628\u0633\u062A\u0647",
+  packages: "\u0628\u0633\u062A\u0647",
+  pouch: "\u0628\u0633\u062A\u0647",
+  sachet: "\u0633\u0627\u0634\u0647",
+  sachets: "\u0633\u0627\u0634\u0647",
+  ctn: "\u06A9\u0627\u0631\u062A\u0646",
+  ctns: "\u06A9\u0627\u0631\u062A\u0646",
+  carton: "\u06A9\u0627\u0631\u062A\u0646",
+  cartons: "\u06A9\u0627\u0631\u062A\u0646",
+  bag: "\u06A9\u06CC\u0633\u0647",
+  bags: "\u06A9\u06CC\u0633\u0647",
+  bg: "\u06A9\u06CC\u0633\u0647",
+  bgs: "\u06A9\u06CC\u0633\u0647",
+  sack: "\u06A9\u06CC\u0633\u0647",
+  sacks: "\u06A9\u06CC\u0633\u0647",
+  bale: "\u0639\u062F\u0644",
+  bales: "\u0639\u062F\u0644",
+  roll: "\u0631\u0648\u0644",
+  rolls: "\u0631\u0648\u0644",
+  rl: "\u0631\u0648\u0644",
+  rls: "\u0631\u0648\u0644",
+  coil: "\u06A9\u0644\u0627\u0641",
+  coils: "\u06A9\u0644\u0627\u0641",
+  hank: "\u06A9\u0644\u0627\u0641",
+  reel: "\u0642\u0631\u0642\u0631\u0647",
+  reels: "\u0642\u0631\u0642\u0631\u0647",
+  spool: "\u0642\u0631\u0642\u0631\u0647",
+  spools: "\u0642\u0631\u0642\u0631\u0647",
+  bobbin: "\u0642\u0631\u0642\u0631\u0647",
+  ring: "\u062D\u0644\u0642\u0647",
+  rings: "\u062D\u0644\u0642\u0647",
+  loop: "\u062D\u0644\u0642\u0647",
+  loops: "\u062D\u0644\u0642\u0647",
+  sheet: "\u0648\u0631\u0642",
+  sheets: "\u0648\u0631\u0642",
+  sh: "\u0648\u0631\u0642",
+  sht: "\u0648\u0631\u0642",
+  shts: "\u0648\u0631\u0642",
+  plate: "\u0648\u0631\u0642",
+  plates: "\u0648\u0631\u0642",
+  plt: "\u067E\u0627\u0644\u062A",
+  plts: "\u067E\u0627\u0644\u062A",
+  pallet: "\u067E\u0627\u0644\u062A",
+  pallets: "\u067E\u0627\u0644\u062A",
+  pal: "\u067E\u0627\u0644\u062A",
+  bundle: "\u0628\u0627\u0646\u062F\u0644",
+  bundles: "\u0628\u0627\u0646\u062F\u0644",
+  bdl: "\u0628\u0627\u0646\u062F\u0644",
+  bdls: "\u0628\u0627\u0646\u062F\u0644",
+  bun: "\u0628\u0627\u0646\u062F\u0644",
+  lot: "\u067E\u0627\u0631\u062A",
+  lots: "\u067E\u0627\u0631\u062A",
+  batch: "\u0628\u0686",
+  batches: "\u0628\u0686",
+  strip: "\u0646\u0648\u0627\u0631",
+  strips: "\u0646\u0648\u0627\u0631",
+  tape: "\u0646\u0648\u0627\u0631",
+  tapes: "\u0646\u0648\u0627\u0631",
+  ribbon: "\u0646\u0648\u0627\u0631",
+  disc: "\u062F\u06CC\u0633\u06A9",
+  discs: "\u062F\u06CC\u0633\u06A9",
+  disk: "\u062F\u06CC\u0633\u06A9",
+  disks: "\u062F\u06CC\u0633\u06A9",
+  pad: "\u067E\u062F",
+  pads: "\u067E\u062F",
+  mat: "\u067E\u062F",
+  tile: "\u06A9\u0627\u0634\u06CC",
+  tiles: "\u06A9\u0627\u0634\u06CC",
+  brick: "\u0622\u062C\u0631",
+  bricks: "\u0622\u062C\u0631",
+  slab: "\u0627\u0633\u0644\u0628",
+  slabs: "\u0627\u0633\u0644\u0628",
+  board: "\u062A\u062E\u062A\u0647",
+  boards: "\u062A\u062E\u062A\u0647",
+  plank: "\u0627\u0644\u0648\u0627\u0631",
+  leaf: "\u0628\u0631\u06AF",
+  leaves: "\u0628\u0631\u06AF",
+  blade: "\u062A\u06CC\u063A\u0647",
+  blades: "\u062A\u06CC\u063A\u0647",
+  sleeve: "\u063A\u0644\u0627\u0641",
+  sleeves: "\u063A\u0644\u0627\u0641",
+  jacket: "\u063A\u0644\u0627\u0641",
+  element: "\u0627\u0644\u0645\u0646\u062A",
+  elements: "\u0627\u0644\u0645\u0646\u062A",
+  elem: "\u0627\u0644\u0645\u0646\u062A",
+  core: "\u0631\u0634\u062A\u0647",
+  cores: "\u0631\u0634\u062A\u0647",
+  strand: "\u0631\u0634\u062A\u0647",
+  strands: "\u0631\u0634\u062A\u0647",
+  string: "\u0631\u0634\u062A\u0647",
+  strings: "\u0631\u0634\u062A\u0647",
+  pole: "\u0642\u0637\u0628",
+  poles: "\u0642\u0637\u0628",
+  pin: "\u067E\u06CC\u0646",
+  pins: "\u067E\u06CC\u0646",
+  port: "\u067E\u0648\u0631\u062A",
+  ports: "\u067E\u0648\u0631\u062A",
+  channel: "\u06A9\u0627\u0646\u0627\u0644",
+  channels: "\u06A9\u0627\u0646\u0627\u0644",
+  ch: "\u06A9\u0627\u0646\u0627\u0644",
+  point: "\u0646\u0642\u0637\u0647",
+  points: "\u0646\u0642\u0637\u0647",
+  link: "\u0644\u06CC\u0646\u06A9",
+  links: "\u0644\u06CC\u0646\u06A9",
+  tray: "\u0633\u06CC\u0646\u06CC",
+  trays: "\u0633\u06CC\u0646\u06CC",
+  head: "\u0647\u062F",
+  body: "\u0628\u062F\u0646\u0647",
+  shell: "\u067E\u0648\u0633\u062A\u0647",
+  shaft: "\u0634\u0641\u062A",
+  plug: "\u067E\u0644\u0627\u06AF",
+  cone: "\u0645\u062E\u0631\u0648\u0637",
+  ream: "\u0628\u0646\u062F",
+  // Electrical / Power / Pressure / Engineering Units
+  kw: "\u06A9\u06CC\u0644\u0648\u0648\u0627\u062A",
+  mw: "\u0645\u06AF\u0627\u0648\u0627\u062A",
+  w: "\u0648\u0627\u062A",
+  watt: "\u0648\u0627\u062A",
+  kva: "\u06A9\u06CC\u0644\u0648\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631",
+  mva: "\u0645\u06AF\u0627\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631",
+  va: "\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631",
+  kv: "\u06A9\u06CC\u0644\u0648\u0648\u0644\u062A",
+  v: "\u0648\u0644\u062A",
+  volt: "\u0648\u0644\u062A",
+  volts: "\u0648\u0644\u062A",
+  mv: "\u0645\u06CC\u0644\u06CC\u200C\u0648\u0644\u062A",
+  a: "\u0622\u0645\u067E\u0631",
+  ampere: "\u0622\u0645\u067E\u0631",
+  amperes: "\u0622\u0645\u067E\u0631",
+  ma: "\u0645\u06CC\u0644\u06CC\u200C\u0622\u0645\u067E\u0631",
+  ah: "\u0622\u0645\u067E\u0631\u0633\u0627\u0639\u062A",
+  kwh: "\u06A9\u06CC\u0644\u0648\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A",
+  mwh: "\u0645\u06AF\u0627\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A",
+  hz: "\u0647\u0631\u062A\u0632",
+  khz: "\u06A9\u06CC\u0644\u0648\u0647\u0631\u062A\u0632",
+  mhz: "\u0645\u06AF\u0627\u0647\u0631\u062A\u0632",
+  ohm: "\u0627\u0647\u0645",
+  kohm: "\u06A9\u06CC\u0644\u0648\u0647\u0645",
+  mohm: "\u0645\u06AF\u0627\u0627\u0647\u0645",
+  psi: "\u067E\u0648\u0646\u062F \u0628\u0631 \u0627\u06CC\u0646\u0686 \u0645\u0631\u0628\u0639",
+  pa: "\u067E\u0627\u0633\u06A9\u0627\u0644",
+  kpa: "\u06A9\u06CC\u0644\u0648\u067E\u0627\u0633\u06A9\u0627\u0644",
+  mpa: "\u0645\u06AF\u0627\u067E\u0627\u0633\u06A9\u0627\u0644",
+  rpm: "\u062F\u0648\u0631 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
+  gpm: "\u06AF\u0627\u0644\u0646 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
+  cfm: "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
+  scfm: "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
+  deg: "\u062F\u0631\u062C\u0647",
+  pct: "\u062F\u0631\u0635\u062F",
+  percent: "\u062F\u0631\u0635\u062F",
+  ppm: "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0627\u0645",
+  ppb: "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0628\u06CC",
+  // Time / Service / Documents
+  hr: "\u0633\u0627\u0639\u062A",
+  hrs: "\u0633\u0627\u0639\u062A",
+  hour: "\u0633\u0627\u0639\u062A",
+  hours: "\u0633\u0627\u0639\u062A",
+  min: "\u062F\u0642\u06CC\u0642\u0647",
+  mins: "\u062F\u0642\u06CC\u0642\u0647",
+  day: "\u0631\u0648\u0632",
+  days: "\u0631\u0648\u0632",
+  wk: "\u0647\u0641\u062A\u0647",
+  week: "\u0647\u0641\u062A\u0647",
+  weeks: "\u0647\u0641\u062A\u0647",
+  mo: "\u0645\u0627\u0647",
+  month: "\u0645\u0627\u0647",
+  months: "\u0645\u0627\u0647",
+  yr: "\u0633\u0627\u0644",
+  year: "\u0633\u0627\u0644",
+  years: "\u0633\u0627\u0644",
+  ls: "\u0645\u0642\u0637\u0648\u0639",
+  lumpsum: "\u0645\u0642\u0637\u0648\u0639",
+  job: "\u06A9\u0627\u0631",
+  srv: "\u0633\u0631\u0648\u06CC\u0633",
+  service: "\u0633\u0631\u0648\u06CC\u0633",
+  trip: "\u0633\u0631\u0648\u06CC\u0633 \u062D\u0645\u0644",
+  load: "\u0628\u0627\u0631",
+  sample: "\u0646\u0645\u0648\u0646\u0647",
+  samples: "\u0646\u0645\u0648\u0646\u0647",
+  test: "\u062A\u0633\u062A",
+  tests: "\u062A\u0633\u062A",
+  copy: "\u0646\u0633\u062E\u0647",
+  copies: "\u0646\u0633\u062E\u0647",
+  book: "\u062C\u0644\u062F",
+  books: "\u062C\u0644\u062F",
+  vol: "\u062C\u0644\u062F",
+  volume: "\u062C\u0644\u062F",
+  doc: "\u0633\u0646\u062F",
+  docs: "\u0633\u0646\u062F",
+  dwg: "\u0646\u0642\u0634\u0647",
+  drawing: "\u0646\u0642\u0634\u0647",
+  manual: "\u062F\u0641\u062A\u0631\u0686\u0647",
+  manuals: "\u062F\u0641\u062A\u0631\u0686\u0647",
+  // Persian spacing/spelling variants
+  "\u06A9\u06CC\u0644\u0648 \u06AF\u0631\u0645": "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
+  "\u0645\u062A\u0631 \u0645\u0631\u0628\u0639": "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  "\u0645\u062A\u0631 \u0645\u06A9\u0639\u0628": "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  "\u0633\u0627\u0646\u062A\u06CC \u0645\u062A\u0631": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
+  "\u0633\u0627\u0646\u062A\u06CC \u0645\u062A\u0631 \u0645\u0631\u0628\u0639": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  "\u0633\u0627\u0646\u062A\u06CC \u0645\u062A\u0631 \u0645\u06A9\u0639\u0628": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
+  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631 \u0645\u0631\u0628\u0639": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631\u0645\u0631\u0628\u0639": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
+  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631 \u0645\u06A9\u0639\u0628": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
+  "\u0645\u06CC\u0644\u06CC \u0644\u06CC\u062A\u0631": "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
+  "\u0645\u06CC\u0644\u06CC \u06AF\u0631\u0645": "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645",
+  "\u0633\u06CC \u0633\u06CC": "\u0633\u06CC\u200C\u0633\u06CC",
+  \u062F\u0633\u062A\u06AF\u0627\u0647: "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  \u062D\u0644\u0642\u0647: "\u062D\u0644\u0642\u0647",
+  \u0639\u062F\u062F\u06CC: "\u0639\u062F\u062F",
+  \u0628\u0644\u0648\u06A9: "\u0628\u0644\u0648\u06A9",
+  \u0633\u0644\u0648\u0644: "\u0633\u0644\u0648\u0644"
+};
+var COUNTING_UNIT_FA_TO_EN = {
+  \u0639\u062F\u062F: "PC",
+  \u0642\u0637\u0639\u0647: "PART",
+  "\u0642\u0637\u0639\u0647 \u06CC\u062F\u06A9\u06CC": "SPARE",
+  \u062F\u0648\u062C\u06CC\u0646: "DOZ",
+  \u0642\u0631\u0627\u0635: "GROSS",
+  \u0633\u062A: "SET",
+  \u06A9\u06CC\u062A: "KIT",
+  \u0645\u062C\u0645\u0648\u0639\u0647: "ASSY",
+  \u06AF\u0631\u0648\u0647: "GRP",
+  \u0633\u06CC\u0633\u062A\u0645: "SYS",
+  "\u0633\u0627\u0628\u200C\u0633\u06CC\u0633\u062A\u0645": "SUBSYS",
+  \u0645\u0627\u0698\u0648\u0644: "MOD",
+  \u067E\u0646\u0644: "PANEL",
+  \u06A9\u0627\u0628\u06CC\u0646\u062A: "CAB",
+  \u0631\u06A9: "RACK",
+  \u0627\u0633\u06A9\u06CC\u062F: "SKID",
+  \u0641\u0631\u06CC\u0645: "FRAME",
+  \u0628\u0627\u0646\u06A9: "BANK",
+  \u0628\u06CC: "BAY",
+  \u0627\u0633\u062A\u06A9: "STACK",
+  \u0645\u0631\u062D\u0644\u0647: "STAGE",
+  \u0628\u062E\u0634: "SEC",
+  \u0628\u0644\u0648\u06A9: "BLOCK",
+  \u0633\u0644\u0648\u0644: "CELL",
+  \u062F\u0633\u062A\u06AF\u0627\u0647: "UNIT",
+  \u062A\u062C\u0647\u06CC\u0632: "INST",
+  \u0627\u0628\u0632\u0627\u0631: "TOOL",
+  \u0645\u062A\u0631: "M",
+  "\u0645\u062A\u0631 \u0637\u0648\u0644": "LM",
+  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631": "CM",
+  "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631": "MM",
+  \u0645\u06CC\u06A9\u0631\u0648\u0645\u062A\u0631: "\xB5m",
+  \u0645\u06CC\u06A9\u0631\u0648\u0646: "MICRON",
+  \u06A9\u06CC\u0644\u0648\u0645\u062A\u0631: "KM",
+  \u0641\u0648\u062A: "FT",
+  "\u0641\u0648\u062A \u0637\u0648\u0644": "LF",
+  \u0627\u06CC\u0646\u0686: "IN",
+  \u06CC\u0627\u0631\u062F: "YD",
+  \u0645\u0627\u06CC\u0644: "MI",
+  \u0634\u0627\u062E\u0647: "LEN",
+  \u062F\u0647\u0627\u0646\u0647: "SPAN",
+  \u062E\u0637: "LINE",
+  \u0645\u0633\u06CC\u0631: "RUN",
+  \u0645\u062A\u0631\u0645\u0631\u0628\u0639: "m\xB2",
+  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639": "cm\xB2",
+  "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639": "mm\xB2",
+  "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639": "ft\xB2",
+  "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639": "in\xB2",
+  \u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639: "yd\xB2",
+  \u0647\u06A9\u062A\u0627\u0631: "HA",
+  \u0645\u062A\u0631\u0645\u06A9\u0639\u0628: "m\xB3",
+  "\u0646\u0631\u0645\u0627\u0644 \u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "Nm\xB3",
+  "\u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "Sm\xB3",
+  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "cm\xB3",
+  "\u0633\u06CC\u200C\u0633\u06CC": "CC",
+  "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "mm\xB3",
+  "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628": "ft\xB3",
+  "\u0627\u06CC\u0646\u0686\u200C\u0645\u06A9\u0639\u0628": "in\xB3",
+  \u06CC\u0627\u0631\u062F\u0645\u06A9\u0639\u0628: "yd\xB3",
+  \u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645: "KG",
+  \u06AF\u0631\u0645: "G",
+  "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645": "MG",
+  \u0645\u06CC\u06A9\u0631\u0648\u06AF\u0631\u0645: "\xB5g",
+  \u062A\u0646: "TON",
+  \u067E\u0648\u0646\u062F: "LB",
+  \u0627\u0648\u0646\u0633: "OZ",
+  \u0644\u06CC\u062A\u0631: "L",
+  "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631": "ML",
+  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0644\u06CC\u062A\u0631": "CL",
+  "\u062F\u0633\u06CC\u200C\u0644\u06CC\u062A\u0631": "DL",
+  \u06A9\u06CC\u0644\u0648\u0644\u06CC\u062A\u0631: "KL",
+  \u06AF\u0627\u0644\u0646: "GAL",
+  \u06A9\u0648\u0627\u0631\u062A: "QT",
+  \u067E\u06CC\u0646\u062A: "PT",
+  \u0628\u0634\u06A9\u0647: "DRUM",
+  \u0642\u0648\u0637\u06CC: "CAN",
+  \u0628\u0637\u0631\u06CC: "BTL",
+  \u0641\u0644\u0627\u0633\u06A9: "FLASK",
+  \u0634\u06CC\u0634\u0647: "JAR",
+  \u0648\u06CC\u0627\u0644: "VIAL",
+  \u0622\u0645\u067E\u0648\u0644: "AMP",
+  \u0633\u0631\u0646\u06AF: "SYRINGE",
+  \u062A\u06CC\u0648\u0628: "TUBE",
+  \u06A9\u0627\u0631\u062A\u0631\u06CC\u062C: "CTG",
+  \u06A9\u067E\u0633\u0648\u0644: "CAP",
+  \u0633\u0637\u0644: "PAIL",
+  \u0633\u06CC\u0644\u0646\u062F\u0631: "CYL",
+  \u0645\u062E\u0632\u0646: "TANK",
+  "\u0645\u062E\u0632\u0646 IBC": "IBC",
+  \u0627\u0633\u067E\u0631\u06CC: "SPRAY",
+  \u062C\u0641\u062A: "PAIR",
+  \u062C\u0639\u0628\u0647: "BOX",
+  \u0635\u0646\u062F\u0648\u0642: "CRATE",
+  \u06A9\u0627\u0646\u062A\u06CC\u0646\u0631: "CNTR",
+  \u0628\u0633\u062A\u0647: "PKG",
+  \u0633\u0627\u0634\u0647: "SACHET",
+  \u06A9\u0627\u0631\u062A\u0646: "CTN",
+  \u06A9\u06CC\u0633\u0647: "BAG",
+  \u0639\u062F\u0644: "BALE",
+  \u0631\u0648\u0644: "ROLL",
+  \u06A9\u0644\u0627\u0641: "COIL",
+  \u0642\u0631\u0642\u0631\u0647: "REEL",
+  \u062D\u0644\u0642\u0647: "RING",
+  \u0648\u0631\u0642: "SHEET",
+  \u067E\u0627\u0644\u062A: "PLT",
+  \u0628\u0627\u0646\u062F\u0644: "BDL",
+  \u067E\u0627\u0631\u062A: "LOT",
+  \u0628\u0686: "BATCH",
+  \u0646\u0648\u0627\u0631: "STRIP",
+  \u062F\u06CC\u0633\u06A9: "DISC",
+  \u067E\u062F: "PAD",
+  \u06A9\u0627\u0634\u06CC: "TILE",
+  \u0622\u062C\u0631: "BRICK",
+  \u0627\u0633\u0644\u0628: "SLAB",
+  \u062A\u062E\u062A\u0647: "BOARD",
+  \u0627\u0644\u0648\u0627\u0631: "PLANK",
+  \u0628\u0631\u06AF: "LEAF",
+  \u062A\u06CC\u063A\u0647: "BLADE",
+  \u063A\u0644\u0627\u0641: "SLEEVE",
+  \u0627\u0644\u0645\u0646\u062A: "ELEM",
+  \u0631\u0634\u062A\u0647: "CORE",
+  \u0642\u0637\u0628: "POLE",
+  \u067E\u06CC\u0646: "PIN",
+  \u067E\u0648\u0631\u062A: "PORT",
+  \u06A9\u0627\u0646\u0627\u0644: "CH",
+  \u0646\u0642\u0637\u0647: "PT",
+  \u0644\u06CC\u0646\u06A9: "LINK",
+  \u0633\u06CC\u0646\u06CC: "TRAY",
+  \u0647\u062F: "HEAD",
+  \u0628\u062F\u0646\u0647: "BODY",
+  \u067E\u0648\u0633\u062A\u0647: "SHELL",
+  \u0634\u0641\u062A: "SHAFT",
+  \u067E\u0644\u0627\u06AF: "PLUG",
+  \u0645\u062E\u0631\u0648\u0637: "CONE",
+  \u0628\u0646\u062F: "REAM",
+  \u06A9\u06CC\u0644\u0648\u0648\u0627\u062A: "KW",
+  \u0645\u06AF\u0627\u0648\u0627\u062A: "MW",
+  \u0648\u0627\u062A: "W",
+  "\u06A9\u06CC\u0644\u0648\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631": "KVA",
+  "\u0645\u06AF\u0627\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631": "MVA",
+  "\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631": "VA",
+  \u06A9\u06CC\u0644\u0648\u0648\u0644\u062A: "KV",
+  \u0648\u0644\u062A: "V",
+  "\u0645\u06CC\u0644\u06CC\u200C\u0648\u0644\u062A": "MV",
+  \u0622\u0645\u067E\u0631: "A",
+  "\u0645\u06CC\u0644\u06CC\u200C\u0622\u0645\u067E\u0631": "mA",
+  \u0622\u0645\u067E\u0631\u0633\u0627\u0639\u062A: "Ah",
+  "\u06A9\u06CC\u0644\u0648\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A": "kWh",
+  "\u0645\u06AF\u0627\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A": "MWh",
+  \u0647\u0631\u062A\u0632: "Hz",
+  \u06A9\u06CC\u0644\u0648\u0647\u0631\u062A\u0632: "kHz",
+  \u0645\u06AF\u0627\u0647\u0631\u062A\u0632: "MHz",
+  \u0627\u0647\u0645: "\u03A9",
+  \u06A9\u06CC\u0644\u0648\u0647\u0645: "k\u03A9",
+  \u0645\u06AF\u0627\u0627\u0647\u0645: "M\u03A9",
+  "\u067E\u0648\u0646\u062F \u0628\u0631 \u0627\u06CC\u0646\u0686 \u0645\u0631\u0628\u0639": "PSI",
+  \u067E\u0627\u0633\u06A9\u0627\u0644: "Pa",
+  \u06A9\u06CC\u0644\u0648\u067E\u0627\u0633\u06A9\u0627\u0644: "kPa",
+  \u0645\u06AF\u0627\u067E\u0627\u0633\u06A9\u0627\u0644: "MPa",
+  "\u062F\u0648\u0631 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "RPM",
+  "\u06AF\u0627\u0644\u0646 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "GPM",
+  "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "CFM",
+  "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "SCFM",
+  \u062F\u0631\u062C\u0647: "DEG",
+  \u062F\u0631\u0635\u062F: "%",
+  "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0627\u0645": "PPM",
+  "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0628\u06CC": "PPB",
+  \u0633\u0627\u0639\u062A: "HR",
+  \u062F\u0642\u06CC\u0642\u0647: "MIN",
+  \u0631\u0648\u0632: "DAY",
+  \u0647\u0641\u062A\u0647: "WK",
+  \u0645\u0627\u0647: "MO",
+  \u0633\u0627\u0644: "YR",
+  \u0645\u0642\u0637\u0648\u0639: "LS",
+  \u06A9\u0627\u0631: "JOB",
+  \u0633\u0631\u0648\u06CC\u0633: "SRV",
+  "\u0633\u0631\u0648\u06CC\u0633 \u062D\u0645\u0644": "TRIP",
+  \u0628\u0627\u0631: "LOAD",
+  \u0646\u0645\u0648\u0646\u0647: "SAMPLE",
+  \u062A\u0633\u062A: "TEST",
+  \u0646\u0633\u062E\u0647: "COPY",
+  \u062C\u0644\u062F: "VOL",
+  \u0633\u0646\u062F: "DOC",
+  \u0646\u0642\u0634\u0647: "DWG",
+  \u062F\u0641\u062A\u0631\u0686\u0647: "MANUAL"
+};
+function normalizeCountingUnitToFa(raw) {
+  const cleaned = normalizePersianChars(String(raw ?? ""));
+  if (!cleaned || cleaned === "-" || cleaned === "\u2014") return "";
+  const exactKey = cleaned.toLowerCase().replace(/\.+$/, "").trim();
+  if (COUNTING_UNIT_EN_TO_FA[exactKey]) {
+    return COUNTING_UNIT_EN_TO_FA[exactKey];
+  }
+  const compact = exactKey.replace(/²/g, "2").replace(/³/g, "3").replace(/\^/g, "").replace(/[.\s_-]+/g, "");
+  if (COUNTING_UNIT_EN_TO_FA[compact]) {
+    return COUNTING_UNIT_EN_TO_FA[compact];
+  }
+  const withoutParenS = exactKey.replace(/\((?:e?s)\)$/i, "").replace(/[.\s_-]+/g, "");
+  if (COUNTING_UNIT_EN_TO_FA[withoutParenS]) {
+    return COUNTING_UNIT_EN_TO_FA[withoutParenS];
+  }
+  if (cleaned.includes("/") && !cleaned.includes(" ")) {
+    const parts = cleaned.split("/").map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 2) {
+      const p1 = COUNTING_UNIT_EN_TO_FA[parts[0].toLowerCase().replace(/²/g, "2").replace(/³/g, "3")];
+      const p2 = COUNTING_UNIT_EN_TO_FA[parts[1].toLowerCase().replace(/²/g, "2").replace(/³/g, "3")];
+      if (p1 && p2) return `${p1}/${p2}`;
+    }
+  }
+  return cleaned;
+}
+function formatCountingUnit(raw, lang) {
+  const cleaned = normalizePersianChars(String(raw ?? ""));
+  if (!cleaned || cleaned === "-" || cleaned === "\u2014") return "";
+  if (lang === "fa") {
+    return normalizeCountingUnitToFa(cleaned);
+  }
+  if (COUNTING_UNIT_FA_TO_EN[cleaned]) {
+    return COUNTING_UNIT_FA_TO_EN[cleaned];
+  }
+  const normalizedFa = normalizeCountingUnitToFa(cleaned);
+  if (/[\u0600-\u06FF]/.test(cleaned) && COUNTING_UNIT_FA_TO_EN[normalizedFa]) {
+    return COUNTING_UNIT_FA_TO_EN[normalizedFa];
+  }
+  return cleaned;
+}
+var CHEMICAL_TYPE_RULES = [
+  { pattern: /\b(turbine\s+oil|lube\s+oil|lubricating\s+oil|hydraulic\s+oil|gear\s+oil|transformer\s+oil|compressor\s+oil|insulating\s+oil|mineral\s+oil|synthetic\s+oil|iso\s*vg)\b|روغن\s*(?:توربین|هیدرولیک|ترانس|کمپرسور|صنعتی|موتور|گیربکس)/i, labelFa: "\u0631\u0648\u063A\u0646 \u0635\u0646\u0639\u062A\u06CC / \u0631\u0648\u0627\u0646\u200C\u06A9\u0627\u0631" },
+  { pattern: /\b(grease|lubricant|anti[\s-]*seize|molykote|vaseline)\b|گریس|روان[\s‌]*کار/i, labelFa: "\u06AF\u0631\u06CC\u0633 \u0648 \u0631\u0648\u0627\u0646\u200C\u06A9\u0627\u0631" },
+  { pattern: /\b(resin|epoxy|hardener|catalyst|polymer|curing\s+agent|grout|mortar)\b|رزین|اپوکسی|هاردنر|کاتالیست|گروت/i, labelFa: "\u0631\u0632\u06CC\u0646 \u0648 \u0627\u067E\u0648\u06A9\u0633\u06CC" },
+  { pattern: /\b(paint|primer|enamel|coating|varnish|lacquer|thinner|zinc\s+rich|topcoat|undercoat)\b|رنگ\s*(?:صنعتی|اپوکسی|پلی|ضد\s*زنگ)|تینر|پرایمر|پوشش\s*ضد\s*خوردگی/i, labelFa: "\u0631\u0646\u06AF\u060C \u067E\u0631\u0627\u06CC\u0645\u0631 \u0648 \u062A\u06CC\u0646\u0631" },
+  { pattern: /\b(adhesive|glue|sealant|silicone|loctite|threadlocker|cement|paste|compound|putty|mastic)\b|چسب|درزگیر|سیلیکون|خمیر\s*آب[\s‌]*بندی|لاکتایت/i, labelFa: "\u0686\u0633\u0628 \u0648 \u062F\u0631\u0632\u06AF\u06CC\u0631 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC" },
+  { pattern: /\b(acid|sulfuric|sulphuric|hydrochloric|nitric|phosphoric|citric|hcl|h2so4|alkali|caustic|naoh|sodium\s+hydroxide|ammonia|hydrazine|phosphate|trisodium)\b|اسید|قلیا|سود\s*سوزآور|آمونیاک|هیدرازین|فسفات/i, labelFa: "\u0627\u0633\u06CC\u062F\u060C \u0628\u0627\u0632 \u0648 \u0645\u0648\u0627\u062F \u062A\u0635\u0641\u06CC\u0647 \u0622\u0628" },
+  { pattern: /\b(solvent|degreaser|cleaner|detergent|acetone|alcohol|ethanol|methanol|isopropyl|xylene|toluene|naphtha|cleaner\s+spray|contact\s+cleaner|wd[\s-]*40)\b|حلال|چربی[\s‌]*زدا|شستشو\s*دهنده|الکل|استون|تولوئن|اسپری\s*تمیز/i, labelFa: "\u062D\u0644\u0627\u0644 \u0648 \u067E\u0627\u06A9\u200C\u06A9\u0646\u0646\u062F\u0647 \u0635\u0646\u0639\u062A\u06CC" },
+  { pattern: /\b(inhibitor|biocide|flocculant|coagulant|antiscalant|anti[\s-]*scalant|scale\s+inhibitor|corrosion\s+inhibitor|oxygen\s+scavenger|defouler|antifoam|defoamer|coolant|antifreeze|glycol|ethylene\s+glycol)\b|ضد\s*خوردگی|ضد\s*رسوب|ضد\s*یخ|کولانت|گلیکول|بایوساید|فلوکولانت/i, labelFa: "\u0628\u0627\u0632\u062F\u0627\u0631\u0646\u062F\u0647 \u0648 \u0627\u0641\u0632\u0648\u062F\u0646\u06CC \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC" },
+  { pattern: /\b(sf6|nitrogen|argon|helium|oxygen|acetylene|co2|refrigerant|freon|r134a|r410a|r407c|r22|compressed\s+gas|calibration\s+gas|halon|fm200)\b|گاز\s*(?:صنعتی|کالیبراسیون|مبرد|آرگون|ازت|نیتروژن|استیلن|اکسیژن)|مبرد|فریون/i, labelFa: "\u06AF\u0627\u0632 \u0635\u0646\u0639\u062A\u06CC / \u0645\u0628\u0631\u062F" },
+  { pattern: /\b(silica\s+gel|desiccant|activated\s+carbon|molecular\s+sieve|ion\s+exchange|electrolyte|battery\s+water|distilled\s+water|demineralized|reagent|buffer\s+solution|chemical|chemicals|msds|powder\s+extinguishing)\b|سیلیکاژل|رطوبت[\s‌]*گیر|کربن\s*فعال|الکترولیت|ماده\s*شیمیایی|مواد\s*شیمیایی|معرف\s*آزمایشگاهی/i, labelFa: "\u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u0648 \u0645\u0635\u0631\u0641\u06CC" }
+];
+var SPECIAL_TOOLS_PATTERN = /\b(special\s+tool|special\s+tools|tool\s*kit|toolkit|tool\s*box|tool\s*set|torque\s+wrench|hydraulic\s+wrench|impact\s+wrench|spanner|wrench|ratchet|socket\s+set|allen\s+key|hex\s+key|screwdriver|pliers|cutter|crimper|crimping\s+tool|stripper|puller|extractor|jacking\s+tool|hydraulic\s+jack|lifting\s+beam|lifting\s+lug|lifting\s+tackle|lifting\s+device|spreader\s+beam|chain\s+block|hoist|sling|shackle|eyebolt|alignment\s+tool|laser\s+alignment|feeler\s+gauge|micrometer|vernier|caliper|dial\s+indicator|multimeter|megger|clamp\s+meter|calibrator|oscilloscope|borescope|thermometer\s+gun|pyrometer|tachometer|stroboscope|test\s+bench|test\s+kit|testing\s+device|calibration\s+kit|maintenance\s+tool|erection\s+tool|commissioning\s+tool|assembly\s+tool|disassembly\s+tool|mounting\s+tool|dismounting\s+tool|overhaul\s+tool|grinder|drill\s+machine|welding\s+machine|hand\s+tool|power\s+tool|fixture|jig|mandrel|template\s+gauge|turnbuckle\s+tool|grease\s+gun|oil\s+pump\s+hand)\b|ابزار\s*(?:مخصوص|تخصصی|دقیق|نصب|تعمیر|تعمیرات|نگهداری|مونتاژ|دمونتاژ|اندازه[\s‌]*گیری|تست|کالیبراسیون|دستی|برقی|بادی|هیدرولیک)|آچار\s*(?:ترک|گشتاور|بکس|تخت|رینگ|آلن|مخصوص|هیدرولیک)|ترکمتر|جعبه\s*ابزار|ست\s*ابزار|کیت\s*ابزار|پولی[\s‌]*کش|بلبرینگ[\s‌]*کش|جک\s*هیدرولیک|جرثقیل\s*زنجیری|تیر\s*بلندکننده|قید\s*و\s*بند|میکرومتر|کولیس|ساعت\s*اندیکاتور|مولتی[\s‌]*متر|میگر|کالیبراتور|دستگاه\s*تست|تراز\s*لیزری/i;
+var SPARE_PARTS_PATTERN = /\b(spare\s+part|spare\s+parts|spares|operational\s+spare|commissioning\s+spare|start[\s-]*up\s+spare|2[\s-]*year\s+spare|two[\s-]*year\s+spare|mandatory\s+spare|recommended\s+spare|capital\s+spare|strategic\s+spare|insurance\s+spare|consumable\s+spare|repair\s+kit|seal\s+kit|gasket\s+kit|o[\s-]*ring\s+kit|overhaul\s+kit|maintenance\s+kit|service\s+kit|rebuild\s+kit|replacement\s+part|replacement\s+kit|wear\s+part|wearing\s+part|backup\s+module|spare\s+module|spare\s+card|spare\s+fuse|spare\s+filter|spare\s+seal|spare\s+bearing|spare\s+coil|spare\s+lamp|spare\s+relay|spare\s+sensor|spare\s+valve|spare\s+gasket|spare\s+kit|for\s+2\s+years|2\s+years\s+operation|for\s+commissioning|start[\s-]*up\s+and\s+commissioning)\b|لوازم\s*یدکی|قطعات\s*یدکی|قطعه\s*یدکی|یدکی\s*(?:دوساله|دو\s*ساله|بهره[\s‌]*برداری|راه[\s‌]*اندازی|اضطراری|استراتژیک|تعمیراتی|مصرفی)|کیت\s*(?:تعمیر|تعمیرات|آب[\s‌]*بندی|سیل|اورینگ|گسکت|سرویس|اورهال|جایگزین)|پک\s*یدکی|رزرو\s*یدکی|قطعات\s*مصرفی\s*یدکی/i;
+function inferItemClassification(description, notes, generalDescription) {
+  const combined = normalizePersianChars(
+    [description || "", notes || "", generalDescription || ""].filter(Boolean).join(" ")
+  );
+  if (!combined) {
+    return { itemCategory: "", chemicalType: "" };
+  }
+  const notesClean = normalizePersianChars(notes || "");
+  if (notesClean) {
+    if (/(?:^|\s)(?:مواد\s*شیمیایی|ماده\s*شیمیایی|chemical(?:s)?)(?:\s|$|[،,.;:-])/i.test(notesClean)) {
+      const chemMatch = CHEMICAL_TYPE_RULES.find((r) => r.pattern.test(combined));
+      return { itemCategory: "chemicals", chemicalType: chemMatch?.labelFa || "" };
+    }
+    if (/(?:^|\s)(?:ابزار(?:های)?\s*مخصوص|special\s*tools?)(?:\s|$|[،,.;:-])/i.test(notesClean)) {
+      return { itemCategory: "special_tools", chemicalType: "" };
+    }
+    if (/(?:^|\s)(?:لوازم\s*یدکی|قطعات?\s*یدکی|spare\s*parts?|spares)(?:\s|$|[،,.;:-])/i.test(notesClean)) {
+      return { itemCategory: "spare_parts", chemicalType: "" };
+    }
+  }
+  const isExplicitSpare = SPARE_PARTS_PATTERN.test(combined);
+  const isSpecialTool = SPECIAL_TOOLS_PATTERN.test(combined);
+  const chemRule = CHEMICAL_TYPE_RULES.find((r) => r.pattern.test(combined));
+  const isHardwareWithChemicalWord = /\b(oil\s+(?:filter|pump|cooler|heater|tank|seal|ring|gauge|level|switch|sensor|pipe|line|hose|strainer|separator|skimmer|mist|pan|sump|drain|nozzle|burner|valve)|grease\s+(?:nipple|fitting|gun|cup|trap|pipe|line)|gas\s+(?:turbine|valve|meter|detector|analyzer|sensor|filter|burner|pipe|line|cooler|compressor|hood|mask)|chemical\s+(?:pump|tank|dosing|injection|valve|hose|suit|gloves)|acid\s+(?:resistant|proof|pump|tank|valve)|paint\s+(?:brush|roller|gun|spray\s+gun|booth)|epoxy\s+(?:coated|lined|painted|insulated)|silicone\s+(?:cable|wire|hose|gasket|o[\s-]*ring|rubber|tube|sleeve)|resin\s+(?:bonded|impregnated|cast|transformer)|water\s+(?:pump|tank|valve|pipe|filter|cooler))\b|فیلتر\s*روغن|پمپ\s*(?:روغن|گاز|اسید|تزریق\s*مواد)|مبدل\s*روغن|مخزن\s*(?:روغن|گاز|اسید|مواد\s*شیمیایی)|شیر\s*(?:گاز|روغن)|توربین\s*گاز|کابل\s*سیلیکون|گسکت\s*سیلیکون|شیلنگ\s*سیلیکون|گریس[\s‌]*خور|قلم[\s‌]*مو/i.test(
+    combined
+  );
+  if (isSpecialTool) {
+    return { itemCategory: "special_tools", chemicalType: "" };
+  }
+  if (chemRule && !isHardwareWithChemicalWord) {
+    return { itemCategory: "chemicals", chemicalType: chemRule.labelFa };
+  }
+  if (isExplicitSpare) {
+    return { itemCategory: "spare_parts", chemicalType: "" };
+  }
+  return { itemCategory: "", chemicalType: "" };
+}
+function normalizeTransitStatus(raw, allowedCustomStatuses) {
+  const cleaned = normalizePersianChars(String(raw ?? ""));
+  if (!cleaned || cleaned === "-" || cleaned === "\u2014") {
+    return "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644";
+  }
+  if (cleaned === "\u0631\u0633\u06CC\u062F\u0647") return "\u0631\u0633\u06CC\u062F\u0647";
+  if (cleaned === "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC") return "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC";
+  if (cleaned === "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644") return "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644";
+  if (Array.isArray(allowedCustomStatuses) && allowedCustomStatuses.length > 0) {
+    const lowerCleaned = cleaned.toLowerCase();
+    for (const custom of allowedCustomStatuses) {
+      const cNorm = normalizePersianChars(custom);
+      if (!cNorm || cNorm === "\u067E\u0627\u06CC\u0627\u0646") continue;
+      if (cNorm.toLowerCase() === lowerCleaned) {
+        return cNorm;
+      }
+    }
+  }
+  const lower = cleaned.toLowerCase();
+  if (cleaned.includes("\u0631\u0633\u06CC\u062F") || cleaned.includes("\u067E\u0627\u06CC\u0627\u0646") || cleaned.includes("\u062A\u06A9\u0645\u06CC\u0644") || cleaned.includes("\u062A\u062D\u0648\u06CC\u0644") || cleaned.includes("\u0648\u0631\u0648\u062F") || cleaned.includes("\u0648\u0627\u0631\u062F") || cleaned.includes("\u0627\u0646\u0628\u0627\u0631") || cleaned.includes("\u062A\u062E\u0644\u06CC\u0647") || cleaned.includes("\u0628\u0633\u062A\u0647") || lower.includes("arrived") || lower.includes("deliver") || lower.includes("done") || lower.includes("finish") || lower.includes("complet") || lower.includes("receiv") || lower.includes("closed")) {
+    return "\u0631\u0633\u06CC\u062F\u0647";
+  }
+  if (cleaned.includes("\u0628\u0627\u0632\u0631\u0633") || cleaned.includes("\u0645\u0645\u06CC\u0632\u06CC") || cleaned.includes("\u06A9\u0646\u062A\u0631\u0644") || cleaned.includes("\u062A\u0633\u062A") || cleaned.includes("\u0622\u0632\u0645\u0648\u0646") || cleaned.includes("\u0631\u0644\u06CC\u0632") || lower.includes("inspect") || lower.includes("qc") || lower.includes("test") || lower.includes("audit")) {
+    return "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC";
+  }
+  return "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644";
+}
+function getTransitStatusOptions(configured) {
+  const result = [...DEFAULT_TRANSIT_STATUSES];
+  if (Array.isArray(configured)) {
+    for (const raw of configured) {
+      const clean = normalizePersianChars(raw);
+      if (!clean || clean === "\u067E\u0627\u06CC\u0627\u0646" || result.includes(clean)) continue;
+      result.push(clean);
+    }
+  }
+  return result;
+}
+
+// src/shared/chemicalDates.ts
+var EN_MONTHS = {
+  jan: 1,
+  january: 1,
+  feb: 2,
+  february: 2,
+  mar: 3,
+  march: 3,
+  apr: 4,
+  april: 4,
+  may: 5,
+  jun: 6,
+  june: 6,
+  jul: 7,
+  july: 7,
+  aug: 8,
+  august: 8,
+  sep: 9,
+  sept: 9,
+  september: 9,
+  oct: 10,
+  october: 10,
+  nov: 11,
+  november: 11,
+  dec: 12,
+  december: 12
+};
+var FA_MONTHS = {
+  \u0641\u0631\u0648\u0631\u062F\u06CC\u0646: 1,
+  \u0627\u0631\u062F\u06CC\u0628\u0647\u0634\u062A: 2,
+  \u062E\u0631\u062F\u0627\u062F: 3,
+  \u062A\u06CC\u0631: 4,
+  \u0645\u0631\u062F\u0627\u062F: 5,
+  \u0627\u0645\u0631\u062F\u0627\u062F: 5,
+  \u0634\u0647\u0631\u06CC\u0648\u0631: 6,
+  \u0645\u0647\u0631: 7,
+  \u0622\u0628\u0627\u0646: 8,
+  \u0627\u0628\u0627\u0646: 8,
+  \u0622\u0630\u0631: 9,
+  \u0627\u0630\u0631: 9,
+  \u062F\u06CC: 10,
+  \u0628\u0647\u0645\u0646: 11,
+  \u0627\u0633\u0641\u0646\u062F: 12
+};
+function pad22(n) {
+  return String(n).padStart(2, "0");
+}
+function buildGregorianIso(year, month, day) {
+  if (year < 1970 || year > 2100 || month < 1 || month > 12) return "";
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const safeDay = Math.min(Math.max(1, day), maxDay);
+  return `${year}-${pad22(month)}-${pad22(safeDay)}`;
+}
+function buildJalaliIso(jy, jm, jd) {
+  if (jy < 1350 || jy > 1490 || jm < 1 || jm > 12) return "";
+  const safeDay = Math.min(Math.max(1, jd), jm <= 6 ? 31 : jm <= 11 ? 30 : 29);
+  const { gy, gm, gd } = toGregorian(jy, jm, safeDay);
+  return buildGregorianIso(gy, gm, gd);
+}
+function addMonthsToIso(iso, months) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+  if (!m) return "";
+  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
+  d.setUTCMonth(d.getUTCMonth() + months);
+  return buildGregorianIso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
+}
+function normalizeCandidateText(raw) {
+  return normalizeDigits(raw || "").replace(/\u200c/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
+}
+function parseSingleDateSnippet(snippet, assumedCalendar = "jalali", preferEndOfMonth = false) {
+  const clean = normalizeCandidateText(snippet);
+  if (!clean) return "";
+  const enMonthNames = Object.keys(EN_MONTHS).join("|");
+  const enDmy = new RegExp(`\\b(\\d{1,2})[\\s./-]*(${enMonthNames})[\\s.,/-]*(\\d{4})\\b`, "i").exec(clean);
+  if (enDmy) {
+    return buildGregorianIso(Number(enDmy[3]), EN_MONTHS[enDmy[2].toLowerCase()], Number(enDmy[1]));
+  }
+  const enMdy = new RegExp(`\\b(${enMonthNames})[\\s./-]+(\\d{1,2})[,\\s./-]+(\\d{4})\\b`, "i").exec(clean);
+  if (enMdy) {
+    return buildGregorianIso(Number(enMdy[3]), EN_MONTHS[enMdy[1].toLowerCase()], Number(enMdy[2]));
+  }
+  const enYmd = new RegExp(`\\b(\\d{4})[\\s./-]+(${enMonthNames})(?:[\\s./-]+(\\d{1,2}))?\\b`, "i").exec(clean);
+  if (enYmd) {
+    const y = Number(enYmd[1]);
+    const mo = EN_MONTHS[enYmd[2].toLowerCase()];
+    const day = enYmd[3] ? Number(enYmd[3]) : preferEndOfMonth ? 31 : 1;
+    return buildGregorianIso(y, mo, day);
+  }
+  const enMy = new RegExp(`\\b(${enMonthNames})[\\s.,/-]+(\\d{4})\\b`, "i").exec(clean);
+  if (enMy) {
+    const mo = EN_MONTHS[enMy[1].toLowerCase()];
+    const y = Number(enMy[2]);
+    return buildGregorianIso(y, mo, preferEndOfMonth ? 31 : 1);
+  }
+  const faMonthNames = Object.keys(FA_MONTHS).join("|");
+  const faDmy = new RegExp(`(?:(\\d{1,2})\\s+)?(${faMonthNames})\\s*(?:\u0645\u0627\u0647\\s*)?(\\d{4})`).exec(clean);
+  if (faDmy) {
+    const jm = FA_MONTHS[faDmy[2]];
+    const jy = Number(faDmy[3]);
+    const jd = faDmy[1] ? Number(faDmy[1]) : preferEndOfMonth ? jm <= 6 ? 31 : jm <= 11 ? 30 : 29 : 1;
+    return buildJalaliIso(jy, jm, jd);
+  }
+  const ymd = /\b(\d{4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})\b/.exec(clean);
+  if (ymd) {
+    const y = Number(ymd[1]);
+    const m = Number(ymd[2]);
+    const d = Number(ymd[3]);
+    if (y >= 1350 && y <= 1490) return buildJalaliIso(y, m, d);
+    if (y >= 1970 && y <= 2100) return buildGregorianIso(y, m, d);
+  }
+  const dmy = /\b(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})\b/.exec(clean);
+  if (dmy) {
+    const p1 = Number(dmy[1]);
+    const p2 = Number(dmy[2]);
+    const y = Number(dmy[3]);
+    const isJalali = y >= 1350 && y <= 1490;
+    const isGreg = y >= 1970 && y <= 2100;
+    if (isJalali || isGreg) {
+      let month = p2;
+      let day = p1;
+      if (p2 > 12 && p1 <= 12) {
+        month = p1;
+        day = p2;
+      }
+      return isJalali ? buildJalaliIso(y, month, day) : buildGregorianIso(y, month, day);
+    }
+  }
+  const twoYearYmd = /\b(\d{2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})\b/.exec(clean);
+  if (twoYearYmd) {
+    const a = Number(twoYearYmd[1]);
+    const b = Number(twoYearYmd[2]);
+    const c = Number(twoYearYmd[3]);
+    if (assumedCalendar === "jalali" && (a >= 90 || a <= 15) && b >= 1 && b <= 12 && c >= 1 && c <= 31) {
+      const jy = a >= 90 ? 1300 + a : 1400 + a;
+      return buildJalaliIso(jy, b, c);
+    }
+    if (b >= 1 && b <= 12 && a >= 1 && a <= 31) {
+      const gy = 2e3 + c;
+      if (gy >= 2e3 && gy <= 2060) return buildGregorianIso(gy, b, a);
+    }
+  }
+  const ym = /\b(\d{4})\s*[/.-]\s*(\d{1,2})\b/.exec(clean);
+  if (ym) {
+    const y = Number(ym[1]);
+    const mo = Number(ym[2]);
+    if (mo >= 1 && mo <= 12) {
+      if (y >= 1350 && y <= 1490) {
+        return buildJalaliIso(y, mo, preferEndOfMonth ? mo <= 6 ? 31 : mo <= 11 ? 30 : 29 : 1);
+      }
+      if (y >= 1970 && y <= 2100) {
+        return buildGregorianIso(y, mo, preferEndOfMonth ? 31 : 1);
+      }
+    }
+  }
+  const my = /\b(\d{1,2})\s*[/.-]\s*(\d{4})\b/.exec(clean);
+  if (my) {
+    const mo = Number(my[1]);
+    const y = Number(my[2]);
+    if (mo >= 1 && mo <= 12) {
+      if (y >= 1350 && y <= 1490) {
+        return buildJalaliIso(y, mo, preferEndOfMonth ? mo <= 6 ? 31 : mo <= 11 ? 30 : 29 : 1);
+      }
+      if (y >= 1970 && y <= 2100) {
+        return buildGregorianIso(y, mo, preferEndOfMonth ? 31 : 1);
+      }
+    }
+  }
+  const fallback = parseFlexibleDateToIso(clean, assumedCalendar);
+  return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : "";
+}
+var PROD_LABEL_RE = /(?:تاریخ\s*تولید|تاریخ\s*ساخت|تولید(?:\s*شده)?|تاريخ\s*توليد|mfg\.?\s*date|mfd\.?\s*date|prod(?:uction)?\.?\s*date|manufactur(?:e|ing|ed)\s*date|date\s*of\s*manufactur(?:e|ing)|\bmfg\b|\bmfd\b|\bprod\b|\bdom\b|\bp\.?d\.?\b)\s*[:：=\-]?\s*([^\n;|،,()[\]]{4,32})/gi;
+var EXP_LABEL_RE = /(?:تاریخ\s*انقض[اءا]?|تاريخ\s*انقض[اءا]?|انقض[اءا]|مهلت\s*مصرف|معتبر\s*تا|اعتبار\s*تا|exp(?:iration|iry)?\.?\s*date|best\s*before|valid\s*(?:until|thru|through|to)|use\s*by|date\s*of\s*expir(?:y|ation)|\bexp(?:iry)?\b|\bdoe\b|\be\.?d\.?\b)\s*[:：=\-]?\s*([^\n;|،,()[\]]{4,32})/gi;
+var SHELF_LIFE_RE = /(?:shelf\s*life|عمر\s*انبار(?:داری)?|مدت\s*(?:مصرف|اعتبار|انقض[اءا]?))\s*[:：=\-]?\s*(\d{1,3})\s*(years?|yrs?|y|months?|mos?|m|سال|ماه)/i;
+function extractChemicalDatesFromTexts(texts, assumedCalendar = "jalali") {
+  let productionDate = "";
+  let expirationDate = "";
+  let shelfLifeMonths = null;
+  for (const raw of texts) {
+    const clean = normalizeCandidateText(raw || "");
+    if (!clean) continue;
+    if (!productionDate) {
+      PROD_LABEL_RE.lastIndex = 0;
+      let m;
+      while ((m = PROD_LABEL_RE.exec(clean)) !== null) {
+        if (/انبار\s*گردانی|stocktake|گزارش/i.test(m[1])) continue;
+        const parsed = parseSingleDateSnippet(m[1], assumedCalendar, false);
+        if (parsed) {
+          productionDate = parsed;
+          break;
+        }
+      }
+    }
+    if (!expirationDate) {
+      EXP_LABEL_RE.lastIndex = 0;
+      let m;
+      while ((m = EXP_LABEL_RE.exec(clean)) !== null) {
+        if (/انبار\s*گردانی|stocktake|گزارش/i.test(m[1])) continue;
+        const parsed = parseSingleDateSnippet(m[1], assumedCalendar, true);
+        if (parsed) {
+          expirationDate = parsed;
+          break;
+        }
+      }
+    }
+    if (shelfLifeMonths === null) {
+      const sl = SHELF_LIFE_RE.exec(clean);
+      if (sl) {
+        const num = Number(sl[1]);
+        const unit = sl[2].toLowerCase();
+        if (Number.isFinite(num) && num > 0) {
+          if (unit.startsWith("y") || unit === "\u0633\u0627\u0644") shelfLifeMonths = num * 12;
+          else shelfLifeMonths = num;
+        }
+      }
+    }
+    if (productionDate && expirationDate) break;
+  }
+  if (productionDate && !expirationDate && shelfLifeMonths !== null) {
+    expirationDate = addMonthsToIso(productionDate, shelfLifeMonths);
+  }
+  return { productionDate, expirationDate };
+}
+
+// src/shared/docNumbering.ts
+function sanitizePlantAbbreviation(raw) {
+  return String(raw || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3);
+}
+function validatePlantAbbreviation(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) {
+    return { valid: true, normalized: "" };
+  }
+  const upper = trimmed.toUpperCase();
+  if (!/^[A-Z]{2,3}$/.test(upper)) {
+    return {
+      valid: false,
+      normalized: "",
+      errorFa: "\u0645\u062E\u0641\u0641 \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647 \u0628\u0627\u06CC\u062F \u062F\u0642\u06CC\u0642\u0627\u064B \u06F2 \u06CC\u0627 \u06F3 \u062D\u0631\u0641 \u0627\u0646\u06AF\u0644\u06CC\u0633\u06CC \u0628\u0627\u0634\u062F (\u0645\u062B\u0627\u0644: NK \u06CC\u0627 BND).",
+      errorEn: "Power plant abbreviation must be 2 or 3 English letters (e.g., NK or BND)."
+    };
+  }
+  return { valid: true, normalized: upper };
+}
+function preserveMultilineText(raw) {
+  if (raw === null || raw === void 0) return "";
+  const str = String(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\u2028|\u2029/g, "\n");
+  const lines = str.split("\n").map((line) => line.replace(/[ \t\u00A0]+/g, " ").trim());
+  while (lines.length > 0 && lines[0] === "") lines.shift();
+  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  return lines.join("\n");
+}
+function normalizeRepStatus(raw, hasRepNo = false) {
+  const clean = String(raw ?? "").trim().toLowerCase();
+  if (!clean) {
+    return hasRepNo ? "\u0628\u0627\u0632" : "";
+  }
+  if (clean === "\u0628\u0633\u062A\u0647" || clean === "closed" || clean === "close" || clean === "done" || clean === "completed" || clean === "\u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647" || clean === "\u0628\u0633\u062A\u0647 \u0634\u062F\u0647" || clean === "\u062A\u0627\u0645\u06CC\u0646 \u0634\u062F\u0647" || clean === "\u062A\u0623\u0645\u06CC\u0646 \u0634\u062F\u0647") {
+    return "\u0628\u0633\u062A\u0647";
+  }
+  if (clean === "\u0628\u0627\u0632" || clean === "open" || clean === "pending" || clean === "active" || clean === "\u0627\u062C\u0631\u0627 \u0634\u062F\u0647" || clean === "\u062F\u0631 \u062F\u0633\u062A \u0628\u0631\u0631\u0633\u06CC" || clean === "\u062A\u0627\u06CC\u06CC\u062F \u0634\u062F\u0647" || clean === "\u062A\u0623\u06CC\u06CC\u062F \u0634\u062F\u0647" || clean === "\u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u062A\u0627\u06CC\u06CC\u062F" || clean === "\u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u062A\u0623\u06CC\u06CC\u062F") {
+    return "\u0628\u0627\u0632";
+  }
+  return hasRepNo ? "\u0628\u0627\u0632" : "\u0628\u0627\u0632";
+}
+
+// src/shared/csvParser.ts
+var GENERAL_IMPORT_COLUMNS = [
+  { key: "rowNo", labelFa: "\u0631\u062F\u06CC\u0641", labelEn: "Row No." },
+  { key: "arrivalDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", labelEn: "Arrival Date", isDate: true },
+  { key: "releaseNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 Release Note", labelEn: "Release Note No." },
+  { key: "releaseDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E Release Note", labelEn: "Release Note Date", isDate: true },
+  { key: "supplier", labelFa: "\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", labelEn: "Supplier", required: true },
+  { key: "dispatchLocation", labelFa: "\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", labelEn: "Dispatch Location", required: true },
+  { key: "employerEntryMinutesNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", labelEn: "Employer Entry Minutes No." },
+  { key: "mapnaEntryMinutesNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0645\u067E\u0646\u0627", labelEn: "MAPNA Entry Minutes No." },
+  { key: "packingListNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", labelEn: "Packing List No.", required: true },
+  { key: "packageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", labelEn: "Package No.", required: true },
+  { key: "packageType", labelFa: "\u0646\u0648\u0639 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC", labelEn: "Package Type" },
+  { key: "itemCount", labelFa: "\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645 \u0646\u06AF\u0644\u0647", labelEn: "Package Item Count", isNumeric: true },
+  { key: "itemDescription", labelFa: "\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", labelEn: "Item Description", required: true },
+  { key: "island", labelFa: "\u062C\u0632\u06CC\u0631\u0647", labelEn: "Island" },
+  { key: "system", labelFa: "\u0633\u06CC\u0633\u062A\u0645", labelEn: "System" },
+  { key: "subSystem", labelFa: "\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", labelEn: "Sub-System" },
+  { key: "unit", labelFa: "\u0648\u0627\u062D\u062F", labelEn: "Unit" },
+  { key: "grossWeight", labelFa: "\u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635 (kg)", labelEn: "Gross Weight (kg)", isNumeric: true },
+  { key: "netWeight", labelFa: "\u0648\u0632\u0646 \u062E\u0627\u0644\u0635 (kg)", labelEn: "Net Weight (kg)", isNumeric: true },
+  { key: "lengthCm", labelFa: "\u0637\u0648\u0644 (\u0645\u062A\u0631)", labelEn: "Length (m)", isNumeric: true },
+  { key: "widthCm", labelFa: "\u0639\u0631\u0636 (\u0645\u062A\u0631)", labelEn: "Width (m)", isNumeric: true },
+  { key: "heightCm", labelFa: "\u0627\u0631\u062A\u0641\u0627\u0639 (\u0645\u062A\u0631)", labelEn: "Height (m)", isNumeric: true },
+  { key: "billOfLadingNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", labelEn: "Waybill No." },
+  { key: "vehicleNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062E\u0648\u062F\u0631\u0648", labelEn: "Vehicle No." },
+  { key: "weighbridgeWeight", labelFa: "\u0648\u0632\u0646 \u0628\u0627\u0633\u06A9\u0648\u0644 (kg)", labelEn: "Weighbridge Weight (kg)", isNumeric: true },
+  { key: "freightCost", labelFa: "\u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644 (\u0631\u06CC\u0627\u0644)", labelEn: "Freight Cost (IRR)", isNumeric: true },
+  { key: "opiInvitationNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 OPI", labelEn: "OPI Invitation No." },
+  { key: "opiInvitationDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 OPI", labelEn: "OPI Invitation Date", isDate: true },
+  { key: "driverName", labelFa: "\u0646\u0627\u0645 \u0631\u0627\u0646\u0646\u062F\u0647", labelEn: "Driver Name" },
+  { key: "purchasePackageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0633\u062A\u0647 \u062E\u0631\u06CC\u062F", labelEn: "Purchase Package No." }
+];
+var DETAILED_IMPORT_COLUMNS = [
+  { key: "rowNo", labelFa: "\u0631\u062F\u06CC\u0641", labelEn: "Row No." },
+  { key: "arrivalDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", labelEn: "Arrival Date", isDate: true },
+  { key: "supplier", labelFa: "\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", labelEn: "Supplier" },
+  { key: "origin", labelFa: "\u0645\u0628\u062F\u0627", labelEn: "Origin" },
+  { key: "shipmentNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0645\u062D\u0645\u0648\u0644\u0647 / \u067E\u06A9\u06CC\u0646\u06AF", labelEn: "Shipment / Packing No.", required: true },
+  { key: "packageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", labelEn: "Package No." },
+  { key: "itemNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0622\u06CC\u062A\u0645", labelEn: "Item No.", required: true },
+  { key: "generalDescription", labelFa: "\u0634\u0631\u062D \u06A9\u0644\u06CC", labelEn: "General Description" },
+  { key: "description", labelFa: "\u0634\u0631\u062D", labelEn: "Description", required: true },
+  { key: "size", labelFa: "\u0627\u0646\u062F\u0627\u0632\u0647", labelEn: "Size" },
+  { key: "itemCode", labelFa: "\u06A9\u062F \u06A9\u0627\u0644\u0627", labelEn: "Item Code" },
+  { key: "itemCategory", labelFa: "\u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u062A\u062E\u0635\u0635\u06CC \u0642\u0644\u0645", labelEn: "Item Classification" },
+  { key: "chemicalType", labelFa: "\u0646\u0648\u0639 \u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", labelEn: "Chemical Type" },
+  { key: "productionDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062A\u0648\u0644\u06CC\u062F", labelEn: "Production Date", isDate: true },
+  { key: "expirationDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627\u0621", labelEn: "Expiration Date", isDate: true },
+  { key: "packingQty", labelFa: "\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF", labelEn: "Packing Qty", isNumeric: true },
+  { key: "actualQty", labelFa: "\u0645\u0642\u062F\u0627\u0631 \u0648\u0627\u0642\u0639\u06CC", labelEn: "Actual Qty", isNumeric: true },
+  { key: "shortage", labelFa: "\u06A9\u0633\u0631\u06CC", labelEn: "Shortage", isNumeric: true },
+  { key: "surplus", labelFa: "\u0627\u0636\u0627\u0641\u06CC", labelEn: "Surplus", isNumeric: true },
+  { key: "damagedQty", labelFa: "\u0622\u0633\u06CC\u0628 \u062F\u06CC\u062F\u0647", labelEn: "Damaged Qty", isNumeric: true },
+  { key: "mtoRef", labelFa: "MTO", labelEn: "MTO" },
+  { key: "repNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", labelEn: "Substitution No." },
+  { key: "repStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", labelEn: "Substitution Status" },
+  { key: "repReprocured", labelFa: "\u062A\u0623\u0645\u06CC\u0646 \u0645\u062C\u062F\u062F \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0634\u062F\u0647", labelEn: "Reprocured Replacement" },
+  { key: "repDescription", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", labelEn: "Substitution Description" },
+  { key: "countingUnit", labelFa: "\u0648\u0627\u062D\u062F \u0634\u0645\u0627\u0631\u0634", labelEn: "Counting Unit" },
+  { key: "island", labelFa: "\u062C\u0632\u06CC\u0631\u0647", labelEn: "Island" },
+  { key: "system", labelFa: "\u0633\u06CC\u0633\u062A\u0645", labelEn: "System" },
+  { key: "subSystem", labelFa: "\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", labelEn: "Sub-System" },
+  { key: "unit", labelFa: "\u0648\u0627\u062D\u062F", labelEn: "Unit" },
+  { key: "opiNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", labelEn: "Invitation No." },
+  { key: "opiDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", labelEn: "Invitation Date", isDate: true },
+  { key: "merNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", labelEn: "Discrepancy/Shortage No." },
+  { key: "merStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", labelEn: "Discrepancy/Shortage Status" },
+  { key: "merDescription", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", labelEn: "Shortage/Discrepancy Notes" },
+  { key: "notes", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062A\u062C\u0647\u06CC\u0632", labelEn: "Equipment Notes" },
+  { key: "materialBalanceNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644", labelEn: "Material Balance No." },
+  { key: "balanceStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644", labelEn: "Material Balance Status" },
+  { key: "storageLocation", labelFa: "\u0645\u062D\u0644 \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC", labelEn: "Storage Location" },
+  { key: "gcvReceiptNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", labelEn: "Consumption Receipt No." },
+  { key: "receiver", labelFa: "\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647", labelEn: "Receiver" },
+  { key: "gcvDeliveredQty", labelFa: "\u062A\u0639\u062F\u0627\u062F \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", labelEn: "Consumption Receipt Qty", isNumeric: true },
+  { key: "mivContractorNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647", labelEn: "MIV Issue No." },
+  { key: "mivContractorDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647", labelEn: "MIV Issue Date", isDate: true },
+  { key: "mivContractorQty", labelFa: "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647 \u0628\u0627 \u062D\u0648\u0627\u0644\u0647", labelEn: "Total MIV Issued Qty", isNumeric: true },
+  { key: "mivReceiver", labelFa: "\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647 (\u062D\u0648\u0627\u0644\u0647)", labelEn: "MIV Receiver" },
+  { key: "smrContractorNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", labelEn: "Return to Contractor WH No." },
+  { key: "smrContractorDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC (\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631)", labelEn: "Contractor Return Date", isDate: true },
+  { key: "smrContractorQty", labelFa: "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC (\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631)", labelEn: "Total Contractor Returned Qty", isNumeric: true },
+  { key: "smrContractorNote", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC (\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631)", labelEn: "Contractor Return Note" },
+  { key: "smrMapnaNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", labelEn: "Return to Employer WH No." },
+  { key: "smrMapnaDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC (\u06A9\u0627\u0631\u0641\u0631\u0645\u0627)", labelEn: "Employer Return Date", isDate: true },
+  { key: "smrMapnaQty", labelFa: "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC (\u06A9\u0627\u0631\u0641\u0631\u0645\u0627)", labelEn: "Total Employer Returned Qty", isNumeric: true },
+  { key: "smrMapnaNote", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC (\u06A9\u0627\u0631\u0641\u0631\u0645\u0627)", labelEn: "Employer Return Note" },
+  { key: "smrDeliverer", labelFa: "\u062A\u062D\u0648\u06CC\u0644 \u0622\u0648\u0631\u0646\u062F\u0647", labelEn: "Returned By" },
+  { key: "stocktakeStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", labelEn: "Stocktake Status" },
+  { key: "stocktakeDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0622\u062E\u0631\u06CC\u0646 \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", labelEn: "Last Stocktake Date", isDate: true }
+];
+var TRANSIT_IMPORT_COLUMNS = [
+  { key: "arrivalDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", labelEn: "Arrival Date", isDate: true },
+  { key: "overallStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u06A9\u0644\u06CC", labelEn: "Overall Status" },
+  { key: "inspectionRequest", labelFa: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC", labelEn: "Inspection Request" },
+  { key: "releaseNetNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0631\u0644\u06CC\u0632\u0646\u062A", labelEn: "Release Net No." },
+  { key: "releaseNetDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0631\u0644\u06CC\u0632\u0646\u062A", labelEn: "Release Net Date", isDate: true },
+  { key: "mapnaShippingNotice", labelFa: "\u0627\u0639\u0644\u0627\u0645 \u062D\u0645\u0644 \u0628\u0647 \u0645\u067E\u0646\u0627", labelEn: "MAPNA Shipping Notice" },
+  { key: "interimNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", labelEn: "Interim No." },
+  { key: "interimDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", labelEn: "Interim Date", isDate: true },
+  { key: "supplier", labelFa: "\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", labelEn: "Supplier" },
+  { key: "dispatchLocation", labelFa: "\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", labelEn: "Dispatch Location" },
+  { key: "packingListNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", labelEn: "Packing List No.", required: true },
+  { key: "packageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", labelEn: "Package No." },
+  { key: "itemDescription", labelFa: "\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", labelEn: "Item Description" },
+  { key: "system", labelFa: "\u0633\u06CC\u0633\u062A\u0645", labelEn: "System" },
+  { key: "subSystem", labelFa: "\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", labelEn: "Sub-System" },
+  { key: "unit", labelFa: "\u0648\u0627\u062D\u062F", labelEn: "Unit" },
+  { key: "equipmentSupplyCode", labelFa: "\u06A9\u062F \u062A\u0627\u0645\u06CC\u0646 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A", labelEn: "Equipment Supply Code" },
+  { key: "carrierContractor", labelFa: "\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631 \u062D\u0645\u0644", labelEn: "Carrier Contractor" },
+  { key: "billOfLadingNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", labelEn: "Waybill No." },
+  { key: "amount", labelFa: "\u0645\u0628\u0644\u063A (\u0631\u06CC\u0627\u0644)", labelEn: "Amount (IRR)", isNumeric: true }
+];
+function getImportColumnsForScope(scope) {
+  if (scope === "general") return GENERAL_IMPORT_COLUMNS;
+  if (scope === "detailed") return DETAILED_IMPORT_COLUMNS;
+  return TRANSIT_IMPORT_COLUMNS;
+}
+function makeId() {
+  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function") {
+    return globalThis.crypto.randomUUID();
+  }
+  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+}
+function parseCsvMatrix(csvText) {
+  const text = csvText.replace(/^\uFEFF/, "");
+  const rows = [];
+  let currentRow = [];
+  let currentField = "";
+  let inQuotes = false;
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          currentField += '"';
+          i += 1;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        currentField += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      currentRow.push(currentField.trim());
+      currentField = "";
+    } else if (ch === "\r") {
+      if (text[i + 1] === "\n") i += 1;
+      currentRow.push(currentField.trim());
+      if (currentRow.some((cell) => cell !== "")) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentField = "";
+    } else if (ch === "\n") {
+      currentRow.push(currentField.trim());
+      if (currentRow.some((cell) => cell !== "")) {
+        rows.push(currentRow);
+      }
+      currentRow = [];
+      currentField = "";
+    } else {
+      currentField += ch;
+    }
+  }
+  if (currentField !== "" || currentRow.length > 0) {
+    currentRow.push(currentField.trim());
+    if (currentRow.some((cell) => cell !== "")) {
+      rows.push(currentRow);
+    }
+  }
+  return rows;
+}
+function cleanStr(val) {
+  const raw = val || "";
+  if (!raw.trim()) return "";
+  const lines = raw.split(/\r?\n/).map(
+    (line) => line.replace(/[^\S\r\n]+/g, " ").trim().replace(/(^|[^\d.])(\d{2,4})\.(\d{1,2})\.(\d{1,2})(?!\d|\.)/g, (_m, prefix, p1, p2, p3) => {
+      const pad23 = (n) => n.length === 1 ? `0${n}` : n;
+      return `${prefix}${p1}/${pad23(p2)}/${pad23(p3)}`;
+    })
+  ).filter((l) => l !== "" && l !== "-" && l !== "\u2014");
+  return lines.join("\n");
+}
+function parseNum(val) {
+  const raw = normalizeDigits((val || "").trim()).replace(/,/g, "").replace(/،/g, "").replace(/٬/g, "").trim();
+  if (!raw || raw === "-" || raw === "\u2014") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : null;
+}
+function normalizeHeaderText(h) {
+  return (h || "").replace(/\u200c/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/\s+/g, " ").trim();
+}
+function normalizeItemCategory(raw) {
+  const s = normalizeHeaderText(raw || "").toLowerCase();
+  if (!s) return "";
+  if (s.includes("\u0634\u06CC\u0645\u06CC") || s.includes("chemical")) return "chemicals";
+  if (s.includes("\u0627\u0628\u0632\u0627\u0631") || s.includes("tool")) return "special_tools";
+  if (s.includes("\u06CC\u062F\u06A9") || s.includes("spare")) return "spare_parts";
+  return "";
+}
+function detectCsvScope(matrix) {
+  const previewText = matrix.slice(0, 8).map((r) => r.join(" ")).join(" ").toLowerCase();
+  if (previewText.includes("\u0634\u0645\u0627\u0631\u0647 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F") || previewText.includes("\u0648\u0632\u0646 \u067E\u06A9\u06CC\u0646\u06AF") || previewText.includes("\u0645\u0628\u0644\u063A \u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644") || previewText.includes("employer entry minutes") || previewText.includes("weighbridge")) {
+    return "general";
+  }
+  if (previewText.includes("\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF") || previewText.includes("\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644") || previewText.includes("\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F") || previewText.includes("\u0634\u0631\u062D \u06A9\u0644\u06CC") || previewText.includes("packing qty") || previewText.includes("item code")) {
+    return "detailed";
+  }
+  if (previewText.includes("\u062F\u0631 \u062F\u0633\u062A \u062D\u0645\u0644") || previewText.includes("\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644") || previewText.includes("\u0631\u0644\u06CC\u0632\u0646\u062A") || previewText.includes("\u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628") || previewText.includes("overall status")) {
+    return "transit";
+  }
+  return null;
+}
+function findDataStartAndHeaders(matrix, scope) {
+  const headerRows = matrix.slice(0, Math.min(6, matrix.length));
+  const combinedCols = [];
+  const maxCols = Math.max(...headerRows.map((r) => r.length), 0);
+  let dataStartIndex = -1;
+  for (let r = 0; r < Math.min(10, matrix.length); r += 1) {
+    const first = normalizeDigits(cleanStr(matrix[r][0]));
+    const second = normalizeDigits(cleanStr(matrix[r][1]));
+    if ((scope === "general" || scope === "detailed") && /^\d+$/.test(first) && (/\d{2,4}[./-]\d{1,2}[./-]\d{1,2}/.test(second) || r >= 3)) {
+      const rowJoined = matrix[r].slice(0, 5).map((x) => normalizeDigits(x)).join(",");
+      if (!rowJoined.startsWith("1,2,3,4")) {
+        dataStartIndex = r;
+        break;
+      }
+    }
+    if (scope === "transit" && /\d{2,4}[./-]\d{1,2}[./-]\d{1,2}/.test(first)) {
+      dataStartIndex = r;
+      break;
+    }
+  }
+  if (dataStartIndex <= 0) {
+    const row0Text = (matrix[0] || []).join(" ").toLowerCase();
+    const looksLikeHeader = row0Text.includes("\u067E\u06A9\u06CC\u0646\u06AF") || row0Text.includes("packing") || row0Text.includes("\u0634\u0631\u062D") || row0Text.includes("description") || row0Text.includes("\u062A\u0627\u0631\u06CC\u062E") || row0Text.includes("date") || row0Text.includes("supplier") || row0Text.includes("\u062A\u0627\u0645\u06CC\u0646") || row0Text.includes("\u062A\u0623\u0645\u06CC\u0646") || row0Text.includes("\u0645\u062D\u0645\u0648\u0644\u0647") || row0Text.includes("\u0622\u06CC\u062A\u0645") || row0Text.includes("item");
+    dataStartIndex = looksLikeHeader ? 1 : Math.min(4, Math.max(1, matrix.length - 1));
+  }
+  const headerSlice = matrix.slice(0, dataStartIndex);
+  for (let c = 0; c < maxCols; c += 1) {
+    const parts = headerSlice.map((r) => normalizeHeaderText(r[c] || "")).filter((txt) => txt && !/^\d+$/.test(txt));
+    combinedCols[c] = parts.join(" | ");
+  }
+  const headerMap = {};
+  for (let c = 0; c < combinedCols.length; c += 1) {
+    const h = combinedCols[c];
+    if (h) headerMap[h] = c;
+  }
+  return { headerMap, combinedCols, dataStartIndex };
+}
+function findCol(combinedCols, candidates, optionsOrFallback) {
+  const opts = typeof optionsOrFallback === "number" ? { fallbackIndex: optionsOrFallback } : optionsOrFallback || {};
+  const excludes = (opts.excludeSubstrings || []).map((e) => normalizeHeaderText(e).toLowerCase());
+  const isExcluded = (header) => {
+    if (excludes.length === 0) return false;
+    const hLow = header.toLowerCase();
+    return excludes.some((ex) => hLow.includes(ex));
+  };
+  for (const cand of candidates) {
+    const cNorm = normalizeHeaderText(cand).toLowerCase();
+    if (!cNorm) continue;
+    const exactIdx = combinedCols.findIndex((h) => {
+      if (!h || isExcluded(h)) return false;
+      const hNorm = normalizeHeaderText(h).toLowerCase();
+      if (hNorm === cNorm) return true;
+      const segs = hNorm.split("|").map((s) => s.trim());
+      return segs.includes(cNorm);
+    });
+    if (exactIdx !== -1) return exactIdx;
+  }
+  for (const cand of candidates) {
+    const cNorm = normalizeHeaderText(cand).toLowerCase();
+    if (!cNorm) continue;
+    const subIdx = combinedCols.findIndex((h) => {
+      if (!h || isExcluded(h)) return false;
+      return normalizeHeaderText(h).toLowerCase().includes(cNorm);
+    });
+    if (subIdx !== -1) return subIdx;
+  }
+  return opts.fallbackIndex !== void 0 ? opts.fallbackIndex : -1;
+}
+function resolveIdx(explicitMapping, key, autoIdx) {
+  if (explicitMapping && Object.prototype.hasOwnProperty.call(explicitMapping, key)) {
+    const val = explicitMapping[key];
+    return typeof val === "number" && Number.isInteger(val) && val >= 0 ? val : -1;
+  }
+  return autoIdx;
+}
+function getAutoGeneralMapping(combinedCols) {
+  const defs = [
+    { key: "rowNo", candidates: ["\u0631\u062F\u06CC\u0641", "row no", "row"], fallback: 0 },
+    { key: "arrivalDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", "arrival date"], fallback: 1 },
+    { key: "releaseNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0631\u0644\u06CC\u0632", "release note", "release no"], fallback: 2 },
+    {
+      key: "releaseDate",
+      candidates: ["\u062A\u0627\u0631\u06CC\u062E release", "\u062A\u0627\u0631\u06CC\u062E \u0631\u0644\u06CC\u0632", "release date", "\u062A\u0627\u0631\u06CC\u062E"],
+      fallback: 3,
+      excludeSubstrings: ["\u0648\u0631\u0648\u062F", "\u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "opi"]
+    },
+    { key: "supplier", candidates: ["\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "supplier"], fallback: 4 },
+    { key: "dispatchLocation", candidates: ["\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", "dispatch location"], fallback: 5 },
+    { key: "employerEntryMinutesNo", candidates: ["\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"], fallback: 6 },
+    {
+      key: "mapnaEntryMinutesNo",
+      candidates: ["\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u06A9\u0627\u0644\u0627", "\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F", "\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0645\u067E\u0646\u0627", "\u0645\u067E\u0646\u0627", "mapna"],
+      fallback: 7,
+      excludeSubstrings: ["\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer", "\u062A\u0627\u0631\u06CC\u062E", "date"]
+    },
+    { key: "packingListNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "\u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "packing list"], fallback: 8 },
+    { key: "packageNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", "package no"], fallback: 9 },
+    { key: "packageType", candidates: ["\u0646\u0648\u0639 \u0628\u0633\u062A\u0647 \u0628\u0646\u062F\u06CC", "\u0646\u0648\u0639 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC", "package type"], fallback: -1 },
+    { key: "itemCount", candidates: ["\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645 \u0646\u06AF\u0644\u0647", "\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645", "item count"], fallback: -1 },
+    { key: "itemDescription", candidates: ["\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", "item description", "\u0634\u0631\u062D"], fallback: 10 },
+    { key: "island", candidates: ["\u062C\u0632\u06CC\u0631\u0647", "island"], fallback: 11 },
+    { key: "system", candidates: ["\u0633\u06CC\u0633\u062A\u0645", "system"], fallback: 12, excludeSubstrings: ["\u0633\u0627\u0628", "sub"] },
+    { key: "subSystem", candidates: ["\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", "sub-system", "subsystem"], fallback: 13 },
+    { key: "unit", candidates: ["\u0648\u0627\u062D\u062F", "unit"], fallback: 14, excludeSubstrings: ["\u0634\u0645\u0627\u0631\u0634", "counting"] },
+    { key: "grossWeight", candidates: ["\u0646\u0627\u062E\u0627\u0644\u0635", "gross weight"], fallback: 15 },
+    { key: "netWeight", candidates: ["\u062E\u0627\u0644\u0635", "net weight"], fallback: 16, excludeSubstrings: ["\u0646\u0627\u062E\u0627\u0644\u0635", "gross"] },
+    { key: "lengthCm", candidates: ["\u0637\u0648\u0644", "length"], fallback: 17 },
+    { key: "widthCm", candidates: ["\u0639\u0631\u0636", "width"], fallback: 18 },
+    { key: "heightCm", candidates: ["\u0627\u0631\u062A\u0641\u0627\u0639", "height"], fallback: 19 },
+    { key: "billOfLadingNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", "\u0628\u0627\u0631\u0646\u0627\u0645\u0647", "waybill"], fallback: 20 },
+    { key: "vehicleNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062E\u0648\u062F\u0631\u0648", "\u067E\u0644\u0627\u06A9", "vehicle"], fallback: 21 },
+    { key: "weighbridgeWeight", candidates: ["\u0648\u0632\u0646 \u0628\u0627\u0633\u06A9\u0648\u0644", "weighbridge"], fallback: 22 },
+    { key: "freightCost", candidates: ["\u0645\u0628\u0644\u063A \u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644", "\u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644", "freight"], fallback: 23 },
+    { key: "opiInvitationNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 opi", "opi invitation no"], fallback: 24 },
+    { key: "opiInvitationDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 opi", "opi invitation date"], fallback: 25 },
+    { key: "driverName", candidates: ["\u0646\u0627\u0645 \u0631\u0627\u0646\u0646\u062F\u0647", "\u0631\u0627\u0646\u0646\u062F\u0647", "driver"], fallback: 26 },
+    {
+      key: "purchasePackageNo",
+      candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0633\u062A\u0647 \u062E\u0631\u06CC\u062F", "\u0628\u0633\u062A\u0647 \u062E\u0631\u06CC\u062F", "purchase package no", "purchase package", "po package"],
+      fallback: -1
+    }
+  ];
+  const mapped = {};
+  const claimed = /* @__PURE__ */ new Set();
+  for (const d of defs) {
+    const idx = findCol(combinedCols, d.candidates, {
+      fallbackIndex: -1,
+      excludeSubstrings: d.excludeSubstrings
+    });
+    mapped[d.key] = idx;
+    if (idx >= 0) claimed.add(idx);
+  }
+  const allowPositionalFallback = combinedCols.length >= 20;
+  if (allowPositionalFallback) {
+    for (const d of defs) {
+      if (mapped[d.key] === -1 && d.fallback >= 0 && d.fallback < combinedCols.length && !claimed.has(d.fallback)) {
+        mapped[d.key] = d.fallback;
+      }
+    }
+  }
+  return mapped;
+}
+function getAutoDetailedMapping(combinedCols) {
+  const hasRahkaran = combinedCols.some((h) => h.includes("\u06A9\u062F \u0631\u0627\u0647\u06A9\u0627\u0631\u0627\u0646"));
+  const offset = hasRahkaran ? 0 : -1;
+  const defs = [
+    { key: "rowNo", candidates: ["\u0631\u062F\u06CC\u0641", "row no"], fallback: 0 },
+    { key: "arrivalDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", "arrival date"], fallback: 1 },
+    { key: "supplier", candidates: ["\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "supplier"], fallback: 2 },
+    { key: "origin", candidates: ["\u0645\u0628\u062F\u0627", "\u0645\u0628\u062F\u0623", "origin"], fallback: 3 },
+    { key: "shipmentNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0645\u062D\u0645\u0648\u0644\u0647", "\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "shipment no", "packing list"], fallback: 4 },
+    { key: "packageNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", "package no"], fallback: 5 },
+    { key: "itemNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0622\u06CC\u062A\u0645", "item no"], fallback: 6 },
+    { key: "generalDescription", candidates: ["\u0634\u0631\u062D \u06A9\u0644\u06CC", "general description"], fallback: 7 },
+    {
+      key: "description",
+      candidates: ["\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", "\u0634\u0631\u062D", "description"],
+      fallback: 8,
+      excludeSubstrings: ["\u0634\u0631\u062D \u06A9\u0644\u06CC", "general description", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A"]
+    },
+    { key: "size", candidates: ["\u0627\u0646\u062F\u0627\u0632\u0647", "\u0633\u0627\u06CC\u0632", "size"], fallback: 9 },
+    { key: "itemCode", candidates: ["\u06A9\u062F \u06A9\u0627\u0644\u0627", "item code"], fallback: 10 },
+    { key: "itemCategory", candidates: ["\u062F\u0633\u062A\u0647 \u0628\u0646\u062F\u06CC \u062A\u062E\u0635\u0635\u06CC", "\u0646\u0648\u0639 \u0642\u0644\u0645", "item classification", "item category"], fallback: -1 },
+    { key: "chemicalType", candidates: ["\u0646\u0648\u0639 \u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", "\u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", "chemical type"], fallback: -1 },
+    {
+      key: "productionDate",
+      candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062A\u0648\u0644\u06CC\u062F", "production date", "mfg date"],
+      fallback: -1,
+      excludeSubstrings: ["\u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake", "\u0648\u0631\u0648\u062F", "arrival", "\u0627\u0646\u0642\u0636\u0627", "exp", "\u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "opi", "\u062D\u0648\u0627\u0644\u0647", "miv", "\u0628\u0631\u06AF\u0634\u062A", "smr"]
+    },
+    {
+      key: "expirationDate",
+      candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627", "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627\u0621", "expiration date", "expiry date"],
+      fallback: -1,
+      excludeSubstrings: ["\u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake", "\u0648\u0631\u0648\u062F", "arrival", "\u062A\u0648\u0644\u06CC\u062F", "production", "mfg"]
+    },
+    { key: "packingQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF", "packing qty"], fallback: 12 + offset },
+    { key: "actualQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u0648\u0627\u0642\u0639\u06CC", "actual qty"], fallback: 13 + offset },
+    { key: "shortage", candidates: ["\u06A9\u0633\u0631\u06CC", "\u0645\u0642\u062F\u0627\u0631 \u06A9\u0633\u0631\u06CC", "shortage"], fallback: -1, excludeSubstrings: ["\u0634\u0645\u0627\u0631\u0647", "\u0648\u0636\u0639\u06CC\u062A", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A", "mer"] },
+    { key: "surplus", candidates: ["\u0627\u0636\u0627\u0641\u06CC", "\u0645\u0642\u062F\u0627\u0631 \u0627\u0636\u0627\u0641\u06CC", "surplus"], fallback: -1 },
+    { key: "damagedQty", candidates: ["\u0622\u0633\u06CC\u0628 \u062F\u06CC\u062F\u0647", "damaged qty"], fallback: -1 },
+    { key: "mtoRef", candidates: ["mto"], fallback: -1 },
+    { key: "repNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "\u0634\u0645\u0627\u0631\u0647 rep", "rep no", "substitution no"], fallback: 16 + offset },
+    { key: "repStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "\u0648\u0636\u0639\u06CC\u062A rep", "rep status", "substitution status"], fallback: 17 + offset },
+    { key: "repReprocured", candidates: ["\u062A\u0627\u0645\u06CC\u0646 \u0645\u062C\u062F\u062F \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0634\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u0645\u062C\u062F\u062F \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0634\u062F\u0647", "reprocured"], fallback: -1 },
+    { key: "repDescription", candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A rep", "rep description", "substitution description"], fallback: 18 + offset },
+    { key: "countingUnit", candidates: ["\u0648\u0627\u062D\u062F \u0634\u0645\u0627\u0631\u0634", "counting unit"], fallback: 19 + offset },
+    { key: "island", candidates: ["\u062C\u0632\u06CC\u0631\u0647", "island"], fallback: 20 + offset },
+    { key: "system", candidates: ["\u0633\u06CC\u0633\u062A\u0645", "system"], fallback: 21 + offset, excludeSubstrings: ["\u0633\u0627\u0628", "sub"] },
+    { key: "subSystem", candidates: ["\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", "sub-system", "subsystem"], fallback: 22 + offset },
+    { key: "unit", candidates: ["\u0648\u0627\u062D\u062F", "unit"], fallback: 23 + offset, excludeSubstrings: ["\u0634\u0645\u0627\u0631\u0634", "counting"] },
+    { key: "opiNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "\u0634\u0645\u0627\u0631\u0647 opi", "opi no", "invitation no"], fallback: 24 + offset },
+    { key: "opiDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "\u062A\u0627\u0631\u06CC\u062E opi", "opi date", "invitation date"], fallback: 25 + offset },
+    { key: "merNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", "\u0634\u0645\u0627\u0631\u0647 mer", "mer no", "discrepancy"], fallback: 26 + offset },
+    { key: "merStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", "\u0648\u0636\u0639\u06CC\u062A mer", "mer status"], fallback: 27 + offset },
+    {
+      key: "merDescription",
+      candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u06A9\u0633\u0631\u06CC", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0645\u063A\u0627\u06CC\u0631\u062A", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A mer", "mer description", "shortage notes", "discrepancy notes"],
+      fallback: -1
+    },
+    {
+      key: "notes",
+      candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062A\u062C\u0647\u06CC\u0632", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A", "equipment notes", "notes"],
+      fallback: 28 + offset,
+      excludeSubstrings: ["rep", "\u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "smr", "\u0628\u0631\u06AF\u0634\u062A\u06CC", "\u06A9\u0633\u0631\u06CC", "\u0645\u063A\u0627\u06CC\u0631\u062A", "mer"]
+    },
+    { key: "balanceStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u0628\u0627\u0644\u0627\u0646\u0633", "\u0648\u0636\u0639\u06CC\u062A \u0645\u0648\u0627\u0632\u0646\u0647", "\u0648\u0636\u0639\u06CC\u062A \u06A9\u0646\u062A\u0631\u0644 \u0645\u0635\u0631\u0641", "balance status", "bmr status"], fallback: 29 + offset },
+    { key: "storageLocation", candidates: ["\u0645\u062D\u0644 \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC", "storage location"], fallback: 30 + offset },
+    { key: "gcvReceiptNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", "\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F", "gcv", "receipt no"], fallback: 31 + offset },
+    { key: "receiver", candidates: ["\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647", "receiver"], fallback: 32 + offset, excludeSubstrings: ["\u062D\u0648\u0627\u0644\u0647", "miv"] },
+    { key: "gcvDeliveredQty", candidates: ["\u062A\u0639\u062F\u0627\u062F \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", "\u0645\u0642\u062F\u0627\u0631 \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647 gcv", "\u0645\u0642\u062F\u0627\u0631 \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647", "gcv delivered"], fallback: 33 + offset },
+    {
+      key: "mivContractorNo",
+      candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647", "\u0634\u0645\u0627\u0631\u0647 miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 miv"],
+      fallback: 35 + offset,
+      excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"]
+    },
+    {
+      key: "mivContractorDate",
+      candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647", "\u062A\u0627\u0631\u06CC\u062E miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E miv"],
+      fallback: 36 + offset,
+      excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"]
+    },
+    {
+      key: "mivContractorQty",
+      candidates: ["\u0645\u0642\u062F\u0627\u0631 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0639\u062F\u0627\u062F \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647 \u0628\u0627 \u062D\u0648\u0627\u0644\u0647", "\u0645\u0642\u062F\u0627\u0631 miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u0642\u062F\u0627\u0631 miv"],
+      fallback: 37 + offset,
+      excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"]
+    },
+    { key: "mivReceiver", candidates: ["\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647 (\u062D\u0648\u0627\u0644\u0647)", "\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647 \u062D\u0648\u0627\u0644\u0647", "miv receiver"], fallback: -1 },
+    { key: "smrContractorNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631"], fallback: 39 + offset },
+    { key: "smrContractorDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC"], fallback: 40 + offset, excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"] },
+    { key: "smrContractorQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u0642\u062F\u0627\u0631 smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC"], fallback: 41 + offset, excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"] },
+    { key: "smrContractorNote", candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631"], fallback: 42 + offset },
+    { key: "materialBalanceNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644", "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633", "\u0634\u0645\u0627\u0631\u0647 \u0645\u0648\u0627\u0632\u0646\u0647", "\u0645\u0648\u0627\u0632\u0646\u0647 \u0645\u0648\u0627\u062F", "\u06AF\u0632\u0627\u0631\u0634 \u0645\u0648\u0627\u0632\u0646\u0647", "\u0634\u0645\u0627\u0631\u0647 \u06AF\u0632\u0627\u0631\u0634 \u0645\u0648\u0627\u0632\u0646\u0647", "material balance no", "bmr no"], fallback: 43 + offset },
+    { key: "smrMapnaNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0634\u0645\u0627\u0631\u0647 smr \u0645\u067E\u0646\u0627"], fallback: 44 + offset },
+    { key: "smrMapnaDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0627\u0631\u06CC\u062E smr \u0645\u067E\u0646\u0627"], fallback: 45 + offset },
+    { key: "smrMapnaQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0645\u0642\u062F\u0627\u0631 smr \u0645\u067E\u0646\u0627"], fallback: 46 + offset },
+    { key: "smrMapnaNote", candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A smr \u0645\u067E\u0646\u0627"], fallback: 47 + offset },
+    { key: "smrDeliverer", candidates: ["\u062A\u062D\u0648\u06CC\u0644 \u0622\u0648\u0631\u0646\u062F\u0647", "returned by", "smr deliverer"], fallback: -1 },
+    { key: "mivMapnaNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0634\u0645\u0627\u0631\u0647 miv \u0645\u067E\u0646\u0627", "miv \u0645\u067E\u0646\u0627"], fallback: 48 + offset },
+    { key: "mivMapnaDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0627\u0631\u06CC\u062E miv \u0645\u067E\u0646\u0627"], fallback: 49 + offset },
+    { key: "mivMapnaQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0639\u062F\u0627\u062F \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0645\u0642\u062F\u0627\u0631 miv \u0645\u067E\u0646\u0627"], fallback: 50 + offset },
+    { key: "stocktakeStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0648\u0636\u0639\u06CC\u062A \u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake status"], fallback: -1 },
+    { key: "stocktakeDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0622\u062E\u0631\u06CC\u0646 \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "last stocktake date", "stocktake date"], fallback: -1 },
+    {
+      key: "stocktakeInfo",
+      candidates: ["\u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake"],
+      fallback: 51 + offset,
+      excludeSubstrings: ["\u0648\u0636\u0639\u06CC\u062A", "status", "\u062A\u0627\u0631\u06CC\u062E", "date"]
+    }
+  ];
+  const mapped = {};
+  const claimed = /* @__PURE__ */ new Set();
+  for (const d of defs) {
+    const idx = d.candidates ? findCol(combinedCols, d.candidates, {
+      fallbackIndex: -1,
+      excludeSubstrings: d.excludeSubstrings
+    }) : -1;
+    mapped[d.key] = idx;
+    if (idx >= 0) claimed.add(idx);
+  }
+  const nonEmptyHeaderCount = combinedCols.filter((h) => normalizeHeaderText(h) !== "").length;
+  const allowPositionalFallback = nonEmptyHeaderCount >= 45;
+  if (allowPositionalFallback) {
+    for (const d of defs) {
+      if (mapped[d.key] === -1 && d.fallback >= 0 && d.fallback < combinedCols.length && !claimed.has(d.fallback)) {
+        mapped[d.key] = d.fallback;
+        claimed.add(d.fallback);
+      }
+    }
+  }
+  return mapped;
+}
+function getAutoTransitMapping(combinedCols) {
+  return {
+    arrivalDate: findCol(combinedCols, ["\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", "arrival date"], 0),
+    overallStatus: findCol(combinedCols, ["\u0648\u0636\u0639\u06CC\u062A \u06A9\u0644\u06CC", "overall status"], 1),
+    inspectionRequest: findCol(combinedCols, ["\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC", "inspection request"], 2),
+    releaseNetNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0631\u0644\u06CC\u0632\u0646\u062A", "release net no"], 3),
+    releaseNetDate: findCol(combinedCols, ["\u062A\u0627\u0631\u06CC\u062E \u0631\u0644\u06CC\u0632\u0646\u062A", "release net date"], 4),
+    mapnaShippingNotice: findCol(combinedCols, ["\u0627\u0639\u0644\u0627\u0645 \u062D\u0645\u0644 \u0628\u0647 \u0645\u067E\u0646\u0627", "shipping notice"], 5),
+    interimNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", "interim no"], 6),
+    interimDate: findCol(combinedCols, ["\u062A\u0627\u0631\u06CC\u062E \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", "interim date"], 7),
+    supplier: findCol(combinedCols, ["\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "supplier"], 8),
+    dispatchLocation: findCol(combinedCols, ["\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", "dispatch location"], 9),
+    packingListNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "packing list"], 10),
+    packageNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", "package no"], 11),
+    itemDescription: findCol(combinedCols, ["\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", "item description"], 12),
+    system: findCol(combinedCols, ["\u0633\u06CC\u0633\u062A\u0645", "system"], { fallbackIndex: 13, excludeSubstrings: ["\u0633\u0627\u0628", "sub"] }),
+    subSystem: findCol(combinedCols, ["\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", "sub-system"], 14),
+    unit: findCol(combinedCols, ["\u0648\u0627\u062D\u062F", "unit"], 15),
+    equipmentSupplyCode: findCol(combinedCols, ["\u06A9\u062F \u062A\u0627\u0645\u06CC\u0646 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A", "supply code"], 16),
+    carrierContractor: findCol(combinedCols, ["\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631 \u062D\u0645\u0644", "carrier contractor"], 17),
+    billOfLadingNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", "waybill"], 18),
+    amount: findCol(combinedCols, ["\u0645\u0628\u0644\u063A", "amount"], 19)
+  };
+}
+function inspectMatrixColumns(matrix, explicitScope) {
+  const scope = explicitScope || detectCsvScope(matrix) || "general";
+  const { combinedCols, dataStartIndex } = findDataStartAndHeaders(matrix, scope);
+  const maxCols = Math.max(
+    combinedCols.length,
+    ...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length),
+    0
+  );
+  const paddedCols = [];
+  for (let c = 0; c < maxCols; c += 1) {
+    paddedCols[c] = combinedCols[c] || "";
+  }
+  const autoMap = scope === "general" ? getAutoGeneralMapping(paddedCols) : scope === "detailed" ? getAutoDetailedMapping(paddedCols) : getAutoTransitMapping(paddedCols);
+  const sanitizedMap = {};
+  for (const [k, idx] of Object.entries(autoMap)) {
+    sanitizedMap[k] = idx >= 0 && idx < maxCols ? idx : -1;
+  }
+  const fileColumns = Array.from({ length: maxCols }, (_, c) => {
+    const samples = [];
+    for (let r = dataStartIndex; r < Math.min(matrix.length, dataStartIndex + 3); r += 1) {
+      const val = cleanStr(matrix[r]?.[c]);
+      if (val) samples.push(val);
+    }
+    return {
+      index: c,
+      header: paddedCols[c] || `\u0633\u062A\u0648\u0646 ${c + 1}`,
+      samples
+    };
+  });
+  return {
+    scope,
+    dataStartIndex,
+    fileColumns,
+    targetFields: getImportColumnsForScope(scope),
+    mapping: sanitizedMap
+  };
+}
+function parseGeneralCsv(matrix, assumedCalendar, createdBy, explicitMapping) {
+  const { dataStartIndex, combinedCols } = findDataStartAndHeaders(matrix, "general");
+  const maxCols = Math.max(...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length), 28);
+  const paddedCols = [...combinedCols];
+  while (paddedCols.length < maxCols) paddedCols.push("");
+  const auto = getAutoGeneralMapping(paddedCols);
+  const col = (k) => resolveIdx(explicitMapping, k, auto[k] ?? -1);
+  const idxRowNo = col("rowNo");
+  const idxArrivalDate = col("arrivalDate");
+  const idxReleaseNo = col("releaseNo");
+  const idxReleaseDate = col("releaseDate");
+  const idxSupplier = col("supplier");
+  const idxDispatch = col("dispatchLocation");
+  const idxEmployerMin = col("employerEntryMinutesNo");
+  const idxMapnaMin = col("mapnaEntryMinutesNo");
+  const idxPackingList = col("packingListNo");
+  const idxPackageNo = col("packageNo");
+  const idxPackageType = col("packageType");
+  const idxItemCount = col("itemCount");
+  const idxDesc = col("itemDescription");
+  const idxIsland = col("island");
+  const idxSystem = col("system");
+  const idxSubSystem = col("subSystem");
+  const idxUnit = col("unit");
+  const idxGross = col("grossWeight");
+  const idxNet = col("netWeight");
+  const idxLen = col("lengthCm");
+  const idxWidth = col("widthCm");
+  const idxHeight = col("heightCm");
+  const idxWaybill = col("billOfLadingNo");
+  const idxVehicle = col("vehicleNo");
+  const idxWeighbridge = col("weighbridgeWeight");
+  const idxFreight = col("freightCost");
+  const idxOpiNo = col("opiInvitationNo");
+  const idxOpiDate = col("opiInvitationDate");
+  const idxDriver = col("driverName");
+  const idxPurchasePackageNo = col("purchasePackageNo");
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const rows = [];
+  const rejectedRows = [];
+  let skippedEmpty = 0;
+  for (let r = dataStartIndex; r < matrix.length; r += 1) {
+    const line = matrix[r] || [];
+    const hasAnyValue = line.some((cell) => cleanStr(cell) !== "");
+    if (!hasAnyValue) {
+      skippedEmpty += 1;
+      continue;
+    }
+    const packingListNo = idxPackingList >= 0 ? cleanStr(line[idxPackingList]) : "";
+    const itemDescription = idxDesc >= 0 ? cleanStr(line[idxDesc]) : "";
+    const packageNo = idxPackageNo >= 0 ? cleanStr(line[idxPackageNo]) : "";
+    const rawRowNo = idxRowNo >= 0 ? normalizeDigits(cleanStr(line[idxRowNo])) : "";
+    const record = {
+      rowNo: rawRowNo,
+      arrivalDate: idxArrivalDate >= 0 ? parseFlexibleDateToIso(line[idxArrivalDate] || "", assumedCalendar) : "",
+      releaseNo: idxReleaseNo >= 0 ? cleanStr(line[idxReleaseNo]) : "",
+      releaseDate: idxReleaseDate >= 0 ? parseFlexibleDateToIso(line[idxReleaseDate] || "", assumedCalendar) : "",
+      supplier: idxSupplier >= 0 ? cleanStr(line[idxSupplier]) : "",
+      dispatchLocation: idxDispatch >= 0 ? cleanStr(line[idxDispatch]) : "",
+      employerEntryMinutesNo: idxEmployerMin >= 0 ? cleanStr(line[idxEmployerMin]) : "",
+      mapnaEntryMinutesNo: idxMapnaMin >= 0 ? cleanStr(line[idxMapnaMin]) : "",
+      packingListNo,
+      packageNo,
+      packageType: idxPackageType >= 0 ? cleanStr(line[idxPackageType]) : "",
+      itemCount: idxItemCount >= 0 ? parseNum(line[idxItemCount]) : null,
+      itemDescription,
+      island: idxIsland >= 0 ? cleanStr(line[idxIsland]) : "",
+      system: idxSystem >= 0 ? cleanStr(line[idxSystem]) : "",
+      subSystem: idxSubSystem >= 0 ? cleanStr(line[idxSubSystem]) : "",
+      unit: idxUnit >= 0 ? cleanStr(line[idxUnit]) : "",
+      grossWeight: idxGross >= 0 ? parseNum(line[idxGross]) : null,
+      netWeight: idxNet >= 0 ? parseNum(line[idxNet]) : null,
+      lengthCm: idxLen >= 0 ? parseNum(line[idxLen]) : null,
+      widthCm: idxWidth >= 0 ? parseNum(line[idxWidth]) : null,
+      heightCm: idxHeight >= 0 ? parseNum(line[idxHeight]) : null,
+      billOfLadingNo: idxWaybill >= 0 ? cleanStr(line[idxWaybill]) : "",
+      vehicleNo: idxVehicle >= 0 ? cleanStr(line[idxVehicle]) : "",
+      weighbridgeWeight: idxWeighbridge >= 0 ? parseNum(line[idxWeighbridge]) : null,
+      freightCost: idxFreight >= 0 ? parseNum(line[idxFreight]) : null,
+      opiInvitationNo: idxOpiNo >= 0 ? cleanStr(line[idxOpiNo]) : "",
+      opiInvitationDate: idxOpiDate >= 0 ? parseFlexibleDateToIso(line[idxOpiDate] || "", assumedCalendar) : "",
+      driverName: idxDriver >= 0 ? cleanStr(line[idxDriver]) : "",
+      purchasePackageNo: idxPurchasePackageNo >= 0 ? cleanStr(line[idxPurchasePackageNo]) : "",
+      createdAt: now,
+      updatedAt: now,
+      createdBy
+    };
+    if (!packingListNo && !itemDescription && !packageNo) {
+      rejectedRows.push({
+        id: makeId(),
+        scope: "general",
+        sourceRowIndex: r + 1,
+        reasonCode: "missing_required",
+        reasonFa: "\u0631\u062F\u06CC\u0641 \u062F\u0627\u0631\u0627\u06CC \u0645\u0642\u0627\u062F\u06CC\u0631 \u0645\u062A\u0646\u06CC/\u0639\u062F\u062F\u06CC \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0627\u0633\u062A \u0627\u0645\u0627 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u06A9\u0644\u06CC\u062F\u06CC (\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A\u060C \u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647 \u06CC\u0627 \u0634\u0631\u062D \u06A9\u0627\u0644\u0627) \u062E\u0627\u0644\u06CC \u0627\u0633\u062A \u06CC\u0627 \u0633\u062A\u0648\u0646 \u0627\u0634\u062A\u0628\u0627\u0647 \u0646\u06AF\u0627\u0634\u062A \u0634\u062F\u0647.",
+        reasonEn: "Row contains non-empty cells but key identifiers (Packing List No., Package No., and Item Description) are all empty or mis-mapped.",
+        canForceReplace: false,
+        canForceAdd: true,
+        canEditAndRetry: true,
+        rawRow: line.map((c) => cleanStr(c)).filter(Boolean).slice(0, 8),
+        parsedRow: record
+      });
+      continue;
+    }
+    rows.push(record);
+  }
+  return { rows, skippedEmpty, rejectedRows };
+}
+function parseDetailedCsv(matrix, assumedCalendar, createdBy, explicitMapping) {
+  const { dataStartIndex, combinedCols } = findDataStartAndHeaders(matrix, "detailed");
+  const maxCols = Math.max(...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length), 52);
+  const paddedCols = [...combinedCols];
+  while (paddedCols.length < maxCols) paddedCols.push("");
+  const auto = getAutoDetailedMapping(paddedCols);
+  const col = (k) => resolveIdx(explicitMapping, k, auto[k] ?? -1);
+  const idxRowNo = col("rowNo");
+  const idxArrivalDate = col("arrivalDate");
+  const idxSupplier = col("supplier");
+  const idxOrigin = col("origin");
+  const idxShipmentNo = col("shipmentNo");
+  const idxPackageNo = col("packageNo");
+  const idxItemNo = col("itemNo");
+  const idxGenDesc = col("generalDescription");
+  const idxDesc = col("description");
+  const idxSize = col("size");
+  const idxItemCode = col("itemCode");
+  const idxItemCategory = col("itemCategory");
+  const idxChemicalType = col("chemicalType");
+  const idxProductionDate = col("productionDate");
+  const idxExpirationDate = col("expirationDate");
+  const idxPackingQty = col("packingQty");
+  const idxActualQty = col("actualQty");
+  const idxShortage = col("shortage");
+  const idxSurplus = col("surplus");
+  const idxDamagedQty = col("damagedQty");
+  const idxMto = col("mtoRef");
+  const idxRepNo = col("repNo");
+  const idxRepStatus = col("repStatus");
+  const idxRepReprocured = col("repReprocured");
+  const idxRepDesc = col("repDescription");
+  const idxCountingUnit = col("countingUnit");
+  const idxIsland = col("island");
+  const idxSystem = col("system");
+  const idxSubSystem = col("subSystem");
+  const idxUnit = col("unit");
+  const idxOpiNo = col("opiNo");
+  const idxOpiDate = col("opiDate");
+  const idxMerNo = col("merNo");
+  const idxMerStatus = col("merStatus");
+  const idxMerDesc = col("merDescription");
+  const idxNotes = col("notes");
+  const idxBalanceStatus = col("balanceStatus");
+  const idxStorageLoc = col("storageLocation");
+  const idxGcvNo = col("gcvReceiptNo");
+  const idxReceiver = col("receiver");
+  const idxGcvQty = col("gcvDeliveredQty");
+  const idxMivConNo = col("mivContractorNo");
+  const idxMivConDate = col("mivContractorDate");
+  const idxMivConQty = col("mivContractorQty");
+  const idxMivReceiver = col("mivReceiver");
+  const idxSmrConNo = col("smrContractorNo");
+  const idxSmrConDate = col("smrContractorDate");
+  const idxSmrConQty = col("smrContractorQty");
+  const idxSmrConNote = col("smrContractorNote");
+  const idxBalNo = col("materialBalanceNo");
+  const idxSmrMapNo = col("smrMapnaNo");
+  const idxSmrMapDate = col("smrMapnaDate");
+  const idxSmrMapQty = col("smrMapnaQty");
+  const idxSmrMapNote = col("smrMapnaNote");
+  const idxSmrDeliverer = col("smrDeliverer");
+  const idxMivMapNo = col("mivMapnaNo");
+  const idxMivMapDate = col("mivMapnaDate");
+  const idxMivMapQty = col("mivMapnaQty");
+  const idxStocktakeStatus = col("stocktakeStatus");
+  const idxStocktakeDate = col("stocktakeDate");
+  const idxStocktake = col("stocktakeInfo");
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const rows = [];
+  const rejectedRows = [];
+  let skippedEmpty = 0;
+  for (let r = dataStartIndex; r < matrix.length; r += 1) {
+    const line = matrix[r] || [];
+    const hasAnyValue = line.some((cell) => cleanStr(cell) !== "");
+    if (!hasAnyValue) {
+      skippedEmpty += 1;
+      continue;
+    }
+    const shipmentNo = idxShipmentNo >= 0 ? cleanStr(line[idxShipmentNo]) : "";
+    const description = idxDesc >= 0 ? cleanStr(line[idxDesc]) : "";
+    const generalDescription = idxGenDesc >= 0 ? cleanStr(line[idxGenDesc]) : "";
+    const notesVal = idxNotes >= 0 ? cleanStr(line[idxNotes]) : "";
+    const rawChemicalType = idxChemicalType >= 0 ? cleanStr(line[idxChemicalType]) : "";
+    const parsedCat = idxItemCategory >= 0 ? normalizeItemCategory(line[idxItemCategory]) : "";
+    const inferred = !parsedCat ? inferItemClassification(description, notesVal, generalDescription) : { itemCategory: parsedCat, chemicalType: "" };
+    const itemCategory = parsedCat || (rawChemicalType ? "chemicals" : inferred.itemCategory);
+    const chemicalType = rawChemicalType || (itemCategory === "chemicals" ? inferred.chemicalType : "");
+    const packingQtyVal = idxPackingQty >= 0 ? parseNum(line[idxPackingQty]) : null;
+    const rawActualQtyVal = idxActualQty >= 0 ? parseNum(line[idxActualQty]) : null;
+    const parsedShortageVal = idxShortage >= 0 ? parseNum(line[idxShortage]) : null;
+    const parsedSurplusVal = idxSurplus >= 0 ? parseNum(line[idxSurplus]) : null;
+    let actualQtyVal = rawActualQtyVal;
+    if (actualQtyVal === null && packingQtyVal !== null) {
+      if (parsedShortageVal !== null && parsedShortageVal > 0) {
+        actualQtyVal = Math.max(0, packingQtyVal - parsedShortageVal);
+      } else if (parsedSurplusVal !== null && parsedSurplusVal > 0) {
+        actualQtyVal = packingQtyVal + parsedSurplusVal;
+      }
+    }
+    let productionDateVal = idxProductionDate >= 0 ? parseFlexibleDateToIso(line[idxProductionDate] || "", assumedCalendar) : "";
+    let expirationDateVal = idxExpirationDate >= 0 ? parseFlexibleDateToIso(line[idxExpirationDate] || "", assumedCalendar) : "";
+    const stocktakeInfoVal = idxStocktake >= 0 ? cleanStr(line[idxStocktake]) : "";
+    const stocktakeStatusVal = idxStocktakeStatus >= 0 ? cleanStr(line[idxStocktakeStatus]) : "";
+    const stocktakeDateVal = idxStocktakeDate >= 0 ? parseFlexibleDateToIso(line[idxStocktakeDate] || "", assumedCalendar) : "";
+    if (itemCategory === "chemicals" && (!productionDateVal || !expirationDateVal)) {
+      const extracted = extractChemicalDatesFromTexts(
+        [notesVal, description, generalDescription],
+        assumedCalendar
+      );
+      if (!productionDateVal && extracted.productionDate) productionDateVal = extracted.productionDate;
+      if (!expirationDateVal && extracted.expirationDate) expirationDateVal = extracted.expirationDate;
+    }
+    const record = {
+      rowNo: idxRowNo >= 0 ? normalizeDigits(cleanStr(line[idxRowNo])) : "",
+      arrivalDate: idxArrivalDate >= 0 ? parseFlexibleDateToIso(line[idxArrivalDate] || "", assumedCalendar) : "",
+      supplier: idxSupplier >= 0 ? cleanStr(line[idxSupplier]) : "",
+      origin: idxOrigin >= 0 ? cleanStr(line[idxOrigin]) : "",
+      shipmentNo,
+      packageNo: idxPackageNo >= 0 ? cleanStr(line[idxPackageNo]) : "",
+      itemNo: idxItemNo >= 0 ? cleanStr(line[idxItemNo]) : "",
+      generalDescription,
+      description,
+      size: idxSize >= 0 ? cleanStr(line[idxSize]) : "",
+      itemCode: idxItemCode >= 0 ? cleanStr(line[idxItemCode]) : "",
+      itemCategory,
+      chemicalType,
+      productionDate: productionDateVal,
+      expirationDate: expirationDateVal,
+      packingQty: packingQtyVal,
+      actualQty: actualQtyVal,
+      damagedQty: idxDamagedQty >= 0 ? parseNum(line[idxDamagedQty]) : null,
+      mtoRef: idxMto >= 0 ? cleanStr(line[idxMto]) : "",
+      repNo: idxRepNo >= 0 ? cleanStr(line[idxRepNo]) : "",
+      repStatus: normalizeRepStatus(
+        idxRepStatus >= 0 ? cleanStr(line[idxRepStatus]) : "",
+        Boolean(idxRepNo >= 0 && cleanStr(line[idxRepNo]))
+      ),
+      repReprocured: idxRepReprocured >= 0 ? cleanStr(line[idxRepReprocured]) : "",
+      repDescription: idxRepDesc >= 0 ? cleanStr(line[idxRepDesc]) : "",
+      countingUnit: idxCountingUnit >= 0 ? normalizeCountingUnitToFa(cleanStr(line[idxCountingUnit])) : "",
+      island: idxIsland >= 0 ? cleanStr(line[idxIsland]) : "",
+      system: idxSystem >= 0 ? cleanStr(line[idxSystem]) : "",
+      subSystem: idxSubSystem >= 0 ? cleanStr(line[idxSubSystem]) : "",
+      unit: idxUnit >= 0 ? cleanStr(line[idxUnit]) : "",
+      opiNo: idxOpiNo >= 0 ? cleanStr(line[idxOpiNo]) : "",
+      opiDate: idxOpiDate >= 0 ? parseFlexibleDateToIso(line[idxOpiDate] || "", assumedCalendar) : "",
+      merNo: idxMerNo >= 0 ? cleanStr(line[idxMerNo]) : "",
+      merStatus: idxMerStatus >= 0 ? cleanStr(line[idxMerStatus]) : "",
+      merDescription: idxMerDesc >= 0 ? cleanStr(line[idxMerDesc]) : "",
+      notes: notesVal,
+      materialBalanceNo: idxBalNo >= 0 ? cleanStr(line[idxBalNo]) : "",
+      balanceStatus: idxBalanceStatus >= 0 ? cleanStr(line[idxBalanceStatus]) : "",
+      storageLocation: idxStorageLoc >= 0 ? cleanStr(line[idxStorageLoc]) : "",
+      gcvReceiptNo: idxGcvNo >= 0 ? cleanStr(line[idxGcvNo]) : "",
+      receiver: idxReceiver >= 0 ? cleanStr(line[idxReceiver]) : "",
+      gcvDeliveredQty: idxGcvQty >= 0 ? parseNum(line[idxGcvQty]) : null,
+      mivContractorNo: idxMivConNo >= 0 ? cleanStr(line[idxMivConNo]) : "",
+      mivContractorDate: idxMivConDate >= 0 ? parseFlexibleDateToIso(line[idxMivConDate] || "", assumedCalendar) : "",
+      mivContractorQty: idxMivConQty >= 0 ? parseNum(line[idxMivConQty]) : null,
+      mivReceiver: idxMivReceiver >= 0 ? cleanStr(line[idxMivReceiver]) : "",
+      smrContractorNo: idxSmrConNo >= 0 ? cleanStr(line[idxSmrConNo]) : "",
+      smrContractorDate: idxSmrConDate >= 0 ? parseFlexibleDateToIso(line[idxSmrConDate] || "", assumedCalendar) : "",
+      smrContractorQty: idxSmrConQty >= 0 ? parseNum(line[idxSmrConQty]) : null,
+      smrContractorNote: idxSmrConNote >= 0 ? cleanStr(line[idxSmrConNote]) : "",
+      smrMapnaNo: idxSmrMapNo >= 0 ? cleanStr(line[idxSmrMapNo]) : "",
+      smrMapnaDate: idxSmrMapDate >= 0 ? parseFlexibleDateToIso(line[idxSmrMapDate] || "", assumedCalendar) : "",
+      smrMapnaQty: idxSmrMapQty >= 0 ? parseNum(line[idxSmrMapQty]) : null,
+      smrMapnaNote: idxSmrMapNote >= 0 ? cleanStr(line[idxSmrMapNote]) : "",
+      smrDeliverer: idxSmrDeliverer >= 0 ? cleanStr(line[idxSmrDeliverer]) : "",
+      mivMapnaNo: idxMivMapNo >= 0 ? cleanStr(line[idxMivMapNo]) : "",
+      mivMapnaDate: idxMivMapDate >= 0 ? parseFlexibleDateToIso(line[idxMivMapDate] || "", assumedCalendar) : "",
+      mivMapnaQty: idxMivMapQty >= 0 ? parseNum(line[idxMivMapQty]) : null,
+      stocktakeInfo: stocktakeInfoVal,
+      ...stocktakeStatusVal ? { stocktakeStatus: stocktakeStatusVal } : {},
+      ...stocktakeDateVal ? { stocktakeDate: stocktakeDateVal } : {},
+      shortageBackfills: [],
+      ...idxShortage >= 0 && parsedShortageVal !== null ? { shortage: parsedShortageVal } : {},
+      ...idxSurplus >= 0 && parsedSurplusVal !== null ? { surplus: parsedSurplusVal } : {},
+      createdAt: now,
+      updatedAt: now,
+      createdBy
+    };
+    if (!shipmentNo && !description && !generalDescription) {
+      rejectedRows.push({
+        id: makeId(),
+        scope: "detailed",
+        sourceRowIndex: r + 1,
+        reasonCode: "missing_required",
+        reasonFa: "\u0631\u062F\u06CC\u0641 \u062F\u0627\u0631\u0627\u06CC \u062F\u0627\u062F\u0647 \u0627\u0633\u062A \u0627\u0645\u0627 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0627\u0635\u0644\u06CC (\u0634\u0645\u0627\u0631\u0647 \u0645\u062D\u0645\u0648\u0644\u0647/\u067E\u06A9\u06CC\u0646\u06AF\u060C \u0634\u0631\u062D \u06CC\u0627 \u0634\u0631\u062D \u06A9\u0644\u06CC) \u062E\u0627\u0644\u06CC \u0647\u0633\u062A\u0646\u062F \u06CC\u0627 \u0633\u062A\u0648\u0646 \u0627\u0634\u062A\u0628\u0627\u0647 \u0646\u06AF\u0627\u0634\u062A \u0634\u062F\u0647\u200C\u0627\u0646\u062F.",
+        reasonEn: "Row contains data but key identifiers (Shipment No., Description, and General Description) are empty or mis-mapped.",
+        canForceReplace: false,
+        canForceAdd: true,
+        canEditAndRetry: true,
+        rawRow: line.map((c) => cleanStr(c)).filter(Boolean).slice(0, 8),
+        parsedRow: record
+      });
+      continue;
+    }
+    rows.push(record);
+  }
+  return { rows, skippedEmpty, rejectedRows };
+}
+function parseTransitCsv(matrix, assumedCalendar, createdBy, explicitMapping) {
+  const { dataStartIndex, combinedCols } = findDataStartAndHeaders(matrix, "transit");
+  const maxCols = Math.max(...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length), 20);
+  const paddedCols = [...combinedCols];
+  while (paddedCols.length < maxCols) paddedCols.push("");
+  const auto = getAutoTransitMapping(paddedCols);
+  const col = (k) => resolveIdx(explicitMapping, k, auto[k] ?? -1);
+  const idxArrivalDate = col("arrivalDate");
+  const idxOverallStatus = col("overallStatus");
+  const idxInspectionReq = col("inspectionRequest");
+  const idxReleaseNetNo = col("releaseNetNo");
+  const idxReleaseNetDate = col("releaseNetDate");
+  const idxShippingNotice = col("mapnaShippingNotice");
+  const idxInterimNo = col("interimNo");
+  const idxInterimDate = col("interimDate");
+  const idxSupplier = col("supplier");
+  const idxDispatch = col("dispatchLocation");
+  const idxPackingList = col("packingListNo");
+  const idxPackageNo = col("packageNo");
+  const idxItemDescription = col("itemDescription");
+  const idxSystem = col("system");
+  const idxSubSystem = col("subSystem");
+  const idxUnit = col("unit");
+  const idxSupplyCode = col("equipmentSupplyCode");
+  const idxCarrier = col("carrierContractor");
+  const idxWaybill = col("billOfLadingNo");
+  const idxAmount = col("amount");
+  const now = (/* @__PURE__ */ new Date()).toISOString();
+  const rows = [];
+  const rejectedRows = [];
+  let skippedEmpty = 0;
+  for (let r = dataStartIndex; r < matrix.length; r += 1) {
+    const line = matrix[r] || [];
+    const hasAnyValue = line.some((cell) => cleanStr(cell) !== "");
+    if (!hasAnyValue) {
+      skippedEmpty += 1;
+      continue;
+    }
+    const packingListNo = idxPackingList >= 0 ? cleanStr(line[idxPackingList]) : "";
+    const itemDescription = idxItemDescription >= 0 ? cleanStr(line[idxItemDescription]) : "";
+    const rawOverallStatus = idxOverallStatus >= 0 ? cleanStr(line[idxOverallStatus]) : "";
+    const overallStatus = rawOverallStatus ? normalizeTransitStatus(rawOverallStatus) : "";
+    const record = {
+      rowNo: String(rows.length + 1),
+      arrivalDate: idxArrivalDate >= 0 ? parseFlexibleDateToIso(line[idxArrivalDate] || "", assumedCalendar) : "",
+      overallStatus: overallStatus || "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644",
+      inspectionRequest: idxInspectionReq >= 0 ? cleanStr(line[idxInspectionReq]) : "",
+      releaseNetNo: idxReleaseNetNo >= 0 ? cleanStr(line[idxReleaseNetNo]) : "",
+      releaseNetDate: idxReleaseNetDate >= 0 ? parseFlexibleDateToIso(line[idxReleaseNetDate] || "", assumedCalendar) : "",
+      mapnaShippingNotice: idxShippingNotice >= 0 ? cleanStr(line[idxShippingNotice]) : "",
+      interimNo: idxInterimNo >= 0 ? cleanStr(line[idxInterimNo]) : "",
+      interimDate: idxInterimDate >= 0 ? parseFlexibleDateToIso(line[idxInterimDate] || "", assumedCalendar) : "",
+      supplier: idxSupplier >= 0 ? cleanStr(line[idxSupplier]) : "",
+      dispatchLocation: idxDispatch >= 0 ? cleanStr(line[idxDispatch]) : "",
+      packingListNo,
+      packageNo: idxPackageNo >= 0 ? cleanStr(line[idxPackageNo]) : "",
+      itemDescription,
+      system: idxSystem >= 0 ? cleanStr(line[idxSystem]) : "",
+      subSystem: idxSubSystem >= 0 ? cleanStr(line[idxSubSystem]) : "",
+      unit: idxUnit >= 0 ? cleanStr(line[idxUnit]) : "",
+      equipmentSupplyCode: idxSupplyCode >= 0 ? cleanStr(line[idxSupplyCode]) : "",
+      carrierContractor: idxCarrier >= 0 ? cleanStr(line[idxCarrier]) : "",
+      billOfLadingNo: idxWaybill >= 0 ? cleanStr(line[idxWaybill]) : "",
+      amount: idxAmount >= 0 ? parseNum(line[idxAmount]) : null,
+      createdAt: now,
+      updatedAt: now,
+      createdBy
+    };
+    if (!packingListNo && !itemDescription && !overallStatus) {
+      rejectedRows.push({
+        id: makeId(),
+        scope: "transit",
+        sourceRowIndex: r + 1,
+        reasonCode: "missing_required",
+        reasonFa: "\u0631\u062F\u06CC\u0641 \u062F\u0627\u0631\u0627\u06CC \u062F\u0627\u062F\u0647 \u0627\u0633\u062A \u0627\u0645\u0627 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u06A9\u0644\u06CC\u062F\u06CC (\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A\u060C \u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u0648 \u0648\u0636\u0639\u06CC\u062A \u06A9\u0644\u06CC) \u062E\u0627\u0644\u06CC \u0647\u0633\u062A\u0646\u062F.",
+        reasonEn: "Row contains data but key identifiers (Packing List No., Item Description, and Overall Status) are empty.",
+        canForceReplace: false,
+        canForceAdd: true,
+        canEditAndRetry: true,
+        rawRow: line.map((c) => cleanStr(c)).filter(Boolean).slice(0, 8),
+        parsedRow: record
+      });
+      continue;
+    }
+    rows.push(record);
+  }
+  return { rows, skippedEmpty, rejectedRows };
+}
+
+// src/shared/smartExtractor.ts
+var MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
+var SCANNED_PDF_MAX_PAGES = 5;
+var SCANNED_PDF_MAX_TOTAL_BYTES = 8 * 1024 * 1024;
+var ALLOWED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp"
+]);
+var ALLOWED_DOCUMENT_MIME_TYPES = /* @__PURE__ */ new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "application/pdf",
+  "text/plain",
+  "text/csv",
+  "text/tab-separated-values",
+  "application/csv"
+]);
+function normalizeMimeType(raw) {
+  return String(raw || "").split(";")[0].trim().toLowerCase();
+}
+function stripBase64DataUrl(raw) {
+  const s = String(raw || "").trim();
+  const idx = s.indexOf(",");
+  if (s.startsWith("data:") && idx >= 0) {
+    return s.slice(idx + 1).trim();
+  }
+  return s;
+}
+function estimateBase64ByteSize(base64Data) {
+  const clean = stripBase64DataUrl(base64Data).replace(/\s+/g, "");
+  if (!clean) return 0;
+  let padding = 0;
+  if (clean.endsWith("==")) padding = 2;
+  else if (clean.endsWith("=")) padding = 1;
+  return Math.max(0, Math.floor(clean.length * 3 / 4) - padding);
+}
+function validateVisionImageBatch(rawImages, options) {
+  const maxPages = options?.maxPages ?? SCANNED_PDF_MAX_PAGES;
+  const maxTotalBytes = options?.maxTotalBytes ?? SCANNED_PDF_MAX_TOTAL_BYTES;
+  if (!Array.isArray(rawImages) || rawImages.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      code: "IMAGES_EMPTY",
+      errorFa: "\u0647\u06CC\u0686 \u062A\u0635\u0648\u06CC\u0631\u06CC \u0628\u0631\u0627\u06CC \u062A\u062D\u0644\u06CC\u0644 \u0627\u0631\u0633\u0627\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+      errorEn: "No images were provided for Vision extraction."
+    };
+  }
+  if (rawImages.length > maxPages) {
+    return {
+      ok: false,
+      status: 413,
+      code: "TOO_MANY_PAGES",
+      errorFa: `\u062D\u062F\u0627\u06A9\u062B\u0631 ${maxPages} \u0635\u0641\u062D\u0647 \u062A\u0635\u0648\u06CC\u0631 \u062F\u0631 \u0647\u0631 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0642\u0627\u0628\u0644 \u067E\u0631\u062F\u0627\u0632\u0634 \u0627\u0633\u062A.`,
+      errorEn: `A maximum of ${maxPages} pages/images can be processed per request.`
+    };
+  }
+  const normalized = [];
+  let totalBytes = 0;
+  for (let i = 0; i < rawImages.length; i += 1) {
+    const item = rawImages[i];
+    const cleanB64 = stripBase64DataUrl(item?.base64Data || "");
+    if (!cleanB64) {
+      return {
+        ok: false,
+        status: 400,
+        code: "EMPTY_IMAGE_ITEM",
+        errorFa: `\u062F\u0627\u062F\u0647 \u062A\u0635\u0648\u06CC\u0631 \u0635\u0641\u062D\u0647 ${i + 1} \u062E\u0627\u0644\u06CC \u0627\u0633\u062A.`,
+        errorEn: `Image payload for page ${i + 1} is empty.`
+      };
+    }
+    const normMime = normalizeMimeType(item?.mimeType);
+    if (!normMime || !ALLOWED_IMAGE_MIME_TYPES.has(normMime)) {
+      return {
+        ok: false,
+        status: 415,
+        code: "UNSUPPORTED_IMAGE_MIME",
+        errorFa: `\u0641\u0631\u0645\u062A \u062A\u0635\u0648\u06CC\u0631 \xAB${normMime || "\u0646\u0627\u0645\u0634\u062E\u0635"}\xBB \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A. \u0641\u0631\u0645\u062A\u200C\u0647\u0627\u06CC \u0645\u062C\u0627\u0632: JPEG\u060C PNG \u0648 WEBP.`,
+        errorEn: `Unsupported image MIME type "${normMime || "unknown"}". Allowed: JPEG, PNG, WEBP.`
+      };
+    }
+    const bytes = estimateBase64ByteSize(cleanB64);
+    totalBytes += bytes;
+    if (totalBytes > maxTotalBytes) {
+      const mb = Math.round(maxTotalBytes / (1024 * 1024));
+      return {
+        ok: false,
+        status: 413,
+        code: "VISION_PAYLOAD_TOO_LARGE",
+        errorFa: `\u0645\u062C\u0645\u0648\u0639 \u062D\u062C\u0645 \u062A\u0635\u0627\u0648\u06CC\u0631 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 (${mb} \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A) \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u062A\u0639\u062F\u0627\u062F \u0635\u0641\u062D\u0627\u062A \u06CC\u0627 \u06A9\u06CC\u0641\u06CC\u062A \u062A\u0635\u0648\u06CC\u0631 \u0631\u0627 \u06A9\u0627\u0647\u0634 \u062F\u0647\u06CC\u062F.`,
+        errorEn: `Total image payload exceeds the ${mb} MB maximum limit. Please reduce page count or image size.`
+      };
+    }
+    normalized.push({
+      mimeType: normMime === "image/jpg" ? "image/jpeg" : normMime,
+      base64Data: cleanB64
+    });
+  }
+  return { ok: true, images: normalized, totalBytes };
+}
+function decodeBase64ToBytes(base64Data) {
+  const clean = stripBase64DataUrl(base64Data);
+  if (!clean) return new Uint8Array(0);
+  if (typeof Buffer !== "undefined") {
+    const buf = Buffer.from(clean, "base64");
+    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  }
+  const binary = atob(clean);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+var PDF_SYNTAX_NOISE_RE = /\b(?:obj|endobj|stream|endstream|xref|trailer|startxref|BT|ET|Tf|Td|TD|Tm|Tj|TJ|cm|re|rg|RG|gs|Do|q|Q)\b|\/(?:Type|Page|Pages|Font|Subtype|BaseFont|Filter|FlateDecode|DCTDecode|Length|Resources|ProcSet|MediaBox|Contents|Catalog|XObject|Image|Width|Height|ColorSpace|BitsPerComponent)\b/g;
+function extractPdfTextHeuristically(base64Data) {
+  try {
+    const bytes = decodeBase64ToBytes(base64Data);
+    if (bytes.length === 0) {
+      return { text: "", meaningfulCharCount: 0, wordCount: 0, isScanned: true };
+    }
+    const latin = new TextDecoder("latin1").decode(bytes);
+    const hasCompressedStreams = /\/FlateDecode\b/i.test(latin);
+    const hasImageXObjects = /\/Subtype\s*\/Image\b|\/DCTDecode\b|\/JPXDecode\b/i.test(latin);
+    const chunks = [];
+    const parenRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
+    let match = parenRe.exec(latin);
+    let safetyCounter = 0;
+    while (match && safetyCounter < 4e3) {
+      safetyCounter += 1;
+      const rawInner = match[1].replace(/\\n/g, "\n").replace(/\\r/g, " ").replace(/\\t/g, " ").replace(/\\([()\\])/g, "$1").trim();
+      if (rawInner.length >= 2 && rawInner.length <= 300) {
+        const printableRatio = (rawInner.match(/[A-Za-z0-9\u0600-\u06FF\s.,:/_-]/g)?.length || 0) / rawInner.length;
+        if (printableRatio >= 0.8 && /[A-Za-z0-9\u0600-\u06FF]{2,}/.test(rawInner)) {
+          chunks.push(rawInner);
+        }
+      }
+      match = parenRe.exec(latin);
+    }
+    const combined = chunks.join("\n").replace(PDF_SYNTAX_NOISE_RE, " ").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+    const meaningfulChars = (combined.match(/[A-Za-z0-9\u0600-\u06FF]/g) || []).length;
+    const words = combined.split(/\s+/).filter((w) => /[A-Za-z0-9\u0600-\u06FF]{2,}/.test(w));
+    const isScanned = meaningfulChars < 80 || words.length < 8 || hasImageXObjects && meaningfulChars < 180 || hasCompressedStreams && meaningfulChars < 120;
+    return {
+      text: combined,
+      meaningfulCharCount: meaningfulChars,
+      wordCount: words.length,
+      isScanned
+    };
+  } catch {
+    return { text: "", meaningfulCharCount: 0, wordCount: 0, isScanned: true };
+  }
+}
+function decideDocumentExtractionRoute(params) {
+  const normalizedMime = normalizeMimeType(params.mimeType);
+  const hasImageBatch = Array.isArray(params.images) && params.images.length > 0;
+  const hasBase64 = Boolean(params.base64Data && stripBase64DataUrl(params.base64Data).length > 0);
+  const trimmedText = String(params.textData || "").trim();
+  if (hasImageBatch) {
+    const batchCheck = validateVisionImageBatch(params.images);
+    if (!batchCheck.ok) return batchCheck;
+    return {
+      ok: true,
+      route: params.sourceType === "scanned_pdf" ? "pdf_vision" : "vision",
+      normalizedMime: batchCheck.images[0].mimeType,
+      images: batchCheck.images,
+      byteSize: batchCheck.totalBytes
+    };
+  }
+  if (!hasBase64 && !trimmedText) {
+    return {
+      ok: false,
+      status: 400,
+      code: "EMPTY_INPUT",
+      errorFa: "\u062F\u0627\u062F\u0647\u200C\u0627\u06CC \u0628\u0631\u0627\u06CC \u062A\u062D\u0644\u06CC\u0644 \u0627\u0631\u0633\u0627\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
+      errorEn: "No input data provided for extraction."
+    };
+  }
+  if (hasBase64) {
+    const byteSize = estimateBase64ByteSize(params.base64Data);
+    if (byteSize > MAX_DOCUMENT_BYTES) {
+      return {
+        ok: false,
+        status: 413,
+        code: "DOCUMENT_TOO_LARGE",
+        errorFa: "\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 (\u06F1\u06F5 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A) \u0627\u0633\u062A.",
+        errorEn: "Uploaded file payload exceeds the 15 MB limit."
+      };
+    }
+    if (!normalizedMime || !ALLOWED_DOCUMENT_MIME_TYPES.has(normalizedMime)) {
+      return {
+        ok: false,
+        status: 415,
+        code: "UNSUPPORTED_MIME_TYPE",
+        errorFa: `\u0641\u0631\u0645\u062A \u0641\u0627\u06CC\u0644 \xAB${normalizedMime || "\u0646\u0627\u0645\u0634\u062E\u0635"}\xBB \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A. \u0641\u0631\u0645\u062A\u200C\u0647\u0627\u06CC \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC\u200C\u0634\u062F\u0647: PNG\u060C JPG\u060C WEBP\u060C PDF\u060C CSV \u0648 \u0645\u062A\u0646.`,
+        errorEn: `Unsupported file MIME type "${normalizedMime || "unknown"}". Allowed: PNG, JPG, WEBP, PDF, CSV, and plain text.`
+      };
+    }
+    if (ALLOWED_IMAGE_MIME_TYPES.has(normalizedMime)) {
+      const cleanMime = normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime;
+      const batchCheck = validateVisionImageBatch([
+        { mimeType: cleanMime, base64Data: params.base64Data }
+      ]);
+      if (!batchCheck.ok) return batchCheck;
+      return {
+        ok: true,
+        route: "vision",
+        normalizedMime: cleanMime,
+        images: batchCheck.images,
+        byteSize: batchCheck.totalBytes
+      };
+    }
+    if (normalizedMime === "application/pdf") {
+      if (trimmedText.length >= 80) {
+        return {
+          ok: true,
+          route: "pdf_text",
+          normalizedMime,
+          extractedText: trimmedText,
+          byteSize
+        };
+      }
+      const pdfInspect = extractPdfTextHeuristically(params.base64Data);
+      if (!pdfInspect.isScanned && pdfInspect.text) {
+        return {
+          ok: true,
+          route: "pdf_text",
+          normalizedMime,
+          extractedText: pdfInspect.text,
+          byteSize
+        };
+      }
+      return {
+        ok: false,
+        status: 422,
+        code: "SCANNED_PDF_REQUIRES_IMAGE_RENDER",
+        errorFa: "\u0627\u06CC\u0646 \u0641\u0627\u06CC\u0644 PDF \u0627\u0633\u06A9\u0646\u200C\u0634\u062F\u0647 (\u062A\u0635\u0648\u06CC\u0631\u06CC) \u0627\u0633\u062A \u0648 \u0628\u0627\u06CC\u062F \u067E\u06CC\u0634 \u0627\u0632 \u0627\u0631\u0633\u0627\u0644 \u0628\u0647 \u062A\u0635\u0627\u0648\u06CC\u0631 JPEG \u062A\u0628\u062F\u06CC\u0644 \u0634\u0648\u062F (\u062D\u062F\u0627\u06A9\u062B\u0631 \u06F5 \u0635\u0641\u062D\u0647).",
+        errorEn: "This PDF appears to be scanned/image-only and must be converted client-side to compressed JPEG pages (max 5 pages) for Z.AI Vision."
+      };
+    }
+    const decodedText = trimmedText || new TextDecoder("utf-8", { fatal: false }).decode(decodeBase64ToBytes(params.base64Data));
+    return {
+      ok: true,
+      route: "text",
+      normalizedMime,
+      extractedText: decodedText,
+      byteSize
+    };
+  }
+  return {
+    ok: true,
+    route: normalizedMime === "application/pdf" ? "pdf_text" : "text",
+    normalizedMime: normalizedMime || "text/plain",
+    extractedText: trimmedText,
+    byteSize: trimmedText.length
+  };
+}
+function cleanText(raw) {
+  return normalizeDigits(raw || "").replace(/\u200c/g, " ").replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").trim();
+}
+function normalizeHeaderToken(raw) {
+  return normalizeDigits(String(raw || "")).replace(/[\u200c\u200f\u00a0]/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").toLowerCase().replace(/[()[\]{}:：_./\\|-]+/g, " ").replace(/\s+/g, " ").trim();
+}
+function parseLooseNumber(raw) {
+  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
+  const s = normalizeDigits(String(raw ?? "")).trim();
+  if (!s) return null;
+  const m = s.match(/-?\d[\d,،٬\s]*(?:\.\d+)?/);
+  if (!m) return null;
+  const clean = m[0].replace(/[,،٬\s]/g, "");
+  const n = Number(clean);
+  return Number.isFinite(n) ? n : null;
+}
+function extractRegexGroup(text, patterns) {
+  for (const re of patterns) {
+    const m = text.match(re);
+    if (m && m[1]) {
+      const val = m[1].trim().replace(/[،,.;:]+$/, "").trim();
+      if (val) return val;
+    }
+  }
+  return "";
+}
+function extractNumberGroup(text, patterns) {
+  const s = extractRegexGroup(text, patterns);
+  if (!s) return null;
+  return parseLooseNumber(s);
+}
+function extractVehiclePlate(text) {
+  const norm = cleanText(text);
+  const m = norm.match(
+    /(\d{1,2})\s*(?:ایران|iran|ir)?\s*(\d{3})\s*([\u0600-\u06FF])\s*(\d{2})/i
+  );
+  if (m) {
+    return `${m[1]} \u0627\u06CC\u0631\u0627\u0646 ${m[2]} ${m[3]} ${m[4]}`;
+  }
+  const rev = norm.match(
+    /(\d{2})\s*([\u0600-\u06FF])\s*(\d{3})\s*(?:ایران|iran|ir)\s*(\d{1,2})/i
+  );
+  if (rev) {
+    return `${rev[4]} \u0627\u06CC\u0631\u0627\u0646 ${rev[3]} ${rev[2]} ${rev[1]}`;
+  }
+  return extractRegexGroup(norm, [
+    /(?:پلاک|شماره خودرو|خودرو|vehicle(?:\s*no)?|plate)\s*[:：=]?\s*([^\n،,]+)/i
+  ]);
+}
+function decodeBase64ToText(base64Data, mimeType = "") {
+  try {
+    const bytes = decodeBase64ToBytes(base64Data);
+    if (bytes.length === 0) return "";
+    if (mimeType.includes("pdf")) {
+      return extractPdfTextHeuristically(base64Data).text;
+    }
+    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+  } catch {
+    return "";
+  }
+}
+function detectDateInText(text, calendar = "jalali") {
+  const m = text.match(
+    /(?:تاریخ(?:\s+ورود)?|arrival\s*date|date)\s*[:：=]?\s*([0-9\u06F0-\u06F9]{2,4}[./-][0-9\u06F0-\u06F9]{1,2}[./-][0-9\u06F0-\u06F9]{1,2}|امروز|today)/i
+  );
+  if (m && m[1]) {
+    const raw = m[1].trim();
+    if (raw === "\u0627\u0645\u0631\u0648\u0632" || raw.toLowerCase() === "today") return getTodayIso();
+    const parsed = parseFlexibleDateToIso(raw, calendar);
+    if (parsed) return parsed;
+  }
+  const bare = text.match(/\b(\d{4}[./-]\d{1,2}[./-]\d{1,2})\b/);
+  if (bare) {
+    return parseFlexibleDateToIso(bare[1], calendar);
+  }
+  if (/امروز|\btoday\b/i.test(text)) {
+    return getTodayIso();
+  }
+  return "";
+}
+function prepareSpreadsheetSample(matrix, maxRows = 16, maxCols = 30) {
+  const out = [];
+  for (let r = 0; r < matrix.length && out.length < maxRows; r += 1) {
+    const row = matrix[r];
+    if (!Array.isArray(row)) continue;
+    const trimmed = row.slice(0, maxCols).map((cell) => String(cell ?? "").trim().slice(0, 120));
+    if (trimmed.some((c) => c.length > 0)) {
+      out.push(trimmed);
+    }
+  }
+  return out;
+}
+var GENERAL_COLUMN_SYNONYMS = {
+  packingListNo: [
+    /packing\s*list/i,
+    /\bpl\s*(?:no|num|#)?\b/i,
+    /shipment\s*(?:no|num|#)?/i,
+    /شماره\s*پکینگ/,
+    /پکینگ\s*لیست/,
+    /شماره\s*محموله/
+  ],
+  packageNo: [
+    /\bpkg\b/i,
+    /package\s*(?:no|num|#|id)/i,
+    /case\s*(?:no|num|#)/i,
+    /crate\s*(?:no|num|#)/i,
+    /box\s*(?:no|num|#)/i,
+    /marks?\s*(?:and|&)?\s*no/i,
+    /شماره\s*نگله/,
+    /شماره\s*بسته/,
+    /^نگله$/
+  ],
+  packageType: [
+    /package\s*type/i,
+    /packing\s*type/i,
+    /crate\s*type/i,
+    /kind\s*of\s*pkg/i,
+    /type\s*of\s*pack/i,
+    /نوع\s*بسته/,
+    /بسته\s*بندی/
+  ],
+  itemCount: [
+    /item\s*count/i,
+    /no\.?\s*of\s*items?/i,
+    /\bpcs\b/i,
+    /\bqty\b/i,
+    /quantity/i,
+    /تعداد\s*اقلام/,
+    /تعداد\s*قطعات/,
+    /^تعداد$/
+  ],
+  itemDescription: [
+    /item\s*desc/i,
+    /material\s*spec/i,
+    /commodity/i,
+    /contents?/i,
+    /description/i,
+    /goods\s*desc/i,
+    /شرح\s*کالا/,
+    /شرح\s*تجهیز/,
+    /توضیح\s*کالا/,
+    /^شرح$/
+  ],
+  grossWeight: [
+    /gross\s*(?:wt|weight)/i,
+    /\bgross\b/i,
+    /\bg\.?\s*w\.?\b/i,
+    /وزن\s*(?:پکینگ\s*)?ناخالص/,
+    /وزن\s*کل/
+  ],
+  netWeight: [
+    /net\s*(?:wt|weight)/i,
+    /\bnet\b/i,
+    /\bn\.?\s*w\.?\b/i,
+    /وزن\s*(?:پکینگ\s*)?خالص/
+  ],
+  lengthCm: [/\blength\b/i, /\bl\s*\(?(?:cm|mm|m)\)?/i, /^l$/i, /طول/],
+  widthCm: [/\bwidth\b/i, /\bw\s*\(?(?:cm|mm|m)\)?/i, /^w$/i, /عرض/],
+  heightCm: [/\bheight\b/i, /\bh\s*\(?(?:cm|mm|m)\)?/i, /^h$/i, /ارتفاع/],
+  dimensionsCombined: [/dim(?:ension)?s?/i, /l\s*[x×*]\s*w\s*[x×*]\s*h/i, /ابعاد/],
+  supplier: [/supplier/i, /vendor/i, /manufacturer/i, /shipper/i, /تامین\s*کننده/, /تأمین\s*کننده/, /فروشنده/],
+  dispatchLocation: [/dispatch/i, /origin/i, /port\s*of\s*loading/i, /محل\s*ارسال/, /مبدا/, /مبدأ/],
+  arrivalDate: [/arrival\s*date/i, /received?\s*date/i, /تاریخ\s*ورود/],
+  releaseNo: [/release\s*(?:note|no|#)/i, /شماره\s*ریلیز/, /ریلیز/],
+  billOfLadingNo: [/bill\s*of\s*lading/i, /waybill/i, /\bb\/?l\s*(?:no|#)?\b/i, /بارنامه/],
+  vehicleNo: [/vehicle\s*(?:no|plate)/i, /truck\s*(?:no|plate)/i, /پلاک/, /شماره\s*خودرو/],
+  driverName: [/driver/i, /راننده/],
+  island: [/island/i, /جزیره/],
+  subSystem: [/sub\s*-?\s*system/i, /ساب\s*سیستم/],
+  system: [/^system$/i, /\bsystem\b/i, /سیستم/],
+  unit: [/^unit$/i, /power\s*unit/i, /واحد\s*نیروگاهی/, /^واحد$/]
+};
+var DETAILED_COLUMN_SYNONYMS = {
+  shipmentNo: [/packing\s*list/i, /shipment\s*(?:no|#)?/i, /\bpl\s*(?:no|#)?\b/i, /شماره\s*پکینگ/, /شماره\s*محموله/],
+  packageNo: [/\bpkg\b/i, /package\s*(?:no|#)/i, /case\s*(?:no|#)/i, /box\s*(?:no|#)/i, /شماره\s*نگله/, /نگله/],
+  itemNo: [
+    /item\s*(?:no|num|#)/i,
+    /line\s*(?:no|#)/i,
+    /\bpos\.?\b/i,
+    /\bsr\.?\s*no\b/i,
+    /^no\.?$/i,
+    /ردیف/,
+    /شماره\s*آیتم/
+  ],
+  description: [
+    /material\s*spec/i,
+    /item\s*desc/i,
+    /detailed\s*desc/i,
+    /description/i,
+    /part\s*name/i,
+    /شرح\s*کالا/,
+    /شرح\s*دقیق/,
+    /^شرح$/
+  ],
+  generalDescription: [/general\s*desc/i, /category\s*desc/i, /شرح\s*کلی/],
+  itemCode: [
+    /item\s*code/i,
+    /part\s*(?:no|num|code|#)/i,
+    /material\s*code/i,
+    /tag\s*(?:no|#)/i,
+    /\bsku\b/i,
+    /کد\s*کالا/,
+    /پارت\s*نامبر/
+  ],
+  mtoRef: [/mto/i, /bom\s*ref/i, /drawing/i, /مرجع\s*mto/i],
+  size: [/\bsize\b/i, /spec(?:ification)?/i, /dimension/i, /rating/i, /سایز/, /ابعاد/],
+  packingQty: [
+    /packing\s*qty/i,
+    /\bqty\b/i,
+    /quantity/i,
+    /\bpcs\b/i,
+    /count/i,
+    /مقدار\s*پکینگ/,
+    /تعداد/,
+    /مقدار/
+  ],
+  actualQty: [/actual\s*qty/i, /received\s*qty/i, /مقدار\s*واقعی/, /شمارش\s*شده/],
+  damagedQty: [/damaged/i, /broken/i, /آسیب\s*دیده/],
+  countingUnit: [/\buom\b/i, /counting\s*unit/i, /unit\s*of\s*measure/i, /^unit$/i, /واحد\s*شمارش/],
+  notes: [/remark/i, /note/i, /comment/i, /توضیحات/, /یادداشت/],
+  productionDate: [/prod(?:uction)?\s*date/i, /mfg\s*date/i, /تاریخ\s*تولید/],
+  expirationDate: [/exp(?:ir(?:y|ation))?\s*date/i, /shelf\s*life/i, /تاریخ\s*انقضا/]
+};
+var PACKAGE_TYPE_EN_TO_FA = [
+  [/wood(?:en)?\s*(?:box|case)/i, "\u0635\u0646\u062F\u0648\u0642 \u0686\u0648\u0628\u06CC"],
+  [/crate/i, "\u062C\u0639\u0628\u0647 \u0645\u0634\u0628\u06A9"],
+  [/pallet/i, "\u067E\u0627\u0644\u062A"],
+  [/bundle/i, "\u0628\u0627\u0646\u062F\u0644"],
+  [/carton|corrugated/i, "\u06A9\u0627\u0631\u062A\u0646"],
+  [/drum|barrel/i, "\u0628\u0634\u06A9\u0647"],
+  [/bag|sack/i, "\u06A9\u06CC\u0633\u0647"],
+  [/reel|spool/i, "\u0642\u0631\u0642\u0631\u0647"],
+  [/loose|bare/i, "\u0641\u0644\u0647"],
+  [/steel\s*(?:box|frame|skid)|skid/i, "\u0627\u0633\u06A9\u06CC\u062F \u0641\u0644\u0632\u06CC"],
+  [/container/i, "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631"]
+];
+function normalizePackageTypeLabel(raw, lang = "fa") {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) return "";
+  if (lang === "fa") {
+    for (const [re, fa] of PACKAGE_TYPE_EN_TO_FA) {
+      if (re.test(trimmed)) return fa;
+    }
+    return trimmed;
+  }
+  return trimmed;
+}
+function extractMetadataFromPreHeaderRows(rows) {
+  const meta = {};
+  const joinedLines = [];
+  for (const row of rows) {
+    const nonEmpty = row.map((c) => String(c || "").trim()).filter(Boolean);
+    if (nonEmpty.length === 0) continue;
+    joinedLines.push(nonEmpty.join(" : "));
+    for (let c = 0; c < row.length - 1; c += 1) {
+      const k = normalizeHeaderToken(row[c]);
+      const v = String(row[c + 1] || "").trim();
+      if (!k || !v) continue;
+      if (!meta.packingListNo && /(?:packing\s*list|shipment|pl\s*no|شماره\s*پکینگ)/.test(k)) {
+        meta.packingListNo = v;
+      } else if (!meta.supplier && /(?:supplier|vendor|shipper|تامین|تأمین)/.test(k)) {
+        meta.supplier = v;
+      } else if (!meta.dispatchLocation && /(?:origin|dispatch|from|port|محل\s*ارسال|مبدا|مبدأ)/.test(k)) {
+        meta.dispatchLocation = v;
+      } else if (!meta.billOfLadingNo && /(?:bill\s*of\s*lading|waybill|b\s*l|بارنامه)/.test(k)) {
+        meta.billOfLadingNo = v;
+      } else if (!meta.arrivalDate && /(?:arrival\s*date|date|تاریخ)/.test(k)) {
+        meta.arrivalDate = v;
+      } else if (!meta.island && /(?:island|جزیره)/.test(k)) {
+        meta.island = v;
+      } else if (!meta.system && /(?:^system$|سیستم)/.test(k)) {
+        meta.system = v;
+      } else if (!meta.subSystem && /(?:sub\s*system|ساب\s*سیستم)/.test(k)) {
+        meta.subSystem = v;
+      } else if (!meta.unit && /(?:^unit$|واحد)/.test(k)) {
+        meta.unit = v;
+      }
+    }
+  }
+  const text = joinedLines.join("\n");
+  if (!meta.packingListNo) {
+    meta.packingListNo = extractRegexGroup(text, [
+      /(?:packing\s*list(?:\s*no)?|pl\s*(?:no|#)|شماره\s*پکینگ)\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
+    ]);
+  }
+  if (!meta.supplier) {
+    meta.supplier = extractRegexGroup(text, [
+      /(?:supplier|vendor|shipper|تامین\s*کننده|تأمین\s*کننده)\s*[:：=]\s*([^\n:]+)/i
+    ]);
+  }
+  if (!meta.dispatchLocation) {
+    meta.dispatchLocation = extractRegexGroup(text, [
+      /(?:origin|dispatch\s*location|port\s*of\s*loading|محل\s*ارسال|مبدا|مبدأ)\s*[:：=]\s*([^\n:]+)/i
+    ]);
+  }
+  return meta;
+}
+function inferSpreadsheetColumnMappingLocally(matrix, target) {
+  const synonyms = target === "general" ? GENERAL_COLUMN_SYNONYMS : DETAILED_COLUMN_SYNONYMS;
+  const maxScanRows = Math.min(matrix.length, 15);
+  let bestRowIdx = 0;
+  let bestScore = -1;
+  let bestMap = {};
+  let bestConf = {};
+  for (let r = 0; r < maxScanRows; r += 1) {
+    const row = matrix[r] || [];
+    const colMap = {};
+    const conf = {};
+    const usedCols = /* @__PURE__ */ new Set();
+    let score = 0;
+    const fieldOrder = Object.keys(synonyms);
+    for (const field of fieldOrder) {
+      const patterns = synonyms[field];
+      for (let c = 0; c < row.length; c += 1) {
+        if (usedCols.has(c)) continue;
+        const normCell = normalizeHeaderToken(row[c]);
+        if (!normCell || normCell.length > 70) continue;
+        let matchedIdx = -1;
+        for (let p = 0; p < patterns.length; p += 1) {
+          if (patterns[p].test(normCell)) {
+            matchedIdx = p;
+            break;
+          }
+        }
+        if (matchedIdx >= 0) {
+          colMap[field] = c;
+          usedCols.add(c);
+          conf[field] = matchedIdx <= 2 ? "high" : "medium";
+          score += matchedIdx <= 2 ? 2 : 1;
+          break;
+        }
+      }
+    }
+    if (score > bestScore) {
+      bestScore = score;
+      bestRowIdx = r;
+      bestMap = colMap;
+      bestConf = conf;
+    }
+  }
+  const preHeaderRows = bestRowIdx > 0 ? matrix.slice(0, bestRowIdx) : [];
+  const generalMetadata = extractMetadataFromPreHeaderRows(preHeaderRows);
+  const warnings = [];
+  if (bestScore <= 0) {
+    warnings.push("\u0633\u0627\u062E\u062A\u0627\u0631 \u0633\u0631\u0633\u062A\u0648\u0646 \u0641\u0627\u06CC\u0644 \u0628\u0647\u200C\u0637\u0648\u0631 \u0642\u0637\u0639\u06CC \u0634\u0646\u0627\u0633\u0627\u06CC\u06CC \u0646\u0634\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u0646\u06AF\u0627\u0634\u062A \u0633\u062A\u0648\u0646\u200C\u0647\u0627 \u0648 \u0645\u0642\u0627\u062F\u06CC\u0631 \u067E\u06CC\u0634\u200C\u0646\u0645\u0627\u06CC\u0634 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u0648 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u06A9\u0646\u06CC\u062F.");
+  } else if (target === "general" && bestMap.itemDescription === void 0) {
+    warnings.push("\u0633\u062A\u0648\u0646 \xAB\u0634\u0631\u062D \u06A9\u0627\u0644\u0627\xBB \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0634\u0646\u0627\u0633\u0627\u06CC\u06CC \u0646\u0634\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u062A\u06A9\u0645\u06CC\u0644 \u0646\u0645\u0627\u06CC\u06CC\u062F.");
+  } else if (target === "detailed" && bestMap.description === void 0) {
+    warnings.push("\u0633\u062A\u0648\u0646 \xAB\u0634\u0631\u062D \u06A9\u0627\u0644\u0627\xBB \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0634\u0646\u0627\u0633\u0627\u06CC\u06CC \u0646\u0634\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u062A\u06A9\u0645\u06CC\u0644 \u0646\u0645\u0627\u06CC\u06CC\u062F.");
+  }
+  return {
+    headerRowIndex: bestRowIdx,
+    columnMap: bestMap,
+    generalMetadata,
+    confidenceByField: bestConf,
+    warnings
+  };
+}
+function parseCombinedDimensions(raw) {
+  const norm = normalizeDigits(String(raw || ""));
+  const m = norm.match(/(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i);
+  if (!m) return { l: null, w: null, h: null, assumedCm: false };
+  let l = Number(m[1]);
+  let w = Number(m[2]);
+  let h = Number(m[3]);
+  const explicitlyCm = /\bcm\b|سانتی/i.test(norm);
+  const explicitlyMm = /\bmm\b|میلی/i.test(norm);
+  let assumedCm = false;
+  if (explicitlyMm || Math.max(l, w, h) > 300) {
+    l = Number((l / 1e3).toFixed(3));
+    w = Number((w / 1e3).toFixed(3));
+    h = Number((h / 1e3).toFixed(3));
+    assumedCm = true;
+  } else if (explicitlyCm || Math.max(l, w, h) > 25) {
+    l = Number((l / 100).toFixed(3));
+    w = Number((w / 100).toFixed(3));
+    h = Number((h / 100).toFixed(3));
+    assumedCm = true;
+  }
+  return { l, w, h, assumedCm };
+}
+function isSummaryFooterRow(cells) {
+  const joined = normalizeHeaderToken(cells.filter(Boolean).slice(0, 4).join(" "));
+  return /^(?:total|grand\s*total|sub\s*total|sum|جمع\s*کل|مجموع)\b/.test(joined);
+}
+function applyColumnMappingToMatrix(matrix, mapping, target, options) {
+  const calendar = options?.calendar || "jalali";
+  const lang = options?.lang || "fa";
+  const engine = options?.engine || "local";
+  const route = options?.route || "spreadsheet_hybrid";
+  const headerIdx = Math.max(0, Math.min(matrix.length - 1, Number(mapping.headerRowIndex) || 0));
+  const headerRow = matrix[headerIdx] || [];
+  const colMap = mapping.columnMap || {};
+  const meta = mapping.generalMetadata || {};
+  const baseConf = mapping.confidenceByField || {};
+  const getCell = (row, field) => {
+    const idx = colMap[field];
+    if (typeof idx !== "number" || idx < 0 || idx >= row.length) return "";
+    return String(row[idx] ?? "").trim();
+  };
+  const dimHeaderIsCm = (field) => {
+    const idx = colMap[field];
+    if (typeof idx !== "number") return false;
+    const h = normalizeHeaderToken(headerRow[idx] || "");
+    return /\bcm\b|سانتی/.test(h);
+  };
+  const dimHeaderIsMm = (field) => {
+    const idx = colMap[field];
+    if (typeof idx !== "number") return false;
+    const h = normalizeHeaderToken(headerRow[idx] || "");
+    return /\bmm\b|میلی/.test(h);
+  };
+  const convertDimToMeters = (raw, field) => {
+    const n = parseLooseNumber(raw);
+    if (n === null) return { val: null, converted: false };
+    if (dimHeaderIsMm(field) || /\bmm\b/i.test(raw)) {
+      return { val: Number((n / 1e3).toFixed(3)), converted: true };
+    }
+    if (dimHeaderIsCm(field) || /\bcm\b/i.test(raw) || n > 25) {
+      return { val: Number((n / 100).toFixed(3)), converted: true };
+    }
+    return { val: n, converted: false };
+  };
+  const topWarnings = [...mapping.warnings || []];
+  if (target === "general") {
+    const packages = [];
+    const header = {
+      packingListNo: meta.packingListNo || "",
+      arrivalDate: meta.arrivalDate ? parseFlexibleDateToIso(meta.arrivalDate, calendar) : "",
+      releaseNo: meta.releaseNo || "",
+      releaseDate: meta.releaseDate ? parseFlexibleDateToIso(meta.releaseDate, calendar) : "",
+      supplier: meta.supplier || "",
+      dispatchLocation: meta.dispatchLocation || "",
+      billOfLadingNo: meta.billOfLadingNo || "",
+      vehicleNo: meta.vehicleNo ? extractVehiclePlate(meta.vehicleNo) : "",
+      driverName: meta.driverName || "",
+      island: meta.island || "",
+      system: meta.system || "",
+      subSystem: meta.subSystem || "",
+      unit: meta.unit || ""
+    };
+    for (let r = headerIdx + 1; r < matrix.length; r += 1) {
+      const row = matrix[r];
+      if (!Array.isArray(row) || row.every((c) => !String(c || "").trim())) continue;
+      if (isSummaryFooterRow(row)) continue;
+      const pkCell = getCell(row, "packingListNo");
+      if (pkCell && !header.packingListNo) header.packingListNo = pkCell;
+      const supCell = getCell(row, "supplier");
+      if (supCell && !header.supplier) header.supplier = supCell;
+      const dispCell = getCell(row, "dispatchLocation");
+      if (dispCell && !header.dispatchLocation) header.dispatchLocation = dispCell;
+      const arrCell = getCell(row, "arrivalDate");
+      if (arrCell && !header.arrivalDate) header.arrivalDate = parseFlexibleDateToIso(arrCell, calendar);
+      const relCell = getCell(row, "releaseNo");
+      if (relCell && !header.releaseNo) header.releaseNo = relCell;
+      const blCell = getCell(row, "billOfLadingNo");
+      if (blCell && !header.billOfLadingNo) header.billOfLadingNo = blCell;
+      const vehCell = getCell(row, "vehicleNo");
+      if (vehCell && !header.vehicleNo) header.vehicleNo = extractVehiclePlate(vehCell);
+      const drvCell = getCell(row, "driverName");
+      if (drvCell && !header.driverName) header.driverName = drvCell;
+      const rawPkgNo = getCell(row, "packageNo");
+      const rawDesc = getCell(row, "itemDescription");
+      const rawPkgType = getCell(row, "packageType");
+      const rawCount = getCell(row, "itemCount");
+      const rawGross = getCell(row, "grossWeight");
+      const rawNet = getCell(row, "netWeight");
+      if (!rawPkgNo && !rawDesc && !rawGross && !rawPkgType) continue;
+      const rowConf = {};
+      const rowWarns = [];
+      const packageNo2 = rawPkgNo || String(packages.length + 1);
+      rowConf.packageNo = rawPkgNo ? baseConf.packageNo || "high" : "low";
+      if (!rawPkgNo) rowWarns.push("\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647 \u062F\u0631 \u0631\u062F\u06CC\u0641 \u062E\u0627\u0644\u06CC \u0628\u0648\u062F \u0648 \u0628\u0647\u200C\u0635\u0648\u0631\u062A \u062A\u0631\u062A\u06CC\u0628\u06CC \u067E\u06CC\u0634\u0646\u0647\u0627\u062F \u0634\u062F.");
+      const packageType = normalizePackageTypeLabel(rawPkgType, lang);
+      rowConf.packageType = packageType ? baseConf.packageType || "high" : "low";
+      if (!packageType) rowWarns.push("\u0646\u0648\u0639 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0645\u0634\u062E\u0635 \u0646\u06CC\u0633\u062A.");
+      const parsedCount = parseLooseNumber(rawCount);
+      const itemCount = parsedCount !== null && parsedCount > 0 ? Math.round(parsedCount) : null;
+      rowConf.itemCount = itemCount !== null ? baseConf.itemCount || "high" : "medium";
+      const itemDescription = rawDesc;
+      rowConf.itemDescription = itemDescription ? baseConf.itemDescription || "high" : "low";
+      if (!itemDescription) rowWarns.push("\u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u062E\u0627\u0644\u06CC \u0627\u0633\u062A.");
+      const grossWeight = parseLooseNumber(rawGross);
+      const netWeight = parseLooseNumber(rawNet);
+      rowConf.grossWeight = grossWeight !== null ? baseConf.grossWeight || "high" : "medium";
+      rowConf.netWeight = netWeight !== null ? baseConf.netWeight || "high" : "medium";
+      if (grossWeight !== null && netWeight !== null && netWeight > grossWeight) {
+        rowWarns.push("\u0648\u0632\u0646 \u062E\u0627\u0644\u0635 \u0627\u0632 \u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635 \u0628\u06CC\u0634\u062A\u0631 \u0627\u0633\u062A\u061B \u0644\u0637\u0641\u0627\u064B \u0628\u0631\u0631\u0633\u06CC \u0634\u0648\u062F.");
+        rowConf.netWeight = "low";
+      }
+      let lDim = convertDimToMeters(getCell(row, "lengthCm"), "lengthCm");
+      let wDim = convertDimToMeters(getCell(row, "widthCm"), "widthCm");
+      let hDim = convertDimToMeters(getCell(row, "heightCm"), "heightCm");
+      if (lDim.val === null && wDim.val === null && hDim.val === null) {
+        const comb = parseCombinedDimensions(getCell(row, "dimensionsCombined"));
+        if (comb.l !== null) {
+          lDim = { val: comb.l, converted: comb.assumedCm };
+          wDim = { val: comb.w, converted: comb.assumedCm };
+          hDim = { val: comb.h, converted: comb.assumedCm };
+        }
+      }
+      if (lDim.converted || wDim.converted || hDim.converted) {
+        rowConf.lengthCm = "medium";
+      }
+      const island = getCell(row, "island") || header.island || "";
+      const system = getCell(row, "system") || header.system || "";
+      const subSystem = getCell(row, "subSystem") || header.subSystem || "";
+      const unit = getCell(row, "unit") || header.unit || "";
+      if (island && !header.island) header.island = island;
+      if (system && !header.system) header.system = system;
+      if (subSystem && !header.subSystem) header.subSystem = subSystem;
+      if (unit && !header.unit) header.unit = unit;
+      packages.push({
+        packageNo: packageNo2,
+        packageType,
+        itemCount,
+        itemDescription,
+        island,
+        system,
+        subSystem,
+        unit,
+        grossWeight,
+        netWeight,
+        lengthCm: lDim.val,
+        widthCm: wDim.val,
+        heightCm: hDim.val,
+        confidence: rowConf,
+        warnings: rowWarns.length > 0 ? rowWarns : void 0
+      });
+    }
+    const headerConfidence = {
+      packingListNo: header.packingListNo ? "high" : "low",
+      supplier: header.supplier ? "high" : "low",
+      dispatchLocation: header.dispatchLocation ? "high" : "medium",
+      arrivalDate: header.arrivalDate ? "high" : "medium"
+    };
+    return {
+      summary: lang === "en" ? `Extracted ${packages.length} package rows deterministically across full sheet` : `${packages.length.toLocaleString("fa-IR")} \u0631\u062F\u06CC\u0641 \u0646\u06AF\u0644\u0647 \u0627\u0632 \u06A9\u0644 \u0634\u06CC\u062A \u0628\u0627 \u0646\u06AF\u0627\u0634\u062A \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0634\u062F`,
+      ...header,
+      header,
+      packages,
+      engine,
+      route,
+      offlineFallback: engine === "local",
+      warnings: topWarnings.length > 0 ? topWarnings : void 0,
+      confidenceByField: headerConfidence,
+      columnMapping: mapping
+    };
+  }
+  const items = [];
+  let shipmentNo = meta.packingListNo || meta.shipmentNo || "";
+  let packageNo = meta.packageNo || "";
+  for (let r = headerIdx + 1; r < matrix.length; r += 1) {
+    const row = matrix[r];
+    if (!Array.isArray(row) || row.every((c) => !String(c || "").trim())) continue;
+    if (isSummaryFooterRow(row)) continue;
+    const sCell = getCell(row, "shipmentNo");
+    if (sCell && !shipmentNo) shipmentNo = sCell;
+    const pCell = getCell(row, "packageNo");
+    if (pCell && !packageNo) packageNo = pCell;
+    const rawDesc = getCell(row, "description");
+    const rawCode = getCell(row, "itemCode");
+    const rawQty = getCell(row, "packingQty");
+    if (!rawDesc && !rawCode && !rawQty) continue;
+    const rowConf = {};
+    const rowWarns = [];
+    const itemNo = getCell(row, "itemNo") || String(items.length + 1);
+    const description = rawDesc || rawCode;
+    rowConf.description = rawDesc ? baseConf.description || "high" : "low";
+    if (!rawDesc) rowWarns.push("\u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u062F\u0631 \u0631\u062F\u06CC\u0641 \u062E\u0627\u0644\u06CC \u0627\u0633\u062A.");
+    const generalDescription = getCell(row, "generalDescription") || inferGeneralDescription(description);
+    const packingQty = parseLooseNumber(rawQty);
+    rowConf.packingQty = packingQty !== null ? baseConf.packingQty || "high" : "low";
+    if (packingQty === null) rowWarns.push("\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF \u0645\u0634\u062E\u0635 \u0646\u06CC\u0633\u062A.");
+    const actualQty = parseLooseNumber(getCell(row, "actualQty"));
+    const damagedQty = parseLooseNumber(getCell(row, "damagedQty"));
+    const rawUnit = getCell(row, "countingUnit");
+    const countingUnit = normalizeCountingUnitToFa(rawUnit) || "\u0639\u062F\u062F";
+    rowConf.countingUnit = rawUnit ? "high" : "medium";
+    const notes = getCell(row, "notes");
+    const inferred = inferItemClassification(description, notes, generalDescription);
+    const prodRaw = getCell(row, "productionDate");
+    const expRaw = getCell(row, "expirationDate");
+    items.push({
+      itemNo,
+      description,
+      generalDescription,
+      itemCode: rawCode,
+      mtoRef: getCell(row, "mtoRef"),
+      size: getCell(row, "size"),
+      packingQty,
+      actualQty,
+      damagedQty,
+      countingUnit,
+      itemCategory: inferred.itemCategory,
+      chemicalType: inferred.itemCategory === "chemicals" ? inferred.chemicalType : "",
+      productionDate: prodRaw ? parseFlexibleDateToIso(prodRaw, calendar) : "",
+      expirationDate: expRaw ? parseFlexibleDateToIso(expRaw, calendar) : "",
+      notes,
+      confidence: rowConf,
+      warnings: rowWarns.length > 0 ? rowWarns : void 0
+    });
+  }
+  return {
+    summary: lang === "en" ? `Extracted ${items.length} detailed equipment rows across full sheet` : `${items.length.toLocaleString("fa-IR")} \u0642\u0644\u0645 \u062A\u062C\u0647\u06CC\u0632 \u0627\u0632 \u06A9\u0644 \u0634\u06CC\u062A \u0628\u0627 \u0646\u06AF\u0627\u0634\u062A \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0634\u062F`,
+    shipmentNo,
+    packageNo,
+    arrivalDate: meta.arrivalDate ? parseFlexibleDateToIso(meta.arrivalDate, calendar) : "",
+    supplier: meta.supplier || "",
+    origin: meta.dispatchLocation || "",
+    island: meta.island || "",
+    system: meta.system || "",
+    subSystem: meta.subSystem || "",
+    unit: meta.unit || "",
+    items,
+    engine,
+    route,
+    offlineFallback: engine === "local",
+    warnings: topWarnings.length > 0 ? topWarnings : void 0,
+    confidenceByField: {
+      shipmentNo: shipmentNo ? "high" : "medium",
+      packageNo: packageNo ? "high" : "medium"
+    },
+    columnMapping: mapping
+  };
+}
+function matchCanonicalOption(rawValue, options) {
+  const clean = normalizeHeaderToken(rawValue);
+  if (!clean) return { value: "", exact: false };
+  for (const opt of options) {
+    if (normalizeHeaderToken(opt) === clean) {
+      return { value: opt, exact: true };
+    }
+  }
+  const faPkg = normalizePackageTypeLabel(rawValue, "fa");
+  for (const opt of options) {
+    if (normalizeHeaderToken(opt) === normalizeHeaderToken(faPkg)) {
+      return { value: opt, exact: true };
+    }
+  }
+  for (const opt of options) {
+    const nOpt = normalizeHeaderToken(opt);
+    if (nOpt && (nOpt.includes(clean) || clean.includes(nOpt))) {
+      return { value: opt, exact: false };
+    }
+  }
+  return { value: rawValue.trim(), exact: false };
+}
+function validateAndNormalizeTextFieldValues(rawFields, fieldSchema, calendar = "jalali") {
+  const schemaMap = /* @__PURE__ */ new Map();
+  for (const f of fieldSchema) {
+    if (f && typeof f.key === "string" && f.key.trim()) {
+      schemaMap.set(f.key.trim(), f);
+    }
+  }
+  const fields = {};
+  const fieldConfidence = {};
+  const updatedKeys = [];
+  const warnings = [];
+  for (const [key, rawVal] of Object.entries(rawFields || {})) {
+    const def = schemaMap.get(key);
+    if (!def) continue;
+    if (rawVal === null || rawVal === void 0) continue;
+    const strVal = String(rawVal).trim();
+    if (!strVal) continue;
+    if (def.type === "integer") {
+      const n = parseLooseNumber(strVal);
+      if (n === null || !Number.isFinite(n)) {
+        warnings.push(`\u0645\u0642\u062F\u0627\u0631 \u0641\u06CC\u0644\u062F \xAB${def.labelFa}\xBB \u0639\u062F\u062F\u06CC \u0646\u0628\u0648\u062F \u0648 \u0646\u0627\u062F\u06CC\u062F\u0647 \u06AF\u0631\u0641\u062A\u0647 \u0634\u062F.`);
+        continue;
+      }
+      fields[key] = Math.max(0, Math.round(n));
+      fieldConfidence[key] = "high";
+      updatedKeys.push(key);
+    } else if (def.type === "number") {
+      const n = parseLooseNumber(strVal);
+      if (n === null || !Number.isFinite(n)) {
+        warnings.push(`\u0645\u0642\u062F\u0627\u0631 \u0641\u06CC\u0644\u062F \xAB${def.labelFa}\xBB \u0639\u062F\u062F\u06CC \u0646\u0628\u0648\u062F \u0648 \u0646\u0627\u062F\u06CC\u062F\u0647 \u06AF\u0631\u0641\u062A\u0647 \u0634\u062F.`);
+        continue;
+      }
+      fields[key] = n;
+      fieldConfidence[key] = "high";
+      updatedKeys.push(key);
+    } else if (def.type === "date") {
+      const iso = strVal === "\u0627\u0645\u0631\u0648\u0632" || strVal.toLowerCase() === "today" ? getTodayIso() : parseFlexibleDateToIso(strVal, calendar);
+      if (!iso) {
+        warnings.push(`\u062A\u0627\u0631\u06CC\u062E \u062A\u0634\u062E\u06CC\u0635\u200C\u062F\u0627\u062F\u0647\u200C\u0634\u062F\u0647 \u0628\u0631\u0627\u06CC \xAB${def.labelFa}\xBB \u0645\u0639\u062A\u0628\u0631 \u0646\u0628\u0648\u062F.`);
+        continue;
+      }
+      fields[key] = iso;
+      fieldConfidence[key] = "high";
+      updatedKeys.push(key);
+    } else if (def.type === "plate") {
+      const plate = extractVehiclePlate(strVal) || strVal;
+      fields[key] = plate;
+      fieldConfidence[key] = /\d{1,2}\s*ایران\s*\d{3}\s*[\u0600-\u06FF]\s*\d{2}/.test(plate) ? "high" : "medium";
+      updatedKeys.push(key);
+    } else {
+      if (Array.isArray(def.options) && def.options.length > 0) {
+        const matched = matchCanonicalOption(strVal, def.options);
+        if (matched.value) {
+          fields[key] = matched.value;
+          fieldConfidence[key] = matched.exact ? "high" : "medium";
+          if (!matched.exact && !def.options.includes(matched.value)) {
+            warnings.push(`\u0645\u0642\u062F\u0627\u0631 \xAB${matched.value}\xBB \u0628\u0631\u0627\u06CC \u0641\u06CC\u0644\u062F \xAB${def.labelFa}\xBB \u062F\u0631 \u0641\u0647\u0631\u0633\u062A \u067E\u06CC\u0634\u0646\u0647\u0627\u062F\u06CC \u0646\u0628\u0648\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.`);
+          }
+          updatedKeys.push(key);
+        }
+      } else {
+        fields[key] = strVal;
+        fieldConfidence[key] = "high";
+        updatedKeys.push(key);
+      }
+    }
+  }
+  return { fields, fieldConfidence, updatedKeys, warnings };
+}
+function mapTextToFormFieldsLocally(rawText, fieldSchema, target = "general", calendar = "jalali") {
+  const transcript = cleanText(rawText);
+  if (!transcript) {
+    return {
+      transcript: "",
+      fields: {},
+      fieldConfidence: {},
+      updatedKeys: [],
+      warnings: ["\u0645\u062A\u0646\u06CC \u0628\u0631\u0627\u06CC \u0646\u06AF\u0627\u0634\u062A \u0628\u0647 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0641\u0631\u0645 \u0648\u0627\u0631\u062F \u0646\u0634\u062F\u0647 \u0627\u0633\u062A."],
+      engine: "local",
+      route: "local"
+    };
+  }
+  const stopLookahead = "(?=\\s*(?:\u0634\u0645\u0627\u0631\u0647\\s*\u067E\u06A9\u06CC\u0646\u06AF|\u067E\u06A9\u06CC\u0646\u06AF\\s*\u0644\u06CC\u0633\u062A|\u067E\u06A9\u06CC\u0646\u06AF|\u062A\u0627\u0645\u06CC\u0646|\u062A\u0623\u0645\u06CC\u0646|\u062F\u0631\u062E\u0648\u0627\u0633\u062A\\s*\u06A9\u0646\u0646\u062F\u0647|\u0645\u062D\u0644\\s*\u0627\u0631\u0633\u0627\u0644|\u0645\u0628\u062F\u0627|\u0645\u0628\u062F\u0623|\u062A\u0627\u0631\u06CC\u062E|\u0631\u06CC\u0644\u06CC\u0632|\u0646\u06AF\u0644\u0647|\u067E\u06A9\u06CC\u062C|\u0646\u0648\u0639\\s*\u0628\u0633\u062A\u0647|\u062A\u0639\u062F\u0627\u062F\\s*\u0628\u0633\u062A\u0647|\u062A\u0639\u062F\u0627\u062F\\s*\u0627\u0642\u0644\u0627\u0645|\u062A\u0639\u062F\u0627\u062F|\u0645\u0642\u062F\u0627\u0631|\u0634\u0631\u062D\\s*\u06A9\u0644\u06CC|\u0634\u0631\u062D\\s*\u06A9\u0627\u0644\u0627|\u0634\u0631\u062D|\u062C\u0632\u06CC\u0631\u0647|\u0633\u06CC\u0633\u062A\u0645|\u0633\u0627\u0628\\s*\u0633\u06CC\u0633\u062A\u0645|\u0648\u0627\u062D\u062F|\u0628\u0627\u0631\u0646\u0627\u0645\u0647|\u0645\u062F\u0644\\s*\u062E\u0648\u062F\u0631\u0648|\u0646\u0648\u0639\\s*\u062E\u0648\u062F\u0631\u0648|\u067E\u0644\u0627\u06A9|\u0634\u0645\u0627\u0631\u0647\\s*\u062E\u0648\u062F\u0631\u0648|\u062E\u0648\u062F\u0631\u0648|\u0631\u0627\u0646\u0646\u062F\u0647|\u06A9\u0631\u0627\u06CC\u0647|\u0628\u0627\u0633\u06A9\u0648\u0644|\u0648\u0632\u0646|\u0637\u0648\u0644|\u0639\u0631\u0636|\u0627\u0631\u062A\u0641\u0627\u0639|\u06A9\u062F\\s*\u06A9\u0627\u0644\u0627|\u0633\u0627\u06CC\u0632|\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647|\u0645\u0648\u0627\u062F|\u0627\u0646\u0642\u0636\u0627|\u062A\u0648\u0644\u06CC\u062F|supplier|origin|dispatch|package|packing|item|qty|quantity|island|system|unit|weight|driver|plate|vehicle|freight|$|\\n|\u060C|,))";
+  const extracted = {};
+  const base = extractEquipmentOffline({
+    target,
+    mode: "text",
+    textData: transcript,
+    calendar
+  });
+  if (target === "general") {
+    const g = base;
+    if (g.packingListNo) extracted.packingListNo = g.packingListNo;
+    if (g.arrivalDate) extracted.arrivalDate = g.arrivalDate;
+    if (g.supplier) extracted.supplier = g.supplier;
+    if (g.dispatchLocation) extracted.dispatchLocation = g.dispatchLocation;
+    if (g.employerEntryMinutesNo) extracted.employerEntryMinutesNo = g.employerEntryMinutesNo;
+    if (g.billOfLadingNo) extracted.billOfLadingNo = g.billOfLadingNo;
+    if (g.vehicleNo) extracted.vehicleNo = g.vehicleNo;
+    if (g.freightCost !== null && g.freightCost !== void 0) extracted.freightCost = g.freightCost;
+    if (g.driverName) extracted.driverName = g.driverName;
+    const requester = extractRegexGroup(transcript, [
+      new RegExp(`(?:\u062F\u0631\u062E\u0648\u0627\u0633\u062A\\s*\u06A9\u0646\u0646\u062F\u0647|\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631|requester|contractor)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+    ]);
+    if (requester) extracted.requester = requester;
+    const releaseNo = extractRegexGroup(transcript, [
+      /(?:شماره\s*ریلیز|ریلیز\s*نوت|ریلیز|release\s*(?:note|no|#)?)\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
+    ]);
+    if (releaseNo) extracted.releaseNo = releaseNo;
+    const vehicleModel = extractRegexGroup(transcript, [
+      new RegExp(`(?:\u0645\u062F\u0644\\s*\u062E\u0648\u062F\u0631\u0648|\u0646\u0648\u0639\\s*\u062E\u0648\u062F\u0631\u0648|\u0648\u0633\u06CC\u0644\u0647\\s*\u0646\u0642\u0644\u06CC\u0647|vehicle\\s*model)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+    ]);
+    if (vehicleModel) extracted.vehicleModel = vehicleModel;
+    const weighbridgeWeight = extractNumberGroup(transcript, [
+      /(?:وزن\s*باسکول(?:\s*سایت)?|باسکول|weighbridge(?:\s*weight)?)\s*[:：=]?\s*([\d,،.]+)/i
+    ]);
+    if (weighbridgeWeight !== null) extracted.weighbridgeWeight = weighbridgeWeight;
+    const pkg0 = g.packages?.[0];
+    if (pkg0) {
+      if (pkg0.packageNo) extracted.packageNo = pkg0.packageNo;
+      if (pkg0.packageType) extracted.packageType = normalizePackageTypeLabel(pkg0.packageType, "fa");
+      if (pkg0.itemCount !== null && pkg0.itemCount !== void 0) extracted.itemCount = pkg0.itemCount;
+      if (pkg0.itemDescription) extracted.itemDescription = pkg0.itemDescription;
+      if (pkg0.island) extracted.island = pkg0.island;
+      if (pkg0.system) extracted.system = pkg0.system;
+      if (pkg0.subSystem) extracted.subSystem = pkg0.subSystem;
+      if (pkg0.unit) extracted.unit = pkg0.unit;
+      if (pkg0.grossWeight !== null && pkg0.grossWeight !== void 0) extracted.grossWeight = pkg0.grossWeight;
+      if (pkg0.netWeight !== null && pkg0.netWeight !== void 0) extracted.netWeight = pkg0.netWeight;
+      if (pkg0.lengthCm !== null && pkg0.lengthCm !== void 0) extracted.lengthCm = pkg0.lengthCm;
+      if (pkg0.widthCm !== null && pkg0.widthCm !== void 0) extracted.widthCm = pkg0.widthCm;
+      if (pkg0.heightCm !== null && pkg0.heightCm !== void 0) extracted.heightCm = pkg0.heightCm;
+    }
+  } else {
+    const d = base;
+    if (d.shipmentNo) extracted.shipmentNo = d.shipmentNo;
+    if (d.packageNo) extracted.packageNo = d.packageNo;
+    if (d.arrivalDate) extracted.arrivalDate = d.arrivalDate;
+    if (d.supplier) extracted.supplier = d.supplier;
+    if (d.origin) extracted.origin = d.origin;
+    if (d.island) extracted.island = d.island;
+    if (d.system) extracted.system = d.system;
+    if (d.subSystem) extracted.subSystem = d.subSystem;
+    if (d.unit) extracted.unit = d.unit;
+    const it0 = d.items?.[0];
+    if (it0) {
+      if (it0.itemNo) extracted.itemNo = it0.itemNo;
+      if (it0.description) extracted.description = it0.description;
+      if (it0.generalDescription) extracted.generalDescription = it0.generalDescription;
+      if (it0.itemCode) extracted.itemCode = it0.itemCode;
+      if (it0.size) extracted.size = it0.size;
+      if (it0.packingQty !== null && it0.packingQty !== void 0) extracted.packingQty = it0.packingQty;
+      if (it0.countingUnit) extracted.countingUnit = it0.countingUnit;
+      if (it0.itemCategory) extracted.itemCategory = it0.itemCategory;
+      if (it0.chemicalType) extracted.chemicalType = it0.chemicalType;
+    }
+  }
+  for (const field of fieldSchema) {
+    if (extracted[field.key] !== void 0) continue;
+    const escapedFa = field.labelFa.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+    const patterns = [
+      new RegExp(`${escapedFa}\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+    ];
+    if (field.labelEn) {
+      const escapedEn = field.labelEn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
+      patterns.push(new RegExp(`${escapedEn}\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i"));
+    }
+    const found = extractRegexGroup(transcript, patterns);
+    if (found) extracted[field.key] = found;
+  }
+  const normalized = validateAndNormalizeTextFieldValues(extracted, fieldSchema, calendar);
+  if (normalized.updatedKeys.length === 0) {
+    normalized.warnings.push(
+      "\u0641\u06CC\u0644\u062F \u0645\u0634\u062E\u0635\u06CC \u0627\u0632 \u0645\u062A\u0646 \u062F\u0633\u062A\u0648\u0631 \u062A\u0634\u062E\u06CC\u0635 \u062F\u0627\u062F\u0647 \u0646\u0634\u062F. \u0646\u0645\u0648\u0646\u0647: \xAB\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF PL-4020 \u062A\u0627\u0645\u06CC\u0646\u200C\u06A9\u0646\u0646\u062F\u0647 \u0632\u06CC\u0645\u0646\u0633 \u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644 \u062A\u0647\u0631\u0627\u0646\xBB."
+    );
+  }
+  return {
+    transcript,
+    fields: normalized.fields,
+    fieldConfidence: normalized.fieldConfidence,
+    updatedKeys: normalized.updatedKeys,
+    warnings: normalized.warnings,
+    engine: "local",
+    route: "local"
+  };
+}
+function tryTabularParse(text, target, calendar) {
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  if (lines.length < 2) return null;
+  const isTsv = lines[0].includes("	") && lines[1].includes("	");
+  const isCsv = lines[0].includes(",") && lines[1].includes(",");
+  if (!isTsv && !isCsv) return null;
+  const matrix = isTsv ? lines.map((l) => l.split("	").map((c) => c.trim())) : parseCsvMatrix(text);
+  if (matrix.length < 2) return null;
+  if (target === "general") {
+    const parsed2 = parseGeneralCsv(matrix, calendar, "smart-offline");
+    if (parsed2.rows.length > 0) {
+      const first = parsed2.rows[0];
+      const header = {
+        packingListNo: first.packingListNo,
+        arrivalDate: first.arrivalDate,
+        releaseNo: first.releaseNo,
+        releaseDate: first.releaseDate,
+        supplier: first.supplier,
+        dispatchLocation: first.dispatchLocation,
+        employerEntryMinutesNo: first.employerEntryMinutesNo,
+        mapnaEntryMinutesNo: first.mapnaEntryMinutesNo,
+        billOfLadingNo: first.billOfLadingNo,
+        vehicleNo: first.vehicleNo,
+        weighbridgeWeight: first.weighbridgeWeight,
+        freightCost: first.freightCost,
+        opiInvitationNo: first.opiInvitationNo,
+        opiInvitationDate: first.opiInvitationDate,
+        driverName: first.driverName,
+        island: first.island,
+        system: first.system,
+        subSystem: first.subSystem,
+        unit: first.unit
+      };
+      return {
+        summary: `\u0627\u0633\u062A\u062E\u0631\u0627\u062C ${parsed2.rows.length} \u0646\u06AF\u0644\u0647 \u0627\u0632 \u0641\u0627\u06CC\u0644 \u062C\u062F\u0648\u0644\u06CC`,
+        ...header,
+        header,
+        packages: parsed2.rows.map((r) => ({
+          packageNo: r.packageNo,
+          packageType: r.packageType,
+          itemCount: r.itemCount,
+          itemDescription: r.itemDescription,
+          island: r.island,
+          system: r.system,
+          subSystem: r.subSystem,
+          unit: r.unit,
+          grossWeight: r.grossWeight,
+          netWeight: r.netWeight,
+          lengthCm: r.lengthCm,
+          widthCm: r.widthCm,
+          heightCm: r.heightCm
+        })),
+        engine: "local",
+        route: "spreadsheet_standard",
+        offlineFallback: true
+      };
+    }
+    const localMap2 = inferSpreadsheetColumnMappingLocally(matrix, "general");
+    if (Object.keys(localMap2.columnMap).length >= 2) {
+      return applyColumnMappingToMatrix(matrix, localMap2, "general", {
+        calendar,
+        engine: "local",
+        route: "spreadsheet_hybrid"
+      });
+    }
+    return null;
+  }
+  const parsed = parseDetailedCsv(matrix, calendar, "smart-offline");
+  if (parsed.rows.length > 0) {
+    const first = parsed.rows[0];
+    return {
+      summary: `\u0627\u0633\u062A\u062E\u0631\u0627\u062C ${parsed.rows.length} \u0642\u0644\u0645 \u0627\u0632 \u0641\u0627\u06CC\u0644 \u062C\u062F\u0648\u0644\u06CC`,
+      shipmentNo: first.shipmentNo,
+      packageNo: first.packageNo,
+      arrivalDate: first.arrivalDate,
+      supplier: first.supplier,
+      origin: first.origin,
+      island: first.island,
+      system: first.system,
+      subSystem: first.subSystem,
+      unit: first.unit,
+      storageLocation: first.storageLocation,
+      receiver: first.receiver,
+      items: parsed.rows.map((r) => {
+        const inferred = !r.itemCategory ? inferItemClassification(r.description, r.notes, r.generalDescription) : { itemCategory: r.itemCategory, chemicalType: "" };
+        const finalCategory = r.itemCategory || inferred.itemCategory;
+        return {
+          itemNo: r.itemNo,
+          description: r.description,
+          generalDescription: r.generalDescription || inferGeneralDescription(r.description),
+          itemCode: r.itemCode,
+          size: r.size,
+          packingQty: r.packingQty,
+          countingUnit: normalizeCountingUnitToFa(r.countingUnit) || "\u0639\u062F\u062F",
+          itemCategory: finalCategory,
+          chemicalType: r.chemicalType || (finalCategory === "chemicals" ? inferred.chemicalType : ""),
+          productionDate: r.productionDate || "",
+          expirationDate: r.expirationDate || "",
+          notes: r.notes
+        };
+      }),
+      engine: "local",
+      route: "spreadsheet_standard",
+      offlineFallback: true
+    };
+  }
+  const localMap = inferSpreadsheetColumnMappingLocally(matrix, "detailed");
+  if (Object.keys(localMap.columnMap).length >= 2) {
+    return applyColumnMappingToMatrix(matrix, localMap, "detailed", {
+      calendar,
+      engine: "local",
+      route: "spreadsheet_hybrid"
+    });
+  }
+  return null;
+}
+function extractEquipmentOffline(params) {
+  const calendar = params.calendar || "jalali";
+  const combinedRaw = [
+    params.textData || "",
+    params.base64Data ? decodeBase64ToText(params.base64Data, params.mimeType) : ""
+  ].filter(Boolean).join("\n");
+  const tabular = tryTabularParse(combinedRaw, params.target, calendar);
+  if (tabular) return tabular;
+  const text = cleanText(combinedRaw);
+  const stopLookahead = "(?=\\s*(?:\u062A\u0627\u0645\u06CC\u0646|\u062A\u0623\u0645\u06CC\u0646|\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644|\u0645\u0628\u062F\u0627|\u0645\u0628\u062F\u0623|\u062A\u0627\u0631\u06CC\u062E|\u0646\u06AF\u0644\u0647|\u067E\u06A9\u06CC\u062C|\u0646\u0648\u0639 \u0628\u0633\u062A\u0647|\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645|\u062A\u0639\u062F\u0627\u062F|\u0645\u0642\u062F\u0627\u0631|\u0634\u0631\u062D \u06A9\u0644\u06CC|\u0634\u0631\u062D|\u062C\u0632\u06CC\u0631\u0647|\u0633\u06CC\u0633\u062A\u0645|\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645|\u0648\u0627\u062D\u062F|\u0628\u0627\u0631\u0646\u0627\u0645\u0647|\u067E\u0644\u0627\u06A9|\u062E\u0648\u062F\u0631\u0648|\u0631\u0627\u0646\u0646\u062F\u0647|\u06A9\u0631\u0627\u06CC\u0647|\u0648\u0632\u0646|\u0637\u0648\u0644|\u0639\u0631\u0636|\u0627\u0631\u062A\u0641\u0627\u0639|\u06A9\u062F \u06A9\u0627\u0644\u0627|\u0633\u0627\u06CC\u0632|\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647|\u0645\u0648\u0627\u062F|\u0627\u0646\u0642\u0636\u0627|\u062A\u0648\u0644\u06CC\u062F|supplier|origin|dispatch|package|packing|item|qty|quantity|island|system|unit|weight|$|\\n|\u060C|,))";
+  const packingListNo = extractRegexGroup(text, [
+    new RegExp(
+      `(?:\u0634\u0645\u0627\u0631\u0647\\s*)?(?:\u067E\u06A9\u06CC\u0646\u06AF\\s*\u0644\u06CC\u0633\u062A|\u067E\u06A9\u06CC\u0646\u06AF|\u0645\u062D\u0645\u0648\u0644\u0647|packing\\s*list(?:\\s*no)?|shipment(?:\\s*no)?|pl)\\s*[:\uFF1A=#]?\\s*([A-Za-z0-9_/-]+)`,
+      "i"
+    )
+  ]);
+  const packageNo = extractRegexGroup(text, [
+    new RegExp(`(?:\u0634\u0645\u0627\u0631\u0647\\s*)?(?:\u0646\u06AF\u0644\u0647|\u0628\u0633\u062A\u0647|package\\s*(?:no|#)?|pkg)\\s*[:\uFF1A=#]?\\s*([A-Za-z0-9_/-]+)`, "i")
+  ]);
+  const supplier = extractRegexGroup(text, [
+    new RegExp(`(?:\u062A\u0627\u0645\u06CC\u0646\\s*\u06A9\u0646\u0646\u062F\u0647|\u062A\u0623\u0645\u06CC\u0646\\s*\u06A9\u0646\u0646\u062F\u0647|\u0641\u0631\u0648\u0634\u0646\u062F\u0647|supplier|vendor)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const dispatchLocation = extractRegexGroup(text, [
+    new RegExp(`(?:\u0645\u062D\u0644\\s*\u0627\u0631\u0633\u0627\u0644|\u0645\u0628\u062F\u0627|\u0645\u0628\u062F\u0623|\u0634\u0647\u0631\\s*\u0627\u0631\u0633\u0627\u0644|dispatch(?:\\s*location)?|origin|from)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const arrivalDate = detectDateInText(text, calendar);
+  const island = extractRegexGroup(text, [
+    new RegExp(`(?:\u062C\u0632\u06CC\u0631\u0647|island)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const subSystem = extractRegexGroup(text, [
+    new RegExp(`(?:\u0633\u0627\u0628\\s*\u0633\u06CC\u0633\u062A\u0645|sub\\s*-?\\s*system)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const system = extractRegexGroup(text, [
+    new RegExp(`(?:\u0633\u06CC\u0633\u062A\u0645|system)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const unit = extractRegexGroup(text, [
+    new RegExp(`(?:\u0648\u0627\u062D\u062F\\s*\u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC|\u0648\u0627\u062D\u062F|unit)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  if (params.target === "general") {
+    const packageType = extractRegexGroup(text, [
+      new RegExp(`(?:\u0646\u0648\u0639\\s*\u0628\u0633\u062A\u0647\\s*\u0628\u0646\u062F\u06CC|\u0628\u0633\u062A\u0647\\s*\u0628\u0646\u062F\u06CC|package\\s*type)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+    ]);
+    const itemCount = extractNumberGroup(text, [
+      /(?:تعداد\s*اقلام\s*نگله|تعداد\s*اقلام|item\s*count)\s*[:：=]?\s*([\d,،.]+)/i
+    ]);
+    const itemDescription = extractRegexGroup(text, [
+      new RegExp(`(?:\u0634\u0631\u062D\\s*\u06A9\u0627\u0644\u0627|\u062A\u0648\u0636\u06CC\u062D\\s*\u06A9\u0627\u0644\u0627|\u06A9\u0627\u0644\u0627|description)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+    ]);
+    const grossWeight = extractNumberGroup(text, [
+      /(?:وزن\s*(?:پکینگ\s*)?ناخالص|gross(?:\s*weight)?)\s*[:：=]?\s*([\d,،.]+)/i
+    ]);
+    const netWeight = extractNumberGroup(text, [
+      /(?:وزن\s*(?:پکینگ\s*)?خالص|net(?:\s*weight)?)\s*[:：=]?\s*([\d,،.]+)/i
+    ]);
+    const lengthCm = extractNumberGroup(text, [/(?:طول|length)\s*[:：=]?\s*([\d.]+)/i]);
+    const widthCm = extractNumberGroup(text, [/(?:عرض|width)\s*[:：=]?\s*([\d.]+)/i]);
+    const heightCm = extractNumberGroup(text, [/(?:ارتفاع|height)\s*[:：=]?\s*([\d.]+)/i]);
+    const employerEntryMinutesNo = extractRegexGroup(text, [
+      /(?:صورتجلسه(?:\s*ورود)?\s*کارفرما|employer\s*minutes(?:\s*no)?)\s*[:：=]?\s*(\d+)/i
+    ]);
+    const mapnaEntryMinutesNo = extractRegexGroup(text, [
+      /(?:صورتجلسه(?:\s*ورود)?\s*مپنا|mapna\s*minutes(?:\s*no)?)\s*[:：=]?\s*(\d+)/i
+    ]);
+    const billOfLadingNo = extractRegexGroup(text, [
+      /(?:شماره\s*بارنامه|بارنامه|waybill|bl)\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
+    ]);
+    const vehicleNo = extractVehiclePlate(text);
+    const freightCost = extractNumberGroup(text, [
+      /(?:مبلغ\s*کرایه\s*حمل|کرایه\s*حمل|freight(?:\s*cost)?)\s*[:：=]?\s*([\d,،٬]+)/i
+    ]);
+    const driverName = extractRegexGroup(text, [
+      new RegExp(`(?:\u0646\u0627\u0645\\s*\u0631\u0627\u0646\u0646\u062F\u0647|\u0631\u0627\u0646\u0646\u062F\u0647|driver)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+    ]);
+    const header = {
+      packingListNo,
+      arrivalDate,
+      supplier,
+      dispatchLocation,
+      employerEntryMinutesNo,
+      mapnaEntryMinutesNo,
+      billOfLadingNo,
+      vehicleNo,
+      freightCost,
+      driverName,
+      island,
+      system,
+      subSystem,
+      unit
+    };
+    const pkgLine = {
+      packageNo: packageNo || (packingListNo ? "1" : ""),
+      packageType,
+      itemCount,
+      itemDescription: itemDescription || (!packingListNo && text.length < 180 ? text : ""),
+      island,
+      system,
+      subSystem,
+      unit,
+      grossWeight,
+      netWeight,
+      lengthCm,
+      widthCm,
+      heightCm,
+      confidence: {
+        packageNo: packageNo ? "high" : "medium",
+        itemDescription: itemDescription ? "high" : "low",
+        packageType: packageType ? "high" : "low"
+      }
+    };
+    return {
+      summary: "\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0622\u0641\u0644\u0627\u06CC\u0646 \u0645\u0634\u062E\u0635\u0627\u062A \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A (\u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0641\u06CC\u0644\u062F\u0647\u0627 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u0648 \u062A\u06A9\u0645\u06CC\u0644 \u06A9\u0646\u06CC\u062F)",
+      transcript: params.mode === "text" ? text : void 0,
+      ...header,
+      header,
+      packages: [pkgLine],
+      engine: "local",
+      route: "local",
+      offlineFallback: true
+    };
+  }
+  const itemNo = extractRegexGroup(text, [
+    /(?:شماره\s*آیتم|آیتم|ردیف\s*آیتم|item\s*(?:no|#))\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
+  ]) || "1";
+  const description = extractRegexGroup(text, [
+    new RegExp(`(?:\u0634\u0631\u062D\\s*\u06A9\u0627\u0644\u0627|\u0634\u0631\u062D\\s*\u062F\u0642\u06CC\u0642|\u0634\u0631\u062D|description)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const generalDescription = extractRegexGroup(text, [
+    new RegExp(`(?:\u0634\u0631\u062D\\s*\u06A9\u0644\u06CC|general\\s*description)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]) || inferGeneralDescription(description);
+  const itemCode = extractRegexGroup(text, [
+    /(?:کد\s*کالا|item\s*code|tag(?:\s*no)?)\s*[:：=#]?\s*([A-Za-z0-9_./-]+)/i
+  ]);
+  const size = extractRegexGroup(text, [
+    new RegExp(`(?:\u0633\u0627\u06CC\u0632|\u0627\u0628\u0639\u0627\u062F|size)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const packingQty = extractNumberGroup(text, [
+    /(?:مقدار\s*پکینگ|تعداد|مقدار|qty|quantity)\s*[:：=]?\s*([\d,،.]+)/i
+  ]);
+  const countingUnit = normalizeCountingUnitToFa(
+    extractRegexGroup(text, [
+      /(?:واحد\s*شمارش|uom|counting\s*unit)\s*[:：=]?\s*([A-Za-z\u0600-\u06FF]+)/i
+    ])
+  ) || "\u0639\u062F\u062F";
+  let itemCategory = "";
+  if (/ماده\s*شیمیایی|مواد\s*شیمیایی|chemical/i.test(text)) itemCategory = "chemicals";
+  else if (/ابزار\s*(?:های\s*)?مخصوص|special\s*tool/i.test(text)) itemCategory = "special_tools";
+  else if (/لوازم\s*یدکی|قطعه\s*یدکی|spare\s*part/i.test(text)) itemCategory = "spare_parts";
+  const rawChemicalType = extractRegexGroup(text, [
+    new RegExp(`(?:\u0646\u0648\u0639\\s*\u0645\u0627\u062F\u0647\\s*\u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC|\u0645\u0627\u062F\u0647\\s*\u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC|chemical\\s*type)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
+  ]);
+  const inferredCls = !itemCategory ? inferItemClassification(description || text, "", generalDescription) : { itemCategory, chemicalType: "" };
+  itemCategory = itemCategory || (rawChemicalType ? "chemicals" : inferredCls.itemCategory);
+  const chemicalType = rawChemicalType || (itemCategory === "chemicals" ? inferredCls.chemicalType : "");
+  const prodRaw = extractRegexGroup(text, [
+    /(?:تاریخ\s*تولید|production\s*date|mfg)\s*[:：=]?\s*([0-9\u06F0-\u06F9]{2,4}[./-][0-9\u06F0-\u06F9]{1,2}[./-][0-9\u06F0-\u06F9]{1,2})/i
+  ]);
+  const expRaw = extractRegexGroup(text, [
+    /(?:تاریخ\s*انقضا(?:ء)?|انقضا(?:ء)?|exp(?:iration)?(?:\s*date)?)\s*[:：=]?\s*([0-9\u06F0-\u06F9]{2,4}[./-][0-9\u06F0-\u06F9]{1,2}[./-][0-9\u06F0-\u06F9]{1,2})/i
+  ]);
+  return {
+    summary: "\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0622\u0641\u0644\u0627\u06CC\u0646 \u0627\u0642\u0644\u0627\u0645 \u062A\u062C\u0647\u06CC\u0632 (\u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0646\u0627\u0642\u0635 \u0631\u0627 \u062A\u06A9\u0645\u06CC\u0644 \u06A9\u0646\u06CC\u062F)",
+    transcript: params.mode === "text" ? text : void 0,
+    shipmentNo: packingListNo,
+    packageNo,
+    arrivalDate,
+    supplier,
+    origin: dispatchLocation,
+    island,
+    system,
+    subSystem,
+    unit,
+    items: [
+      {
+        itemNo,
+        description: description || (!packingListNo && text.length < 180 ? text : ""),
+        generalDescription,
+        itemCode,
+        size,
+        packingQty,
+        countingUnit,
+        itemCategory,
+        chemicalType,
+        productionDate: prodRaw ? parseFlexibleDateToIso(prodRaw, calendar) : "",
+        expirationDate: expRaw ? parseFlexibleDateToIso(expRaw, calendar) : "",
+        confidence: {
+          description: description ? "high" : "low",
+          packingQty: packingQty !== null ? "high" : "low"
+        }
+      }
+    ],
+    engine: "local",
+    route: "local",
+    offlineFallback: true
+  };
+}
+
+// src/shared/visualSearch.ts
+var VISUAL_SEARCH_MAX_BATCH = 5;
+var VISUAL_SEARCH_MAX_IMAGE_BYTES = 4 * 1024 * 1024;
+var VISUAL_SEARCH_MAX_TOTAL_BYTES = 12 * 1024 * 1024;
+var VISUAL_SEARCH_BATCH_DELAY_MS = 650;
+var VISUAL_SEARCH_VERIFY_TOP_K = 3;
+var VISUAL_SEARCH_MAX_VERIFY_BYTES = 2 * 1024 * 1024;
+var VISUAL_SEARCH_ALLOWED_MIMES = /* @__PURE__ */ new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/png",
+  "image/webp"
+]);
+var PERSIAN_DIGITS = "\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9";
+var ARABIC_DIGITS = "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669";
+function normalizeSearchText(raw) {
+  let out = String(raw || "").toLowerCase();
+  for (let i = 0; i < 10; i += 1) {
+    out = out.replaceAll(PERSIAN_DIGITS[i], String(i)).replaceAll(ARABIC_DIGITS[i], String(i));
+  }
+  return out.replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/[\u200c\u200f\u200e]/g, " ").replace(/\s+/g, " ").trim();
+}
+var BILINGUAL_SYNONYM_GROUPS = [
+  ["valve", "\u0634\u06CC\u0631", "\u0634\u06CC\u0631\u0622\u0644\u0627\u062A", "\u0648\u0644\u0648", "control valve", "gate valve", "ball valve", "check valve"],
+  ["pipe", "piping", "\u0644\u0648\u0644\u0647", "\u067E\u0627\u06CC\u067E", "tube", "\u062A\u06CC\u0648\u0628"],
+  ["cable", "wire", "\u06A9\u0627\u0628\u0644", "\u0633\u06CC\u0645", "\u06A9\u0627\u0628\u0644 \u0628\u0631\u0642", "\u06A9\u0627\u0628\u0644 \u0627\u0628\u0632\u0627\u0631\u062F\u0642\u06CC\u0642"],
+  ["pump", "\u067E\u0645\u067E", "\u062A\u0644\u0645\u0628\u0647"],
+  ["flange", "\u0641\u0644\u0646\u062C", "\u0641\u0644\u0646\u0686"],
+  ["gasket", "\u0648\u0627\u0634\u0631", "\u06AF\u0633\u06A9\u062A", "o-ring", "\u0627\u0648\u0631\u06CC\u0646\u06AF", "seal", "\u0622\u0628 \u0628\u0646\u062F", "\u0622\u0628\u200C\u0628\u0646\u062F"],
+  ["bolt", "nut", "screw", "stud", "\u067E\u06CC\u0686", "\u0645\u0647\u0631\u0647", "\u0627\u0633\u062A\u0627\u062F\u0628\u0648\u0644\u062A"],
+  ["motor", "\u0627\u0644\u06A9\u062A\u0631\u0648\u0645\u0648\u062A\u0648\u0631", "\u0645\u0648\u062A\u0648\u0631", "actuator", "\u0627\u06A9\u0686\u0648\u06CC\u062A\u0648\u0631"],
+  ["bearing", "\u0628\u0644\u0628\u0631\u06CC\u0646\u06AF", "\u0631\u0648\u0644\u0628\u0631\u06CC\u0646\u06AF", "\u06CC\u0627\u062A\u0627\u0642\u0627\u0646"],
+  ["filter", "\u0641\u06CC\u0644\u062A\u0631", "\u0635\u0627\u0641\u06CC", "strainer", "\u0627\u0633\u062A\u0631\u06CC\u0646\u0631"],
+  ["gauge", "manometer", "\u06AF\u06CC\u062C", "\u0645\u0627\u0646\u0648\u0645\u062A\u0631", "\u0641\u0634\u0627\u0631\u0633\u0646\u062C", "thermometer", "\u062F\u0645\u0627\u0633\u0646\u062C"],
+  ["transmitter", "sensor", "\u062A\u0631\u0627\u0646\u0633\u0645\u06CC\u062A\u0631", "\u0633\u0646\u0633\u0648\u0631", "\u0627\u0628\u0632\u0627\u0631 \u062F\u0642\u06CC\u0642", "\u0627\u0628\u0632\u0627\u0631\u062F\u0642\u06CC\u0642", "instrument"],
+  ["breaker", "contactor", "relay", "switch", "\u0628\u0631\u06CC\u06A9\u0631", "\u06A9\u0646\u062A\u0627\u06A9\u062A\u0648\u0631", "\u0631\u0644\u0647", "\u06A9\u0644\u06CC\u062F", "\u0628\u0631\u0642", "electrical"],
+  ["transformer", "\u062A\u0631\u0627\u0646\u0633", "\u062A\u0631\u0627\u0646\u0633\u0641\u0648\u0631\u0645\u0627\u062A\u0648\u0631"],
+  ["elbow", "tee", "reducer", "fitting", "\u0632\u0627\u0646\u0648\u06CC\u06CC", "\u0632\u0627\u0646\u0648", "\u0633\u0647\u200C\u0631\u0627\u0647\u06CC", "\u062A\u0628\u062F\u06CC\u0644", "\u0627\u062A\u0635\u0627\u0644\u0627\u062A"],
+  ["steel", "carbon steel", "stainless", "\u0641\u0648\u0644\u0627\u062F", "\u0627\u0633\u062A\u06CC\u0644", "\u0622\u0647\u0646", "\u0641\u0644\u0632", "\u0641\u0644\u0632\u06CC"],
+  ["copper", "\u0645\u0633", "\u0645\u0633\u06CC", "brass", "\u0628\u0631\u0646\u062C", "\u0628\u0631\u0646\u062C\u06CC"],
+  ["rubber", "\u0644\u0627\u0633\u062A\u06CC\u06A9", "\u0644\u0627\u0633\u062A\u06CC\u06A9\u06CC", "pvc", "plastic", "\u067E\u0644\u0627\u0633\u062A\u06CC\u06A9", "\u067E\u0644\u06CC\u0645\u0631\u06CC"],
+  ["wooden", "wood", "crate", "box", "\u0635\u0646\u062F\u0648\u0642", "\u0635\u0646\u062F\u0648\u0642 \u0686\u0648\u0628\u06CC", "\u0686\u0648\u0628\u06CC", "\u067E\u0627\u0644\u062A", "pallet", "\u06A9\u0627\u0631\u062A\u0646", "carton"],
+  ["chemical", "oil", "grease", "paint", "resin", "\u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", "\u0631\u0648\u063A\u0646", "\u06AF\u0631\u06CC\u0633", "\u0631\u0646\u06AF", "\u0631\u0632\u06CC\u0646", "\u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC"]
+];
+var STOP_WORDS = /* @__PURE__ */ new Set([
+  "the",
+  "and",
+  "for",
+  "with",
+  "from",
+  "this",
+  "that",
+  "item",
+  "part",
+  "type",
+  "size",
+  "pcs",
+  "unit",
+  "set",
+  "box",
+  "image",
+  "photo",
+  "\u0627\u06CC\u0646",
+  "\u0647\u0627\u06CC",
+  "\u0628\u0631\u0627\u06CC",
+  "\u0639\u062F\u062F",
+  "\u062F\u0633\u062A\u06AF\u0627\u0647",
+  "\u0642\u0644\u0645",
+  "\u062A\u062C\u0647\u06CC\u0632",
+  "\u0642\u0637\u0639\u0647",
+  "\u062A\u0635\u0648\u06CC\u0631",
+  "\u0639\u06A9\u0633"
+]);
+function expandBilingualTerms(rawTerms) {
+  const expanded = /* @__PURE__ */ new Set();
+  for (const t of rawTerms) {
+    const norm = normalizeSearchText(t);
+    if (norm.length < 2 || STOP_WORDS.has(norm)) continue;
+    expanded.add(norm);
+    for (const group of BILINGUAL_SYNONYM_GROUPS) {
+      const normalizedGroup = group.map(normalizeSearchText);
+      if (normalizedGroup.some((g) => g === norm || norm.length >= 4 && g.includes(norm))) {
+        for (const syn of normalizedGroup) {
+          if (syn.length >= 2) expanded.add(syn);
+        }
+      }
+    }
+  }
+  return Array.from(expanded);
+}
+function tokenizeTermString(raw) {
+  const norm = normalizeSearchText(raw);
+  if (!norm) return [];
+  const parts = norm.split(/[\s,;:|/\\()[\]{}]+/).filter((w) => w.length >= 2 && !STOP_WORDS.has(w));
+  return Array.from(new Set(parts));
+}
+function cleanStringArray(val, maxItems = 20) {
+  if (!Array.isArray(val)) {
+    if (typeof val === "string" && val.trim()) {
+      return val.split(/[,;\n]+/).map((s) => s.trim()).filter((s) => s.length >= 2).slice(0, maxItems);
+    }
+    return [];
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of val) {
+    const s = String(item || "").trim();
+    const key = normalizeSearchText(s);
+    if (s.length >= 2 && !seen.has(key)) {
+      seen.add(key);
+      out.push(s.slice(0, 120));
+      if (out.length >= maxItems) break;
+    }
+  }
+  return out;
+}
+function validateVisualSearchRequest(body) {
+  const manualKeywords = typeof body?.manualKeywords === "string" ? body.manualKeywords.trim().slice(0, 500) : "";
+  const onlyWithImages = Boolean(body?.onlyWithImages);
+  const enableVisualVerify = body?.enableVisualVerify !== false;
+  const rawMax = Number(body?.maxResults);
+  const maxResults = Number.isFinite(rawMax) ? Math.max(1, Math.min(30, Math.round(rawMax))) : 12;
+  const rawImages = Array.isArray(body?.images) ? body.images : [];
+  if (rawImages.length === 0 && !manualKeywords) {
+    return {
+      ok: false,
+      status: 400,
+      code: "VISUAL_SEARCH_EMPTY",
+      errorFa: "\u062D\u062F\u0627\u0642\u0644 \u06CC\u06A9 \u062A\u0635\u0648\u06CC\u0631 \u062A\u062C\u0647\u06CC\u0632 \u06CC\u0627 \u06A9\u0644\u06CC\u062F\u0648\u0627\u0698\u0647 \u0628\u0631\u0627\u06CC \u062C\u0633\u062A\u062C\u0648\u06CC \u062A\u0635\u0648\u06CC\u0631\u06CC \u0648\u0627\u0631\u062F \u06A9\u0646\u06CC\u062F.",
+      errorEn: "Provide at least one equipment photo or keyword for visual search."
+    };
+  }
+  if (rawImages.length > VISUAL_SEARCH_MAX_BATCH) {
+    return {
+      ok: false,
+      status: 413,
+      code: "VISUAL_BATCH_TOO_LARGE",
+      errorFa: `\u062D\u062F\u0627\u06A9\u062B\u0631 ${VISUAL_SEARCH_MAX_BATCH} \u062A\u0635\u0648\u06CC\u0631 \u062F\u0631 \u0647\u0631 \u062C\u0633\u062A\u062C\u0648\u06CC \u062F\u0633\u062A\u0647\u200C\u0627\u06CC \u0645\u062C\u0627\u0632 \u0627\u0633\u062A.`,
+      errorEn: `A maximum of ${VISUAL_SEARCH_MAX_BATCH} images per batch search is allowed.`
+    };
+  }
+  const normalizedImages = [];
+  let totalBytes = 0;
+  for (let i = 0; i < rawImages.length; i += 1) {
+    const item = rawImages[i];
+    const cleanMime = normalizeMimeType(item?.mimeType);
+    if (!cleanMime || !VISUAL_SEARCH_ALLOWED_MIMES.has(cleanMime)) {
+      return {
+        ok: false,
+        status: 415,
+        code: "VISUAL_UNSUPPORTED_MIME",
+        errorFa: `\u0641\u0631\u0645\u062A \u062A\u0635\u0648\u06CC\u0631 \u0634\u0645\u0627\u0631\u0647 ${i + 1} (\xAB${cleanMime || "\u0646\u0627\u0645\u0634\u062E\u0635"}\xBB) \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A. \u0641\u0631\u0645\u062A\u200C\u0647\u0627\u06CC \u0645\u062C\u0627\u0632: JPEG\u060C PNG \u0648 WEBP.`,
+        errorEn: `Unsupported image MIME type "${cleanMime || "unknown"}" at index ${i + 1}. Allowed: image/jpeg, image/png, image/webp.`
+      };
+    }
+    const cleanB64 = stripBase64DataUrl(item?.base64Data || "");
+    if (!cleanB64) {
+      return {
+        ok: false,
+        status: 400,
+        code: "VISUAL_EMPTY_IMAGE",
+        errorFa: `\u062F\u0627\u062F\u0647 \u062A\u0635\u0648\u06CC\u0631 \u0634\u0645\u0627\u0631\u0647 ${i + 1} \u062E\u0627\u0644\u06CC \u0627\u0633\u062A.`,
+        errorEn: `Image payload at index ${i + 1} is empty.`
+      };
+    }
+    const byteSize = estimateBase64ByteSize(cleanB64);
+    if (byteSize > VISUAL_SEARCH_MAX_IMAGE_BYTES) {
+      const mb = Math.round(VISUAL_SEARCH_MAX_IMAGE_BYTES / (1024 * 1024));
+      return {
+        ok: false,
+        status: 413,
+        code: "VISUAL_IMAGE_TOO_LARGE",
+        errorFa: `\u062D\u062C\u0645 \u062A\u0635\u0648\u06CC\u0631 \u0634\u0645\u0627\u0631\u0647 ${i + 1} \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 (${mb} \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A) \u0627\u0633\u062A.`,
+        errorEn: `Image ${i + 1} exceeds the ${mb} MB per-image size limit.`
+      };
+    }
+    totalBytes += byteSize;
+    if (totalBytes > VISUAL_SEARCH_MAX_TOTAL_BYTES) {
+      const totalMb = Math.round(VISUAL_SEARCH_MAX_TOTAL_BYTES / (1024 * 1024));
+      return {
+        ok: false,
+        status: 413,
+        code: "VISUAL_PAYLOAD_TOO_LARGE",
+        errorFa: `\u0645\u062C\u0645\u0648\u0639 \u062D\u062C\u0645 \u062A\u0635\u0627\u0648\u06CC\u0631 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 (${totalMb} \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A) \u0627\u0633\u062A.`,
+        errorEn: `Combined image payload exceeds the ${totalMb} MB batch limit.`
+      };
+    }
+    normalizedImages.push({
+      id: typeof item?.id === "string" && item.id.trim() ? item.id.trim().slice(0, 64) : `img-${i + 1}`,
+      fileName: typeof item?.fileName === "string" && item.fileName.trim() ? item.fileName.trim().slice(0, 120) : `photo-${i + 1}.jpg`,
+      mimeType: cleanMime === "image/jpg" ? "image/jpeg" : cleanMime,
+      base64Data: cleanB64,
+      byteSize
+    });
+  }
+  return {
+    ok: true,
+    mode: normalizedImages.length > 1 ? "batch" : "single",
+    images: normalizedImages,
+    manualKeywords,
+    onlyWithImages,
+    enableVisualVerify,
+    maxResults,
+    totalBytes
+  };
+}
+function normalizeVisualFeatures(raw, extraManualKeywords = "") {
+  const obj = raw && typeof raw === "object" ? raw : {};
+  const partNumbers = cleanStringArray(
+    obj.partNumbers ?? obj.part_numbers ?? obj.tags ?? obj.tagNumbers ?? obj.partNo,
+    15
+  );
+  const serialNumbers = cleanStringArray(
+    obj.serialNumbers ?? obj.serial_numbers ?? obj.serials,
+    10
+  );
+  const printedText = cleanStringArray(
+    obj.printedText ?? obj.printed_text ?? obj.ocrText ?? obj.labels,
+    20
+  );
+  const category = String(obj.category ?? obj.equipmentCategory ?? "").trim().slice(0, 80);
+  const material = String(obj.material ?? "").trim().slice(0, 80);
+  const color = String(obj.color ?? "").trim().slice(0, 60);
+  const rawKeywords = cleanStringArray(obj.keywords ?? obj.searchKeywords ?? obj.search_keywords, 24);
+  const manualTokens = extraManualKeywords ? extraManualKeywords.split(/[,،;\n]+/).map((s) => s.trim()).filter((s) => s.length >= 2) : [];
+  const mergedKeywords = cleanStringArray([...rawKeywords, ...manualTokens], 30);
+  const summaryFa = String(obj.summaryFa ?? obj.summary_fa ?? "").trim().slice(0, 280);
+  const summaryEn = String(obj.summaryEn ?? obj.summary_en ?? "").trim().slice(0, 280);
+  return {
+    partNumbers,
+    serialNumbers,
+    printedText,
+    category,
+    material,
+    color,
+    keywords: mergedKeywords,
+    summaryFa,
+    summaryEn
+  };
+}
+function buildVisualSearchCandidates(generalRows, detailedRows) {
+  const candidates = [];
+  let totalImageRowsInProject = 0;
+  for (const g of generalRows) {
+    const thumb = Array.isArray(g.itemImageThumbs) && g.itemImageThumbs[0] ? g.itemImageThumbs[0] : "";
+    const fullImg = Array.isArray(g.itemImages) && g.itemImages[0] ? g.itemImages[0] : "";
+    const hasImage = Boolean(g.hasImages || thumb || fullImg);
+    if (hasImage) totalImageRowsInProject += 1;
+    candidates.push({
+      scope: "general",
+      id: g.id,
+      rowNo: String(g.rowNo || ""),
+      packingNo: String(g.packingListNo || ""),
+      packageNo: String(g.packageNo || ""),
+      itemNo: "",
+      itemCode: String(g.purchasePackageNo || ""),
+      title: String(g.itemDescription || g.packingListNo || "\u067E\u06A9\u06CC\u0646\u06AF \u0628\u062F\u0648\u0646 \u0634\u0631\u062D"),
+      subtitle: [g.packingListNo ? `\u067E\u06A9\u06CC\u0646\u06AF ${g.packingListNo}` : "", g.packageNo ? `\u0646\u06AF\u0644\u0647 ${g.packageNo}` : "", g.packageType || ""].filter(Boolean).join(" \xB7 "),
+      description: String(g.itemDescription || ""),
+      generalDescription: String(g.packageType || ""),
+      size: "",
+      supplier: String(g.supplier || ""),
+      storageLocation: String(g.dispatchLocation || ""),
+      island: String(g.island || ""),
+      system: String(g.system || ""),
+      notes: [g.releaseNo, g.billOfLadingNo, g.requester].filter(Boolean).join(" "),
+      hasImage,
+      thumbnailUrl: thumb || fullImg,
+      fullImageRef: fullImg || thumb
+    });
+  }
+  for (const d of detailedRows) {
+    const thumb = String(d.itemImageThumb || "");
+    const fullImg = String(d.itemImage || "");
+    const hasImage = Boolean(d.hasImage || thumb || fullImg);
+    if (hasImage) totalImageRowsInProject += 1;
+    candidates.push({
+      scope: "detailed",
+      id: d.id,
+      rowNo: String(d.rowNo || ""),
+      packingNo: String(d.shipmentNo || ""),
+      packageNo: String(d.packageNo || ""),
+      itemNo: String(d.itemNo || ""),
+      itemCode: String(d.itemCode || ""),
+      title: String(d.description || d.generalDescription || d.itemCode || "\u0642\u0644\u0645 \u0628\u062F\u0648\u0646 \u0634\u0631\u062D"),
+      subtitle: [
+        d.shipmentNo ? `\u067E\u06A9\u06CC\u0646\u06AF ${d.shipmentNo}` : "",
+        d.packageNo ? `\u0646\u06AF\u0644\u0647 ${d.packageNo}` : "",
+        d.itemNo ? `\u0622\u06CC\u062A\u0645 ${d.itemNo}` : "",
+        d.size ? `\u0633\u0627\u06CC\u0632 ${d.size}` : ""
+      ].filter(Boolean).join(" \xB7 "),
+      description: String(d.description || ""),
+      generalDescription: String(d.generalDescription || ""),
+      size: String(d.size || ""),
+      supplier: String(d.supplier || ""),
+      storageLocation: String(d.storageLocation || ""),
+      island: String(d.island || ""),
+      system: String(d.system || ""),
+      notes: [d.notes, d.mtoRef, d.chemicalType, d.itemCategory].filter(Boolean).join(" "),
+      hasImage,
+      thumbnailUrl: thumb || fullImg,
+      fullImageRef: fullImg || thumb
+    });
+  }
+  return { candidates, totalImageRowsInProject };
+}
+function compactCode(raw) {
+  return normalizeSearchText(raw).replace(/[^a-z0-9\u0600-\u06ff]+/g, "");
+}
+function rankVisualSearchCandidates(features, candidates, options) {
+  const onlyWithImages = Boolean(options?.onlyWithImages);
+  const maxResults = Math.max(1, Math.min(30, options?.maxResults ?? 12));
+  const codeSignals = Array.from(
+    new Set(
+      [...features.partNumbers, ...features.serialNumbers].map((s) => s.trim()).filter((s) => compactCode(s).length >= 3)
+    )
+  );
+  const printedTokens = Array.from(
+    new Set(features.printedText.flatMap((t) => tokenizeTermString(t)))
+  );
+  const baseTerms = [
+    features.category,
+    features.material,
+    features.color,
+    ...features.keywords,
+    ...options?.manualKeywords ? tokenizeTermString(options.manualKeywords) : []
+  ].filter(Boolean);
+  const semanticTerms = expandBilingualTerms([
+    ...baseTerms,
+    ...baseTerms.flatMap((t) => tokenizeTermString(t))
+  ]);
+  const pool = onlyWithImages ? candidates.filter((c) => c.hasImage) : candidates;
+  const hasAnySignal = codeSignals.length > 0 || printedTokens.length > 0 || semanticTerms.length > 0;
+  if (!hasAnySignal) {
+    return pool.filter((c) => c.hasImage).slice(0, maxResults).map((c) => ({
+      scope: c.scope,
+      id: c.id,
+      rowNo: c.rowNo,
+      packingNo: c.packingNo,
+      packageNo: c.packageNo,
+      itemNo: c.itemNo || void 0,
+      itemCode: c.itemCode || void 0,
+      title: c.title,
+      subtitle: c.subtitle,
+      supplier: c.supplier,
+      storageLocation: c.storageLocation || void 0,
+      hasImage: c.hasImage,
+      thumbnailUrl: c.thumbnailUrl || void 0,
+      confidence: 20,
+      matchedTerms: [],
+      reasonFa: "\u0631\u062F\u06CC\u0641 \u062F\u0627\u0631\u0627\u06CC \u062A\u0635\u0648\u06CC\u0631 \u062B\u0628\u062A\u200C\u0634\u062F\u0647 \u062F\u0631 \u067E\u0631\u0648\u0698\u0647 \u0641\u0639\u0627\u0644 (\u0628\u0631\u0627\u06CC \u062F\u0642\u062A \u0628\u06CC\u0634\u062A\u0631 \u06A9\u0644\u06CC\u062F\u0648\u0627\u0698\u0647 \u06CC\u0627 \u06A9\u062F \u0642\u0637\u0639\u0647 \u0627\u0636\u0627\u0641\u0647 \u06A9\u0646\u06CC\u062F)",
+      reasonEn: "Row with stored image in active project (add keywords or tag numbers to refine ranking)"
+    }));
+  }
+  const scored = [];
+  for (const row of pool) {
+    const codeFieldsRaw = `${row.itemCode} ${row.packingNo} ${row.packageNo} ${row.itemNo}`;
+    const codeFieldsCompact = compactCode(codeFieldsRaw);
+    const fullTextNorm = normalizeSearchText(
+      [
+        row.itemCode,
+        row.packingNo,
+        row.packageNo,
+        row.itemNo,
+        row.description,
+        row.generalDescription,
+        row.size,
+        row.supplier,
+        row.storageLocation,
+        row.island,
+        row.system,
+        row.notes
+      ].join(" ")
+    );
+    const fullTextCompact = compactCode(fullTextNorm);
+    let rawScore = 0;
+    const matchedCodes = [];
+    const matchedPrinted = [];
+    const matchedKeywords = [];
+    for (const code of codeSignals) {
+      const cCompact = compactCode(code);
+      if (cCompact.length < 3) continue;
+      if (codeFieldsCompact && (codeFieldsCompact === cCompact || codeFieldsCompact.includes(cCompact))) {
+        rawScore += 48;
+        matchedCodes.push(code);
+      } else if (fullTextCompact.includes(cCompact)) {
+        rawScore += 34;
+        matchedCodes.push(code);
+      }
+    }
+    for (const tok of printedTokens) {
+      if (tok.length < 3) continue;
+      if (fullTextNorm.includes(tok)) {
+        rawScore += tok.length >= 5 ? 16 : 10;
+        if (matchedPrinted.length < 6) matchedPrinted.push(tok);
+      }
+    }
+    for (const term of semanticTerms) {
+      if (term.length < 2) continue;
+      if (fullTextNorm.includes(term)) {
+        rawScore += term.length >= 5 ? 12 : 8;
+        if (matchedKeywords.length < 8) matchedKeywords.push(term);
+      }
+    }
+    if (rawScore <= 0) continue;
+    if (row.hasImage) {
+      rawScore += 18;
+    }
+    const confidence = Math.max(15, Math.min(98, Math.round(22 + rawScore * 0.72)));
+    scored.push({
+      row,
+      rawScore,
+      confidence,
+      matchedCodes,
+      matchedPrinted,
+      matchedKeywords
+    });
+  }
+  scored.sort((a, b) => {
+    if (b.rawScore !== a.rawScore) return b.rawScore - a.rawScore;
+    if (a.row.hasImage !== b.row.hasImage) return a.row.hasImage ? -1 : 1;
+    return a.row.id.localeCompare(b.row.id);
+  });
+  return scored.slice(0, maxResults).map((entry) => {
+    const partsFa = [];
+    const partsEn = [];
+    if (entry.matchedCodes.length > 0) {
+      partsFa.push(`\u062A\u0637\u0627\u0628\u0642 \u06A9\u062F/\u062A\u06AF: ${entry.matchedCodes.slice(0, 3).join("\u060C ")}`);
+      partsEn.push(`Part/Tag match: ${entry.matchedCodes.slice(0, 3).join(", ")}`);
+    }
+    if (entry.matchedPrinted.length > 0) {
+      partsFa.push(`\u0645\u062A\u0646 \u0631\u0648\u06CC \u0642\u0637\u0639\u0647/\u0628\u0631\u0686\u0633\u0628: ${entry.matchedPrinted.slice(0, 3).join("\u060C ")}`);
+      partsEn.push(`Printed text: ${entry.matchedPrinted.slice(0, 3).join(", ")}`);
+    }
+    if (entry.matchedKeywords.length > 0) {
+      partsFa.push(`\u06A9\u0644\u06CC\u062F\u0648\u0627\u0698\u0647/\u062F\u0633\u062A\u0647: ${entry.matchedKeywords.slice(0, 4).join("\u060C ")}`);
+      partsEn.push(`Keywords/Category: ${entry.matchedKeywords.slice(0, 4).join(", ")}`);
+    }
+    if (entry.row.hasImage) {
+      partsFa.push("\u062F\u0627\u0631\u0627\u06CC \u062A\u0635\u0648\u06CC\u0631 \u062B\u0628\u062A\u200C\u0634\u062F\u0647 \u062F\u0631 \u0627\u0646\u0628\u0627\u0631");
+      partsEn.push("Has stored warehouse photo");
+    }
+    const matchedTerms = Array.from(
+      /* @__PURE__ */ new Set([...entry.matchedCodes, ...entry.matchedPrinted, ...entry.matchedKeywords])
+    ).slice(0, 8);
+    return {
+      scope: entry.row.scope,
+      id: entry.row.id,
+      rowNo: entry.row.rowNo,
+      packingNo: entry.row.packingNo,
+      packageNo: entry.row.packageNo,
+      itemNo: entry.row.itemNo || void 0,
+      itemCode: entry.row.itemCode || void 0,
+      title: entry.row.title,
+      subtitle: entry.row.subtitle,
+      supplier: entry.row.supplier,
+      storageLocation: entry.row.storageLocation || void 0,
+      hasImage: entry.row.hasImage,
+      thumbnailUrl: entry.row.thumbnailUrl || void 0,
+      confidence: entry.confidence,
+      matchedTerms,
+      reasonFa: partsFa.join(" \xB7 ") || "\u062A\u0637\u0627\u0628\u0642 \u0645\u0634\u062E\u0635\u0627\u062A \u062A\u062C\u0647\u06CC\u0632 \u062F\u0631 \u067E\u0631\u0648\u0698\u0647 \u0641\u0639\u0627\u0644",
+      reasonEn: partsEn.join(" \xB7 ") || "Equipment metadata match in active project"
+    };
+  });
+}
+function filterImageRowsLocally(params) {
+  const kwText = String(params.manualKeywords || "").trim();
+  const rawBaseName = String(params.fileName || "").replace(/\.[^.]+$/, "").replace(/^(img|image|photo|dsc|pxl|whatsapp|screenshot|scan)[-_ ]*\d*/i, "").trim();
+  const combinedText = [kwText, rawBaseName].filter(Boolean).join(" ");
+  const tokens = tokenizeTermString(combinedText);
+  const codeLike = tokens.filter((t) => /[a-z]/i.test(t) && /\d/.test(t) && t.length >= 3);
+  const features = {
+    partNumbers: codeLike.slice(0, 8),
+    serialNumbers: [],
+    printedText: [],
+    category: "",
+    material: "",
+    color: "",
+    keywords: tokens.slice(0, 16),
+    summaryFa: kwText ? `\u062C\u0633\u062A\u062C\u0648\u06CC \u0645\u062D\u0644\u06CC \u0628\u0631 \u0627\u0633\u0627\u0633 \u06A9\u0644\u06CC\u062F\u0648\u0627\u0698\u0647/\u062A\u06AF: \xAB${kwText}\xBB` : "\u0646\u0645\u0627\u06CC\u0634 \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u062F\u0627\u0631\u0627\u06CC \u062A\u0635\u0648\u06CC\u0631 \u062B\u0628\u062A\u200C\u0634\u062F\u0647 \u062F\u0631 \u067E\u0631\u0648\u0698\u0647 \u0641\u0639\u0627\u0644 (\u062D\u0627\u0644\u062A \u0622\u0641\u0644\u0627\u06CC\u0646 / \u0645\u062D\u0644\u06CC)",
+    summaryEn: kwText ? `Local keyword/tag filter: "${kwText}"` : "Showing image-bearing rows in active project (offline/local mode)"
+  };
+  const matches = rankVisualSearchCandidates(features, params.candidates, {
+    onlyWithImages: params.onlyWithImages ?? true,
+    maxResults: params.maxResults ?? 12,
+    manualKeywords: kwText
+  });
+  return { features, matches };
+}
+async function runSerialBatchQueue(items, worker, options) {
+  const delayMs = options?.delayMs ?? VISUAL_SEARCH_BATCH_DELAY_MS;
+  const sleepImpl = options?.sleepImpl || ((ms) => ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve());
+  const results = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const res = await worker(items[i], i);
+    results.push(res);
+    options?.onItemComplete?.(i, items.length, res);
+    if (i < items.length - 1 && delayMs > 0) {
+      await sleepImpl(delayMs);
+    }
+  }
+  return results;
+}
+
+// src/server/zaiService.ts
+var DEFAULT_ZAI_BASE_URL = "https://api.z.ai/api/paas/v4";
+var DEFAULT_ZAI_CHAT_MODEL = "glm-4.6v-flash";
+var DEFAULT_ZAI_VISION_MODEL = "glm-4.6v-flash";
+var DEFAULT_ZAI_FALLBACK_CHAT_MODELS = ["glm-4.7-flash", "glm-4.5-flash"];
+var DEFAULT_ZAI_RETRY_DELAYS_MS = [1500, 3e3];
+var DEFAULT_ZAI_TIMEOUT_MS = 45e3;
+var MAX_TOOL_CALL_ITERATIONS = 4;
+var ZaiServiceError = class extends Error {
+  constructor(params) {
+    super(params.messageEn);
+    this.name = "ZaiServiceError";
+    this.status = params.status;
+    this.code = params.code;
+    this.messageFa = params.messageFa;
+    this.messageEn = params.messageEn;
+    this.transient = Boolean(params.transient);
+    this.isRateLimit = Boolean(params.isRateLimit);
+  }
+};
+function validateZaiBaseUrl(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed) {
+    return { url: DEFAULT_ZAI_BASE_URL, invalid: false };
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+      return { url: DEFAULT_ZAI_BASE_URL, invalid: true };
+    }
+    if (!parsed.hostname) {
+      return { url: DEFAULT_ZAI_BASE_URL, invalid: true };
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, "");
+    return {
+      url: `${parsed.origin}${cleanPath}`,
+      invalid: false
+    };
+  } catch {
+    return { url: DEFAULT_ZAI_BASE_URL, invalid: true };
+  }
+}
+function parseFallbackChatModels(raw) {
+  if (raw === void 0 || raw === null) {
+    return [...DEFAULT_ZAI_FALLBACK_CHAT_MODELS];
+  }
+  const trimmed = String(raw).trim();
+  if (!trimmed) {
+    return [...DEFAULT_ZAI_FALLBACK_CHAT_MODELS];
+  }
+  if (trimmed.toLowerCase() === "none" || trimmed === "-") {
+    return [];
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const models = [];
+  for (const part of trimmed.split(",")) {
+    const m = part.trim();
+    if (m && !seen.has(m)) {
+      seen.add(m);
+      models.push(m);
+    }
+  }
+  return models;
+}
+function getZaiConfig(env = process.env) {
+  const apiKey = String(env.ZAI_API_KEY || "").trim();
+  const baseCheck = validateZaiBaseUrl(env.ZAI_BASE_URL);
+  const chatModel = String(env.ZAI_CHAT_MODEL || "").trim() || DEFAULT_ZAI_CHAT_MODEL;
+  const visionModel = String(env.ZAI_VISION_MODEL || "").trim() || DEFAULT_ZAI_VISION_MODEL;
+  const fallbackChatModels = parseFallbackChatModels(env.ZAI_FALLBACK_CHAT_MODELS).filter(
+    (m) => m !== chatModel
+  );
+  return {
+    apiKey,
+    configured: apiKey.length > 0 && !baseCheck.invalid,
+    baseUrl: baseCheck.url,
+    baseUrlInvalid: baseCheck.invalid,
+    chatModel,
+    visionModel,
+    fallbackChatModels
+  };
+}
+function getZaiPublicStatus(env = process.env) {
+  const cfg = getZaiConfig(env);
+  return {
+    configured: cfg.configured,
+    mode: cfg.configured ? "zai" : "local_fallback",
+    baseUrl: cfg.baseUrl,
+    baseUrlInvalid: cfg.baseUrlInvalid,
+    chatModel: cfg.chatModel,
+    visionModel: cfg.visionModel,
+    fallbackChatModels: cfg.fallbackChatModels
+  };
+}
+function isLikelyHtml(text) {
+  const sample = text.slice(0, 600).trim().toLowerCase();
+  return sample.startsWith("<!doctype") || sample.startsWith("<html") || sample.includes("<head>") || sample.includes("<body") || sample.includes("<title>");
+}
+function extractUpstreamErrorMeta(rawBody) {
+  const trimmed = String(rawBody || "").trim();
+  if (!trimmed || isLikelyHtml(trimmed)) return { code: "", message: "" };
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed.error === "object" && parsed.error) {
+      return {
+        code: parsed.error.code !== void 0 ? String(parsed.error.code).trim() : "",
+        message: typeof parsed.error.message === "string" ? parsed.error.message.trim() : ""
+      };
+    }
+    const msg = typeof parsed?.message === "string" && parsed.message || typeof parsed?.detail === "string" && parsed.detail || typeof parsed?.error === "string" && parsed.error || "";
+    return {
+      code: parsed?.code !== void 0 ? String(parsed.code).trim() : "",
+      message: String(msg).trim()
+    };
+  } catch {
+    return { code: "", message: "" };
+  }
+}
+function isZaiOverloadBody(rawBody) {
+  const meta = extractUpstreamErrorMeta(rawBody);
+  return meta.code === "1305" || meta.code === "1302" || meta.code === "1303";
+}
+function sanitizeZaiError(status, rawBody) {
+  const html = isLikelyHtml(rawBody);
+  const meta = extractUpstreamErrorMeta(rawBody);
+  const isOverload = status === 429 || meta.code === "1305" || meta.code === "1302" || meta.code === "1303";
+  if (status === 401) {
+    return new ZaiServiceError({
+      status: 401,
+      code: "ZAI_UNAUTHORIZED",
+      messageFa: "\u06A9\u0644\u06CC\u062F ZAI_API_KEY \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u06CC\u0627 \u0645\u0646\u0642\u0636\u06CC \u0634\u062F\u0647 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0645\u0642\u062F\u0627\u0631 \u06A9\u0644\u06CC\u062F \u0631\u0627 \u062F\u0631 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0633\u0631\u0648\u0631 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Invalid or expired ZAI_API_KEY. Please verify the API key in server environment settings.",
+      transient: false,
+      isRateLimit: false
+    });
+  }
+  if (status === 403) {
+    return new ZaiServiceError({
+      status: 403,
+      code: "ZAI_FORBIDDEN",
+      messageFa: "\u062F\u0633\u062A\u0631\u0633\u06CC \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Z.AI \u0645\u0633\u062F\u0648\u062F \u0634\u062F (\u06A9\u062F \u06F4\u06F0\u06F3). \u0644\u0637\u0641\u0627\u064B \u0633\u0637\u062D \u062F\u0633\u062A\u0631\u0633\u06CC \u06A9\u0644\u06CC\u062F \u06CC\u0627 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0634\u0628\u06A9\u0647/\u0641\u0627\u06CC\u0631\u0648\u0627\u0644 \u0633\u0631\u0648\u0631 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Access to Z.AI was denied (HTTP 403). Verify API key permissions or server firewall/proxy settings.",
+      transient: false,
+      isRateLimit: false
+    });
+  }
+  if (isOverload) {
+    const codeTag = meta.code ? ` (\u06A9\u062F ${meta.code})` : "";
+    const codeTagEn = meta.code ? ` (code ${meta.code})` : "";
+    return new ZaiServiceError({
+      status: 429,
+      code: meta.code === "1305" ? "ZAI_OVERLOADED_1305" : "ZAI_RATE_LIMITED",
+      messageFa: `\u0633\u0631\u0648\u06CC\u0633 Z.AI \u0645\u0648\u0642\u062A\u0627\u064B \u067E\u0631\u062A\u0631\u0627\u0641\u06CC\u06A9 \u06CC\u0627 \u0628\u0647 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0631\u0633\u06CC\u062F\u0647 \u0627\u0633\u062A${codeTag}. \u0644\u0637\u0641\u0627\u064B \u0686\u0646\u062F \u0644\u062D\u0638\u0647 \u0628\u0639\u062F \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.`,
+      messageEn: `Z.AI is temporarily busy or rate-limited${codeTagEn}. Please retry in a few seconds.`,
+      transient: true,
+      isRateLimit: true
+    });
+  }
+  if (status === 404) {
+    return new ZaiServiceError({
+      status: 404,
+      code: "ZAI_NOT_FOUND",
+      messageFa: "\u0645\u062F\u0644 \u06CC\u0627 \u0645\u0633\u06CC\u0631 \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u06CC \u062F\u0631 Z.AI \u06CC\u0627\u0641\u062A \u0646\u0634\u062F (\u06F4\u06F0\u06F4). \u0646\u0627\u0645 \u0645\u062F\u0644 (\u0645\u062B\u0644\u0627\u064B glm-4.6v-flash) \u0648 ZAI_BASE_URL \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Requested Z.AI model or endpoint was not found (HTTP 404). Verify model name and ZAI_BASE_URL.",
+      transient: false,
+      isRateLimit: false
+    });
+  }
+  if (status === 413) {
+    return new ZaiServiceError({
+      status: 413,
+      code: "ZAI_PAYLOAD_TOO_LARGE",
+      messageFa: "\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u06CC\u0627 \u067E\u06CC\u0627\u0645 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 \u0633\u0631\u0648\u06CC\u0633 Z.AI \u0627\u0633\u062A.",
+      messageEn: "Request payload exceeds the maximum size accepted by Z.AI.",
+      transient: false,
+      isRateLimit: false
+    });
+  }
+  if (status >= 500 || html) {
+    return new ZaiServiceError({
+      status: status >= 500 ? status : 502,
+      code: "ZAI_UPSTREAM_UNAVAILABLE",
+      messageFa: "\u0633\u0631\u0648\u06CC\u0633 Z.AI \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u06CC\u0633\u062A \u06CC\u0627 \u067E\u0627\u0633\u062E \u063A\u06CC\u0631\u0645\u0646\u062A\u0638\u0631\u0647 \u0627\u0631\u0633\u0627\u0644 \u06A9\u0631\u062F. \u0644\u0637\u0641\u0627\u064B \u0644\u062D\u0638\u0627\u062A\u06CC \u062F\u06CC\u06AF\u0631 \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
+      messageEn: "Z.AI service is temporarily unavailable or returned an unexpected response. Please retry shortly.",
+      transient: true,
+      isRateLimit: false
+    });
+  }
+  const safeDetail = meta.message ? meta.message.replace(/\s+/g, " ").slice(0, 180) : "";
+  return new ZaiServiceError({
+    status: status || 502,
+    code: "ZAI_REQUEST_FAILED",
+    messageFa: safeDetail ? `\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Z.AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F: ${safeDetail}` : `\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Z.AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F (\u06A9\u062F \u0648\u0636\u0639\u06CC\u062A ${status || 502}).`,
+    messageEn: safeDetail ? `Z.AI request failed: ${safeDetail}` : `Z.AI request failed (HTTP ${status || 502}).`,
+    transient: status >= 500,
+    isRateLimit: false
+  });
+}
+function normalizeThrownZaiError(err, timeoutMs) {
+  if (err instanceof ZaiServiceError) {
+    return err;
+  }
+  const isAbort = Boolean(err && typeof err === "object" && "name" in err && err.name === "AbortError");
+  if (isAbort) {
+    const secs = timeoutMs ? Math.round(timeoutMs / 1e3) : 45;
+    return new ZaiServiceError({
+      status: 504,
+      code: "ZAI_TIMEOUT",
+      messageFa: `\u0632\u0645\u0627\u0646 \u0627\u0646\u062A\u0638\u0627\u0631 \u0628\u0631\u0627\u06CC \u067E\u0627\u0633\u062E \u0633\u0631\u0648\u06CC\u0633 Z.AI \u0628\u0647 \u067E\u0627\u06CC\u0627\u0646 \u0631\u0633\u06CC\u062F (${secs} \u062B\u0627\u0646\u06CC\u0647). \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.`,
+      messageEn: `Z.AI request timed out after ${secs}s. Please retry.`,
+      transient: true,
+      isRateLimit: false
+    });
+  }
+  return new ZaiServiceError({
+    status: 503,
+    code: "ZAI_NETWORK_ERROR",
+    messageFa: "\u0628\u0631\u0642\u0631\u0627\u0631\u06CC \u0627\u0631\u062A\u0628\u0627\u0637 \u0634\u0628\u06A9\u0647\u200C\u0627\u06CC \u0628\u0627 \u0633\u0631\u0648\u0631 Z.AI \u0645\u0645\u06A9\u0646 \u0646\u0634\u062F. \u062F\u0633\u062A\u0631\u0633\u06CC \u0627\u06CC\u0646\u062A\u0631\u0646\u062A \u0633\u0631\u0648\u0631\u060C DNS (IPv4) \u06CC\u0627 \u0646\u0634\u0627\u0646\u06CC ZAI_BASE_URL \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+    messageEn: "Could not connect to Z.AI over the network. Verify server outbound connectivity, IPv4 DNS, or ZAI_BASE_URL.",
+    transient: true,
+    isRateLimit: false
+  });
+}
+function sleep(ms) {
+  if (ms <= 0) return Promise.resolve();
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+async function fetchWithTimeout(url, init, timeoutMs, fetchImpl = fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetchImpl(url, {
+      ...init,
+      signal: controller.signal
+    });
+  } catch (err) {
+    throw normalizeThrownZaiError(err, timeoutMs);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function normalizeMessageContent(rawContent) {
+  if (typeof rawContent === "string") return rawContent;
+  if (Array.isArray(rawContent)) {
+    return rawContent.map((part) => {
+      if (typeof part === "string") return part;
+      if (part && typeof part === "object" && "text" in part) {
+        return String(part.text || "");
+      }
+      return "";
+    }).filter(Boolean).join("\n");
+  }
+  return "";
+}
+function requireConfiguredZai(env) {
+  const cfg = getZaiConfig(env);
+  if (cfg.baseUrlInvalid) {
+    throw new ZaiServiceError({
+      status: 500,
+      code: "ZAI_INVALID_BASE_URL",
+      messageFa: "\u0646\u0634\u0627\u0646\u06CC ZAI_BASE_URL \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A. \u0646\u0634\u0627\u0646\u06CC \u0628\u0627\u06CC\u062F \u0628\u0627 http:// \u06CC\u0627 https:// \u0634\u0631\u0648\u0639 \u0634\u0648\u062F.",
+      messageEn: "Invalid ZAI_BASE_URL configuration. URL must start with http:// or https://.",
+      transient: false
+    });
+  }
+  if (!cfg.configured) {
+    throw new ZaiServiceError({
+      status: 503,
+      code: "ZAI_NOT_CONFIGURED",
+      messageFa: "\u06A9\u0644\u06CC\u062F ZAI_API_KEY \u062F\u0631 \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A\u061B \u0633\u0627\u0645\u0627\u0646\u0647 \u062F\u0631 \u062D\u0627\u0644\u062A \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0641\u0639\u0627\u0644\u06CC\u062A \u0645\u06CC\u200C\u06A9\u0646\u062F.",
+      messageEn: "ZAI_API_KEY is not configured on the server; using local deterministic mode.",
+      transient: false
+    });
+  }
+  return cfg;
+}
+function extractBalancedJsonSnippet(text) {
+  const firstBrace = text.indexOf("{");
+  const firstBracket = text.indexOf("[");
+  let start = -1;
+  let openChar = "{";
+  let closeChar = "}";
+  if (firstBrace >= 0 && (firstBracket < 0 || firstBrace < firstBracket)) {
+    start = firstBrace;
+    openChar = "{";
+    closeChar = "}";
+  } else if (firstBracket >= 0) {
+    start = firstBracket;
+    openChar = "[";
+    closeChar = "]";
+  }
+  if (start < 0) return null;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === openChar) {
+      depth += 1;
+    } else if (ch === closeChar) {
+      depth -= 1;
+      if (depth === 0) {
+        return text.slice(start, i + 1);
+      }
+    }
+  }
+  return null;
+}
+function extractJsonFromZaiText(rawText) {
+  const trimmed = String(rawText || "").trim();
+  if (!trimmed) {
+    throw new ZaiServiceError({
+      status: 502,
+      code: "ZAI_EMPTY_JSON",
+      messageFa: "\u067E\u0627\u0633\u062E \u0633\u0627\u062E\u062A\u0627\u0631\u06CC\u0627\u0641\u062A\u0647\u200C\u0627\u06CC \u0627\u0632 \u0633\u0631\u0648\u06CC\u0633 Z.AI \u062F\u0631\u06CC\u0627\u0641\u062A \u0646\u0634\u062F.",
+      messageEn: "Empty structured JSON response from Z.AI.",
+      transient: true
+    });
+  }
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  const candidates = [];
+  if (fenceMatch && fenceMatch[1]) {
+    candidates.push(fenceMatch[1].trim());
+  }
+  candidates.push(trimmed);
+  for (const candidate of candidates) {
+    try {
+      return JSON.parse(candidate);
+    } catch {
+      const balanced = extractBalancedJsonSnippet(candidate);
+      if (balanced) {
+        try {
+          return JSON.parse(balanced);
+        } catch {
+        }
+      }
+    }
+  }
+  throw new ZaiServiceError({
+    status: 502,
+    code: "ZAI_MALFORMED_JSON",
+    messageFa: "\u0642\u0627\u0644\u0628 \u062E\u0631\u0648\u062C\u06CC JSON \u062F\u0631\u06CC\u0627\u0641\u062A\u06CC \u0627\u0632 Z.AI \u0642\u0627\u0628\u0644 \u067E\u0631\u062F\u0627\u0632\u0634 \u0646\u0628\u0648\u062F.",
+    messageEn: "Malformed JSON output received from Z.AI.",
+    transient: true
+  });
+}
+function buildZaiChatRequestBody(params) {
+  const body = {
+    model: params.model,
+    messages: params.options.messages,
+    temperature: typeof params.options.temperature === "number" ? params.options.temperature : 0.15
+  };
+  if (params.includeThinking) {
+    body.thinking = { type: "disabled" };
+  }
+  const effectiveMaxTokens = typeof params.overrideMaxTokens === "number" ? params.overrideMaxTokens : params.options.maxTokens;
+  if (typeof effectiveMaxTokens === "number") {
+    body.max_tokens = effectiveMaxTokens;
+  }
+  if (params.options.tools && params.options.tools.length > 0) {
+    body.tools = params.options.tools;
+    body.tool_choice = params.options.toolChoice || "auto";
+  }
+  if (params.options.responseFormat === "json_object") {
+    body.response_format = { type: "json_object" };
+  }
+  return body;
+}
+function computeThinkingFallbackMaxTokens(originalMaxTokens) {
+  if (typeof originalMaxTokens === "number" && Number.isFinite(originalMaxTokens) && originalMaxTokens > 0) {
+    return Math.max(Math.round(originalMaxTokens * 2), originalMaxTokens + 1024, 2048);
+  }
+  return 4096;
+}
+async function executeSingleZaiChatCompletion(params) {
+  const trimmedKey = params.cfg.apiKey.trim();
+  const headers = {
+    Authorization: `Bearer ${trimmedKey}`,
+    "Content-Type": "application/json",
+    Accept: "application/json"
+  };
+  const initialBody = buildZaiChatRequestBody({
+    model: params.model,
+    options: params.options,
+    includeThinking: true
+  });
+  let res = await fetchWithTimeout(
+    `${params.cfg.baseUrl}/chat/completions`,
+    {
+      method: "POST",
+      headers,
+      body: JSON.stringify(initialBody)
+    },
+    params.timeoutMs,
+    params.fetchImpl
+  );
+  let rawText = await res.text();
+  if (res.status === 400) {
+    const retryBody = buildZaiChatRequestBody({
+      model: params.model,
+      options: params.options,
+      includeThinking: false,
+      overrideMaxTokens: computeThinkingFallbackMaxTokens(params.options.maxTokens)
+    });
+    res = await fetchWithTimeout(
+      `${params.cfg.baseUrl}/chat/completions`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(retryBody)
+      },
+      params.timeoutMs,
+      params.fetchImpl
+    );
+    rawText = await res.text();
+  }
+  if (!res.ok) {
+    throw sanitizeZaiError(res.status, rawText);
+  }
+  if (isLikelyHtml(rawText)) {
+    throw sanitizeZaiError(502, rawText);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw sanitizeZaiError(502, rawText);
+  }
+  if (parsed.error && (!parsed.choices || parsed.choices.length === 0)) {
+    throw sanitizeZaiError(isZaiOverloadBody(rawText) ? 429 : 502, rawText);
+  }
+  const firstChoice = parsed.choices?.[0];
+  const msg = firstChoice?.message;
+  const content = normalizeMessageContent(msg?.content);
+  const toolCalls = Array.isArray(msg?.tool_calls) ? msg.tool_calls : [];
+  return {
+    content,
+    toolCalls,
+    model: parsed.model || params.model,
+    finishReason: firstChoice?.finish_reason || "stop",
+    usage: parsed.usage ? {
+      promptTokens: parsed.usage.prompt_tokens,
+      completionTokens: parsed.usage.completion_tokens,
+      totalTokens: parsed.usage.total_tokens
+    } : void 0
+  };
+}
+async function callZaiChat(options) {
+  const cfg = requireConfiguredZai(options.env);
+  const primaryModel = options.model || cfg.chatModel;
+  const timeoutMs = options.timeoutMs ?? DEFAULT_ZAI_TIMEOUT_MS;
+  const fetchImpl = options.fetchImpl || fetch;
+  const retryDelays = options.retryDelaysMs ?? DEFAULT_ZAI_RETRY_DELAYS_MS;
+  const candidateModels = [primaryModel];
+  if (options.allowFallbackModels !== false) {
+    for (const fb of cfg.fallbackChatModels) {
+      if (fb && !candidateModels.includes(fb)) {
+        candidateModels.push(fb);
+      }
+    }
+  }
+  let lastError = null;
+  for (let mIdx = 0; mIdx < candidateModels.length; mIdx += 1) {
+    const model = candidateModels[mIdx];
+    const maxAttemptsForModel = 1 + retryDelays.length;
+    for (let attempt = 0; attempt < maxAttemptsForModel; attempt += 1) {
+      try {
+        return await executeSingleZaiChatCompletion({
+          cfg,
+          model,
+          options,
+          timeoutMs,
+          fetchImpl
+        });
+      } catch (err) {
+        const mapped = normalizeThrownZaiError(err, timeoutMs);
+        lastError = mapped;
+        if (mapped.status === 401 || mapped.status === 403 || mapped.status === 413) {
+          throw mapped;
+        }
+        if (mapped.isRateLimit && attempt < retryDelays.length) {
+          await sleep(retryDelays[attempt]);
+          continue;
+        }
+        const canRotate = mIdx < candidateModels.length - 1 && (mapped.isRateLimit || mapped.status >= 500 || mapped.status === 404 || mapped.transient);
+        if (canRotate) {
+          break;
+        }
+        throw mapped;
+      }
+    }
+  }
+  throw lastError || new ZaiServiceError({
+    status: 503,
+    code: "ZAI_ALL_MODELS_FAILED",
+    messageFa: "\u062A\u0645\u0627\u0645\u06CC \u0645\u062F\u0644\u200C\u0647\u0627\u06CC Z.AI \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u0628\u0648\u062F\u0646\u062F.",
+    messageEn: "All Z.AI models failed to respond.",
+    transient: true
+  });
+}
+async function runZaiToolLoop(params) {
+  const maxIter = Math.max(1, Math.min(MAX_TOOL_CALL_ITERATIONS, params.maxIterations ?? MAX_TOOL_CALL_ITERATIONS));
+  const conversation = [...params.messages];
+  const toolsUsed = [];
+  let lastModel = params.model || getZaiConfig(params.env).chatModel;
+  let lastContent = "";
+  for (let step = 0; step < maxIter; step += 1) {
+    const isFinalStep = step === maxIter - 1;
+    const result = await callZaiChat({
+      messages: conversation,
+      model: params.model,
+      tools: isFinalStep ? void 0 : params.tools,
+      toolChoice: isFinalStep ? void 0 : "auto",
+      temperature: params.temperature ?? 0.15,
+      timeoutMs: params.timeoutMs ?? DEFAULT_ZAI_TIMEOUT_MS,
+      allowFallbackModels: true,
+      retryDelaysMs: params.retryDelaysMs,
+      env: params.env,
+      fetchImpl: params.fetchImpl
+    });
+    lastModel = result.model;
+    lastContent = result.content;
+    if (!result.toolCalls.length || isFinalStep) {
+      return {
+        answer: result.content.trim(),
+        model: lastModel,
+        iterations: step + 1,
+        toolsUsed
+      };
+    }
+    conversation.push({
+      role: "assistant",
+      content: result.content || "",
+      tool_calls: result.toolCalls
+    });
+    for (const tc of result.toolCalls) {
+      const fnName = tc.function?.name || "";
+      let parsedArgs = {};
+      if (typeof tc.function?.arguments === "string") {
+        try {
+          const obj = JSON.parse(tc.function.arguments);
+          if (obj && typeof obj === "object") parsedArgs = obj;
+        } catch {
+          parsedArgs = {};
+        }
+      } else if (tc.function?.arguments && typeof tc.function.arguments === "object") {
+        parsedArgs = tc.function.arguments;
+      }
+      if (fnName) toolsUsed.push(fnName);
+      let toolOutput;
+      try {
+        toolOutput = await params.executeTool(fnName, parsedArgs);
+      } catch (toolErr) {
+        toolOutput = {
+          error: toolErr instanceof Error ? toolErr.message : "Tool execution error"
+        };
+      }
+      conversation.push({
+        role: "tool",
+        tool_call_id: tc.id || `call_${step}_${toolsUsed.length}`,
+        name: fnName,
+        content: JSON.stringify(toolOutput)
+      });
+    }
+  }
+  return {
+    answer: lastContent.trim(),
+    model: lastModel,
+    iterations: maxIter,
+    toolsUsed
+  };
+}
+async function callZaiVision(options) {
+  const cfg = requireConfiguredZai(options.env);
+  const parts = [{ type: "text", text: options.prompt }];
+  for (const img of options.images) {
+    const cleanB64 = img.base64Data.replace(/^data:[^;]+;base64,/, "").trim();
+    const mime = img.mimeType || "image/jpeg";
+    parts.push({
+      type: "image_url",
+      image_url: {
+        url: `data:${mime};base64,${cleanB64}`
+      }
+    });
+  }
+  const messages = [];
+  if (options.systemInstruction) {
+    messages.push({ role: "system", content: options.systemInstruction });
+  }
+  messages.push({ role: "user", content: parts });
+  return callZaiChat({
+    messages,
+    model: options.model || cfg.visionModel,
+    responseFormat: options.responseFormat,
+    temperature: options.temperature ?? 0.1,
+    maxTokens: options.maxTokens,
+    timeoutMs: options.timeoutMs ?? DEFAULT_ZAI_TIMEOUT_MS,
+    // Do NOT rotate vision calls to text-only fallback models
+    allowFallbackModels: false,
+    retryDelaysMs: options.retryDelaysMs,
+    env: options.env,
+    fetchImpl: options.fetchImpl
+  });
+}
+async function testZaiConnection(options) {
+  const cfg = getZaiConfig(options?.env);
+  const statusBase = getZaiPublicStatus(options?.env);
+  if (cfg.baseUrlInvalid) {
+    return {
+      ok: false,
+      ...statusBase,
+      latencyMs: 0,
+      code: "ZAI_INVALID_BASE_URL",
+      messageFa: "\u0646\u0634\u0627\u0646\u06CC ZAI_BASE_URL \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A. \u0646\u0634\u0627\u0646\u06CC \u0628\u0627\u06CC\u062F \u0628\u0627 http:// \u06CC\u0627 https:// \u0622\u063A\u0627\u0632 \u0634\u0648\u062F.",
+      messageEn: "Invalid ZAI_BASE_URL. URL must begin with http:// or https://."
+    };
+  }
+  if (!cfg.configured) {
+    return {
+      ok: false,
+      ...statusBase,
+      latencyMs: 0,
+      code: "ZAI_NOT_CONFIGURED",
+      messageFa: "\u06A9\u0644\u06CC\u062F ZAI_API_KEY \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0645\u062D\u06CC\u0637\u06CC \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u0633\u0627\u0645\u0627\u0646\u0647 \u0627\u06A9\u0646\u0648\u0646 \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC (Local Fallback) \u06A9\u0627\u0631 \u0645\u06CC\u200C\u06A9\u0646\u062F.",
+      messageEn: "ZAI_API_KEY is not configured in server environment. SAMAAN is currently running in Local Fallback mode."
+    };
+  }
+  const timeoutMs = options?.timeoutMs ?? 15e3;
+  const fetchImpl = options?.fetchImpl || fetch;
+  const startedAt = Date.now();
+  const trimmedKey = cfg.apiKey.trim();
+  const headers = {
+    Authorization: `Bearer ${trimmedKey}`,
+    "Content-Type": "application/json",
+    Accept: "application/json"
+  };
+  try {
+    let res = await fetchWithTimeout(
+      `${cfg.baseUrl}/chat/completions`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          model: cfg.chatModel,
+          messages: [{ role: "user", content: "Reply with OK." }],
+          max_tokens: 15,
+          temperature: 0,
+          thinking: { type: "disabled" }
+        })
+      },
+      timeoutMs,
+      fetchImpl
+    );
+    let rawText = await res.text();
+    if (res.status === 400) {
+      res = await fetchWithTimeout(
+        `${cfg.baseUrl}/chat/completions`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({
+            model: cfg.chatModel,
+            messages: [{ role: "user", content: "Reply with OK." }],
+            max_tokens: 256,
+            temperature: 0
+          })
+        },
+        timeoutMs,
+        fetchImpl
+      );
+      rawText = await res.text();
+    }
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    if (!res.ok) {
+      const mapped = sanitizeZaiError(res.status, rawText);
+      return {
+        ok: false,
+        ...statusBase,
+        latencyMs,
+        testedModel: cfg.chatModel,
+        code: mapped.code,
+        messageFa: mapped.messageFa,
+        messageEn: mapped.messageEn
+      };
+    }
+    if (isLikelyHtml(rawText)) {
+      const mapped = sanitizeZaiError(502, rawText);
+      return {
+        ok: false,
+        ...statusBase,
+        latencyMs,
+        testedModel: cfg.chatModel,
+        code: mapped.code,
+        messageFa: mapped.messageFa,
+        messageEn: mapped.messageEn
+      };
+    }
+    let parsed = {};
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      const mapped = sanitizeZaiError(502, rawText);
+      return {
+        ok: false,
+        ...statusBase,
+        latencyMs,
+        testedModel: cfg.chatModel,
+        code: mapped.code,
+        messageFa: mapped.messageFa,
+        messageEn: mapped.messageEn
+      };
+    }
+    if (parsed.error && (!parsed.choices || parsed.choices.length === 0)) {
+      const mapped = sanitizeZaiError(isZaiOverloadBody(rawText) ? 429 : 502, rawText);
+      return {
+        ok: false,
+        ...statusBase,
+        latencyMs,
+        testedModel: cfg.chatModel,
+        code: mapped.code,
+        messageFa: mapped.messageFa,
+        messageEn: mapped.messageEn
+      };
+    }
+    const replySnippet = normalizeMessageContent(parsed.choices?.[0]?.message?.content).trim().slice(0, 60);
+    const testedModel = parsed.model || cfg.chatModel;
+    return {
+      ok: true,
+      ...statusBase,
+      latencyMs,
+      testedModel,
+      replySnippet,
+      messageFa: `\u0627\u062A\u0635\u0627\u0644 \u0648\u0627\u0642\u0639\u06CC \u0628\u0647 Z.AI \u0628\u0627 \u0645\u0648\u0641\u0642\u06CC\u062A \u0628\u0631\u0642\u0631\u0627\u0631 \u0634\u062F (${latencyMs.toLocaleString("fa-IR")} \u0645\u06CC\u0644\u06CC\u200C\u062B\u0627\u0646\u06CC\u0647 \xB7 \u0645\u062F\u0644 ${testedModel}).`,
+      messageEn: `Live Z.AI /chat/completions probe succeeded (${latencyMs} ms \xB7 model ${testedModel}).`
+    };
+  } catch (err) {
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const mapped = normalizeThrownZaiError(err, timeoutMs);
+    return {
+      ok: false,
+      ...statusBase,
+      latencyMs,
+      testedModel: cfg.chatModel,
+      code: mapped.code,
+      messageFa: mapped.messageFa,
+      messageEn: mapped.messageEn
+    };
+  }
+}
+
+// src/server/auth.ts
+import crypto2 from "node:crypto";
+import fs2 from "node:fs";
+import path2 from "node:path";
+import { generateSecret, generateURI, verifySync } from "otplib";
+import QRCode from "qrcode";
 
 // src/shared/emailValidation.ts
 var PREFERRED_CORPORATE_ROOT_DOMAIN = "mapnagroup.com";
@@ -4142,2122 +8519,6 @@ async function sendAdminTestEmail(recipientEmail, options) {
     mode: "smtp",
     messageId: info?.messageId ? String(info.messageId) : void 0
   };
-}
-
-// src/shared/chemicalDates.ts
-var EN_MONTHS = {
-  jan: 1,
-  january: 1,
-  feb: 2,
-  february: 2,
-  mar: 3,
-  march: 3,
-  apr: 4,
-  april: 4,
-  may: 5,
-  jun: 6,
-  june: 6,
-  jul: 7,
-  july: 7,
-  aug: 8,
-  august: 8,
-  sep: 9,
-  sept: 9,
-  september: 9,
-  oct: 10,
-  october: 10,
-  nov: 11,
-  november: 11,
-  dec: 12,
-  december: 12
-};
-var FA_MONTHS = {
-  \u0641\u0631\u0648\u0631\u062F\u06CC\u0646: 1,
-  \u0627\u0631\u062F\u06CC\u0628\u0647\u0634\u062A: 2,
-  \u062E\u0631\u062F\u0627\u062F: 3,
-  \u062A\u06CC\u0631: 4,
-  \u0645\u0631\u062F\u0627\u062F: 5,
-  \u0627\u0645\u0631\u062F\u0627\u062F: 5,
-  \u0634\u0647\u0631\u06CC\u0648\u0631: 6,
-  \u0645\u0647\u0631: 7,
-  \u0622\u0628\u0627\u0646: 8,
-  \u0627\u0628\u0627\u0646: 8,
-  \u0622\u0630\u0631: 9,
-  \u0627\u0630\u0631: 9,
-  \u062F\u06CC: 10,
-  \u0628\u0647\u0645\u0646: 11,
-  \u0627\u0633\u0641\u0646\u062F: 12
-};
-function pad22(n) {
-  return String(n).padStart(2, "0");
-}
-function buildGregorianIso(year, month, day) {
-  if (year < 1970 || year > 2100 || month < 1 || month > 12) return "";
-  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  const safeDay = Math.min(Math.max(1, day), maxDay);
-  return `${year}-${pad22(month)}-${pad22(safeDay)}`;
-}
-function buildJalaliIso(jy, jm, jd) {
-  if (jy < 1350 || jy > 1490 || jm < 1 || jm > 12) return "";
-  const safeDay = Math.min(Math.max(1, jd), jm <= 6 ? 31 : jm <= 11 ? 30 : 29);
-  const { gy, gm, gd } = toGregorian(jy, jm, safeDay);
-  return buildGregorianIso(gy, gm, gd);
-}
-function addMonthsToIso(iso, months) {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
-  if (!m) return "";
-  const d = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3])));
-  d.setUTCMonth(d.getUTCMonth() + months);
-  return buildGregorianIso(d.getUTCFullYear(), d.getUTCMonth() + 1, d.getUTCDate());
-}
-function normalizeCandidateText(raw) {
-  return normalizeDigits(raw || "").replace(/\u200c/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/[–—]/g, "-").replace(/\s+/g, " ").trim();
-}
-function parseSingleDateSnippet(snippet, assumedCalendar = "jalali", preferEndOfMonth = false) {
-  const clean = normalizeCandidateText(snippet);
-  if (!clean) return "";
-  const enMonthNames = Object.keys(EN_MONTHS).join("|");
-  const enDmy = new RegExp(`\\b(\\d{1,2})[\\s./-]*(${enMonthNames})[\\s.,/-]*(\\d{4})\\b`, "i").exec(clean);
-  if (enDmy) {
-    return buildGregorianIso(Number(enDmy[3]), EN_MONTHS[enDmy[2].toLowerCase()], Number(enDmy[1]));
-  }
-  const enMdy = new RegExp(`\\b(${enMonthNames})[\\s./-]+(\\d{1,2})[,\\s./-]+(\\d{4})\\b`, "i").exec(clean);
-  if (enMdy) {
-    return buildGregorianIso(Number(enMdy[3]), EN_MONTHS[enMdy[1].toLowerCase()], Number(enMdy[2]));
-  }
-  const enYmd = new RegExp(`\\b(\\d{4})[\\s./-]+(${enMonthNames})(?:[\\s./-]+(\\d{1,2}))?\\b`, "i").exec(clean);
-  if (enYmd) {
-    const y = Number(enYmd[1]);
-    const mo = EN_MONTHS[enYmd[2].toLowerCase()];
-    const day = enYmd[3] ? Number(enYmd[3]) : preferEndOfMonth ? 31 : 1;
-    return buildGregorianIso(y, mo, day);
-  }
-  const enMy = new RegExp(`\\b(${enMonthNames})[\\s.,/-]+(\\d{4})\\b`, "i").exec(clean);
-  if (enMy) {
-    const mo = EN_MONTHS[enMy[1].toLowerCase()];
-    const y = Number(enMy[2]);
-    return buildGregorianIso(y, mo, preferEndOfMonth ? 31 : 1);
-  }
-  const faMonthNames = Object.keys(FA_MONTHS).join("|");
-  const faDmy = new RegExp(`(?:(\\d{1,2})\\s+)?(${faMonthNames})\\s*(?:\u0645\u0627\u0647\\s*)?(\\d{4})`).exec(clean);
-  if (faDmy) {
-    const jm = FA_MONTHS[faDmy[2]];
-    const jy = Number(faDmy[3]);
-    const jd = faDmy[1] ? Number(faDmy[1]) : preferEndOfMonth ? jm <= 6 ? 31 : jm <= 11 ? 30 : 29 : 1;
-    return buildJalaliIso(jy, jm, jd);
-  }
-  const ymd = /\b(\d{4})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})\b/.exec(clean);
-  if (ymd) {
-    const y = Number(ymd[1]);
-    const m = Number(ymd[2]);
-    const d = Number(ymd[3]);
-    if (y >= 1350 && y <= 1490) return buildJalaliIso(y, m, d);
-    if (y >= 1970 && y <= 2100) return buildGregorianIso(y, m, d);
-  }
-  const dmy = /\b(\d{1,2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{4})\b/.exec(clean);
-  if (dmy) {
-    const p1 = Number(dmy[1]);
-    const p2 = Number(dmy[2]);
-    const y = Number(dmy[3]);
-    const isJalali = y >= 1350 && y <= 1490;
-    const isGreg = y >= 1970 && y <= 2100;
-    if (isJalali || isGreg) {
-      let month = p2;
-      let day = p1;
-      if (p2 > 12 && p1 <= 12) {
-        month = p1;
-        day = p2;
-      }
-      return isJalali ? buildJalaliIso(y, month, day) : buildGregorianIso(y, month, day);
-    }
-  }
-  const twoYearYmd = /\b(\d{2})\s*[/.-]\s*(\d{1,2})\s*[/.-]\s*(\d{1,2})\b/.exec(clean);
-  if (twoYearYmd) {
-    const a = Number(twoYearYmd[1]);
-    const b = Number(twoYearYmd[2]);
-    const c = Number(twoYearYmd[3]);
-    if (assumedCalendar === "jalali" && (a >= 90 || a <= 15) && b >= 1 && b <= 12 && c >= 1 && c <= 31) {
-      const jy = a >= 90 ? 1300 + a : 1400 + a;
-      return buildJalaliIso(jy, b, c);
-    }
-    if (b >= 1 && b <= 12 && a >= 1 && a <= 31) {
-      const gy = 2e3 + c;
-      if (gy >= 2e3 && gy <= 2060) return buildGregorianIso(gy, b, a);
-    }
-  }
-  const ym = /\b(\d{4})\s*[/.-]\s*(\d{1,2})\b/.exec(clean);
-  if (ym) {
-    const y = Number(ym[1]);
-    const mo = Number(ym[2]);
-    if (mo >= 1 && mo <= 12) {
-      if (y >= 1350 && y <= 1490) {
-        return buildJalaliIso(y, mo, preferEndOfMonth ? mo <= 6 ? 31 : mo <= 11 ? 30 : 29 : 1);
-      }
-      if (y >= 1970 && y <= 2100) {
-        return buildGregorianIso(y, mo, preferEndOfMonth ? 31 : 1);
-      }
-    }
-  }
-  const my = /\b(\d{1,2})\s*[/.-]\s*(\d{4})\b/.exec(clean);
-  if (my) {
-    const mo = Number(my[1]);
-    const y = Number(my[2]);
-    if (mo >= 1 && mo <= 12) {
-      if (y >= 1350 && y <= 1490) {
-        return buildJalaliIso(y, mo, preferEndOfMonth ? mo <= 6 ? 31 : mo <= 11 ? 30 : 29 : 1);
-      }
-      if (y >= 1970 && y <= 2100) {
-        return buildGregorianIso(y, mo, preferEndOfMonth ? 31 : 1);
-      }
-    }
-  }
-  const fallback = parseFlexibleDateToIso(clean, assumedCalendar);
-  return /^\d{4}-\d{2}-\d{2}$/.test(fallback) ? fallback : "";
-}
-var PROD_LABEL_RE = /(?:تاریخ\s*تولید|تاریخ\s*ساخت|تولید(?:\s*شده)?|تاريخ\s*توليد|mfg\.?\s*date|mfd\.?\s*date|prod(?:uction)?\.?\s*date|manufactur(?:e|ing|ed)\s*date|date\s*of\s*manufactur(?:e|ing)|\bmfg\b|\bmfd\b|\bprod\b|\bdom\b|\bp\.?d\.?\b)\s*[:：=\-]?\s*([^\n;|،,()[\]]{4,32})/gi;
-var EXP_LABEL_RE = /(?:تاریخ\s*انقض[اءا]?|تاريخ\s*انقض[اءا]?|انقض[اءا]|مهلت\s*مصرف|معتبر\s*تا|اعتبار\s*تا|exp(?:iration|iry)?\.?\s*date|best\s*before|valid\s*(?:until|thru|through|to)|use\s*by|date\s*of\s*expir(?:y|ation)|\bexp(?:iry)?\b|\bdoe\b|\be\.?d\.?\b)\s*[:：=\-]?\s*([^\n;|،,()[\]]{4,32})/gi;
-var SHELF_LIFE_RE = /(?:shelf\s*life|عمر\s*انبار(?:داری)?|مدت\s*(?:مصرف|اعتبار|انقض[اءا]?))\s*[:：=\-]?\s*(\d{1,3})\s*(years?|yrs?|y|months?|mos?|m|سال|ماه)/i;
-function extractChemicalDatesFromTexts(texts, assumedCalendar = "jalali") {
-  let productionDate = "";
-  let expirationDate = "";
-  let shelfLifeMonths = null;
-  for (const raw of texts) {
-    const clean = normalizeCandidateText(raw || "");
-    if (!clean) continue;
-    if (!productionDate) {
-      PROD_LABEL_RE.lastIndex = 0;
-      let m;
-      while ((m = PROD_LABEL_RE.exec(clean)) !== null) {
-        if (/انبار\s*گردانی|stocktake|گزارش/i.test(m[1])) continue;
-        const parsed = parseSingleDateSnippet(m[1], assumedCalendar, false);
-        if (parsed) {
-          productionDate = parsed;
-          break;
-        }
-      }
-    }
-    if (!expirationDate) {
-      EXP_LABEL_RE.lastIndex = 0;
-      let m;
-      while ((m = EXP_LABEL_RE.exec(clean)) !== null) {
-        if (/انبار\s*گردانی|stocktake|گزارش/i.test(m[1])) continue;
-        const parsed = parseSingleDateSnippet(m[1], assumedCalendar, true);
-        if (parsed) {
-          expirationDate = parsed;
-          break;
-        }
-      }
-    }
-    if (shelfLifeMonths === null) {
-      const sl = SHELF_LIFE_RE.exec(clean);
-      if (sl) {
-        const num = Number(sl[1]);
-        const unit = sl[2].toLowerCase();
-        if (Number.isFinite(num) && num > 0) {
-          if (unit.startsWith("y") || unit === "\u0633\u0627\u0644") shelfLifeMonths = num * 12;
-          else shelfLifeMonths = num;
-        }
-      }
-    }
-    if (productionDate && expirationDate) break;
-  }
-  if (productionDate && !expirationDate && shelfLifeMonths !== null) {
-    expirationDate = addMonthsToIso(productionDate, shelfLifeMonths);
-  }
-  return { productionDate, expirationDate };
-}
-
-// src/shared/docNumbering.ts
-function sanitizePlantAbbreviation(raw) {
-  return String(raw || "").toUpperCase().replace(/[^A-Z]/g, "").slice(0, 3);
-}
-function validatePlantAbbreviation(raw) {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) {
-    return { valid: true, normalized: "" };
-  }
-  const upper = trimmed.toUpperCase();
-  if (!/^[A-Z]{2,3}$/.test(upper)) {
-    return {
-      valid: false,
-      normalized: "",
-      errorFa: "\u0645\u062E\u0641\u0641 \u0646\u06CC\u0631\u0648\u06AF\u0627\u0647 \u0628\u0627\u06CC\u062F \u062F\u0642\u06CC\u0642\u0627\u064B \u06F2 \u06CC\u0627 \u06F3 \u062D\u0631\u0641 \u0627\u0646\u06AF\u0644\u06CC\u0633\u06CC \u0628\u0627\u0634\u062F (\u0645\u062B\u0627\u0644: NK \u06CC\u0627 BND).",
-      errorEn: "Power plant abbreviation must be 2 or 3 English letters (e.g., NK or BND)."
-    };
-  }
-  return { valid: true, normalized: upper };
-}
-function preserveMultilineText(raw) {
-  if (raw === null || raw === void 0) return "";
-  const str = String(raw).replace(/\r\n/g, "\n").replace(/\r/g, "\n").replace(/\u2028|\u2029/g, "\n");
-  const lines = str.split("\n").map((line) => line.replace(/[ \t\u00A0]+/g, " ").trim());
-  while (lines.length > 0 && lines[0] === "") lines.shift();
-  while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-  return lines.join("\n");
-}
-function normalizeRepStatus(raw, hasRepNo = false) {
-  const clean = String(raw ?? "").trim().toLowerCase();
-  if (!clean) {
-    return hasRepNo ? "\u0628\u0627\u0632" : "";
-  }
-  if (clean === "\u0628\u0633\u062A\u0647" || clean === "closed" || clean === "close" || clean === "done" || clean === "completed" || clean === "\u062A\u06A9\u0645\u06CC\u0644 \u0634\u062F\u0647" || clean === "\u0628\u0633\u062A\u0647 \u0634\u062F\u0647" || clean === "\u062A\u0627\u0645\u06CC\u0646 \u0634\u062F\u0647" || clean === "\u062A\u0623\u0645\u06CC\u0646 \u0634\u062F\u0647") {
-    return "\u0628\u0633\u062A\u0647";
-  }
-  if (clean === "\u0628\u0627\u0632" || clean === "open" || clean === "pending" || clean === "active" || clean === "\u0627\u062C\u0631\u0627 \u0634\u062F\u0647" || clean === "\u062F\u0631 \u062F\u0633\u062A \u0628\u0631\u0631\u0633\u06CC" || clean === "\u062A\u0627\u06CC\u06CC\u062F \u0634\u062F\u0647" || clean === "\u062A\u0623\u06CC\u06CC\u062F \u0634\u062F\u0647" || clean === "\u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u062A\u0627\u06CC\u06CC\u062F" || clean === "\u062F\u0631 \u0627\u0646\u062A\u0638\u0627\u0631 \u062A\u0623\u06CC\u06CC\u062F") {
-    return "\u0628\u0627\u0632";
-  }
-  return hasRepNo ? "\u0628\u0627\u0632" : "\u0628\u0627\u0632";
-}
-
-// src/shared/normalizers.ts
-var DEFAULT_TRANSIT_STATUSES = [
-  "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644",
-  "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC",
-  "\u0631\u0633\u06CC\u062F\u0647"
-];
-function normalizePersianChars(raw) {
-  return raw.replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/\u200c/g, " ").replace(/\s+/g, " ").trim();
-}
-var COUNTING_UNIT_EN_TO_FA = {
-  // Pieces / Each / Numbers
-  pc: "\u0639\u062F\u062F",
-  pcs: "\u0639\u062F\u062F",
-  pce: "\u0639\u062F\u062F",
-  pces: "\u0639\u062F\u062F",
-  piece: "\u0639\u062F\u062F",
-  pieces: "\u0639\u062F\u062F",
-  ea: "\u0639\u062F\u062F",
-  each: "\u0639\u062F\u062F",
-  no: "\u0639\u062F\u062F",
-  nos: "\u0639\u062F\u062F",
-  num: "\u0639\u062F\u062F",
-  number: "\u0639\u062F\u062F",
-  numbers: "\u0639\u062F\u062F",
-  unit: "\u0639\u062F\u062F",
-  units: "\u0639\u062F\u062F",
-  un: "\u0639\u062F\u062F",
-  unt: "\u0639\u062F\u062F",
-  item: "\u0639\u062F\u062F",
-  items: "\u0639\u062F\u062F",
-  itm: "\u0639\u062F\u062F",
-  qty: "\u0639\u062F\u062F",
-  cnt: "\u0639\u062F\u062F",
-  count: "\u0639\u062F\u062F",
-  one: "\u0639\u062F\u062F",
-  single: "\u0639\u062F\u062F",
-  comp: "\u0642\u0637\u0639\u0647",
-  component: "\u0642\u0637\u0639\u0647",
-  components: "\u0642\u0637\u0639\u0647",
-  part: "\u0642\u0637\u0639\u0647",
-  parts: "\u0642\u0637\u0639\u0647",
-  prt: "\u0642\u0637\u0639\u0647",
-  spare: "\u0642\u0637\u0639\u0647 \u06CC\u062F\u06A9\u06CC",
-  spares: "\u0642\u0637\u0639\u0647 \u06CC\u062F\u06A9\u06CC",
-  doz: "\u062F\u0648\u062C\u06CC\u0646",
-  dz: "\u062F\u0648\u062C\u06CC\u0646",
-  dozen: "\u062F\u0648\u062C\u06CC\u0646",
-  dozens: "\u062F\u0648\u062C\u06CC\u0646",
-  gross: "\u0642\u0631\u0627\u0635",
-  // Sets / Kits / Assemblies / Groups / Systems
-  set: "\u0633\u062A",
-  sets: "\u0633\u062A",
-  st: "\u0633\u062A",
-  kit: "\u06A9\u06CC\u062A",
-  kits: "\u06A9\u06CC\u062A",
-  kt: "\u06A9\u06CC\u062A",
-  assy: "\u0645\u062C\u0645\u0648\u0639\u0647",
-  assem: "\u0645\u062C\u0645\u0648\u0639\u0647",
-  assembly: "\u0645\u062C\u0645\u0648\u0639\u0647",
-  assemblies: "\u0645\u062C\u0645\u0648\u0639\u0647",
-  group: "\u06AF\u0631\u0648\u0647",
-  groups: "\u06AF\u0631\u0648\u0647",
-  grp: "\u06AF\u0631\u0648\u0647",
-  sys: "\u0633\u06CC\u0633\u062A\u0645",
-  system: "\u0633\u06CC\u0633\u062A\u0645",
-  systems: "\u0633\u06CC\u0633\u062A\u0645",
-  subsys: "\u0633\u0627\u0628\u200C\u0633\u06CC\u0633\u062A\u0645",
-  subsystem: "\u0633\u0627\u0628\u200C\u0633\u06CC\u0633\u062A\u0645",
-  module: "\u0645\u0627\u0698\u0648\u0644",
-  modules: "\u0645\u0627\u0698\u0648\u0644",
-  mod: "\u0645\u0627\u0698\u0648\u0644",
-  panel: "\u067E\u0646\u0644",
-  panels: "\u067E\u0646\u0644",
-  pnl: "\u067E\u0646\u0644",
-  cabinet: "\u06A9\u0627\u0628\u06CC\u0646\u062A",
-  cabinets: "\u06A9\u0627\u0628\u06CC\u0646\u062A",
-  cab: "\u06A9\u0627\u0628\u06CC\u0646\u062A",
-  rack: "\u0631\u06A9",
-  racks: "\u0631\u06A9",
-  skid: "\u0627\u0633\u06A9\u06CC\u062F",
-  skids: "\u0627\u0633\u06A9\u06CC\u062F",
-  frame: "\u0641\u0631\u06CC\u0645",
-  frames: "\u0641\u0631\u06CC\u0645",
-  bank: "\u0628\u0627\u0646\u06A9",
-  banks: "\u0628\u0627\u0646\u06A9",
-  bay: "\u0628\u06CC",
-  bays: "\u0628\u06CC",
-  stack: "\u0627\u0633\u062A\u06A9",
-  stacks: "\u0627\u0633\u062A\u06A9",
-  stage: "\u0645\u0631\u062D\u0644\u0647",
-  stages: "\u0645\u0631\u062D\u0644\u0647",
-  section: "\u0628\u062E\u0634",
-  sections: "\u0628\u062E\u0634",
-  sec: "\u0628\u062E\u0634",
-  block: "\u0628\u0644\u0648\u06A9",
-  blocks: "\u0628\u0644\u0648\u06A9",
-  blk: "\u0628\u0644\u0648\u06A9",
-  cell: "\u0633\u0644\u0648\u0644",
-  cells: "\u0633\u0644\u0648\u0644",
-  eq: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  equip: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  equipment: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  mach: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  machine: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  machines: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  dev: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  device: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  devices: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  inst: "\u062A\u062C\u0647\u06CC\u0632",
-  instrument: "\u062A\u062C\u0647\u06CC\u0632",
-  instruments: "\u062A\u062C\u0647\u06CC\u0632",
-  tool: "\u0627\u0628\u0632\u0627\u0631",
-  tools: "\u0627\u0628\u0632\u0627\u0631",
-  // Length
-  m: "\u0645\u062A\u0631",
-  mt: "\u0645\u062A\u0631",
-  mtr: "\u0645\u062A\u0631",
-  mtrs: "\u0645\u062A\u0631",
-  meter: "\u0645\u062A\u0631",
-  meters: "\u0645\u062A\u0631",
-  metre: "\u0645\u062A\u0631",
-  metres: "\u0645\u062A\u0631",
-  rm: "\u0645\u062A\u0631 \u0637\u0648\u0644",
-  lm: "\u0645\u062A\u0631 \u0637\u0648\u0644",
-  linm: "\u0645\u062A\u0631 \u0637\u0648\u0644",
-  cm: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
-  centimeter: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
-  centimeters: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
-  centimetre: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
-  mm: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
-  millimeter: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
-  millimeters: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
-  millimetre: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
-  um: "\u0645\u06CC\u06A9\u0631\u0648\u0645\u062A\u0631",
-  micron: "\u0645\u06CC\u06A9\u0631\u0648\u0646",
-  microns: "\u0645\u06CC\u06A9\u0631\u0648\u0646",
-  km: "\u06A9\u06CC\u0644\u0648\u0645\u062A\u0631",
-  kilometer: "\u06A9\u06CC\u0644\u0648\u0645\u062A\u0631",
-  kilometers: "\u06A9\u06CC\u0644\u0648\u0645\u062A\u0631",
-  ft: "\u0641\u0648\u062A",
-  feet: "\u0641\u0648\u062A",
-  foot: "\u0641\u0648\u062A",
-  lf: "\u0641\u0648\u062A \u0637\u0648\u0644",
-  in: "\u0627\u06CC\u0646\u0686",
-  inch: "\u0627\u06CC\u0646\u0686",
-  inches: "\u0627\u06CC\u0646\u0686",
-  yd: "\u06CC\u0627\u0631\u062F",
-  yds: "\u06CC\u0627\u0631\u062F",
-  yard: "\u06CC\u0627\u0631\u062F",
-  yards: "\u06CC\u0627\u0631\u062F",
-  mi: "\u0645\u0627\u06CC\u0644",
-  mile: "\u0645\u0627\u06CC\u0644",
-  miles: "\u0645\u0627\u06CC\u0644",
-  length: "\u0634\u0627\u062E\u0647",
-  lengths: "\u0634\u0627\u062E\u0647",
-  len: "\u0634\u0627\u062E\u0647",
-  lng: "\u0634\u0627\u062E\u0647",
-  bar: "\u0634\u0627\u062E\u0647",
-  bars: "\u0634\u0627\u062E\u0647",
-  rod: "\u0634\u0627\u062E\u0647",
-  rods: "\u0634\u0627\u062E\u0647",
-  pipe: "\u0634\u0627\u062E\u0647",
-  pipes: "\u0634\u0627\u062E\u0647",
-  branch: "\u0634\u0627\u062E\u0647",
-  branches: "\u0634\u0627\u062E\u0647",
-  beam: "\u0634\u0627\u062E\u0647",
-  beams: "\u0634\u0627\u062E\u0647",
-  joint: "\u0634\u0627\u062E\u0647",
-  joints: "\u0634\u0627\u062E\u0647",
-  jnt: "\u0634\u0627\u062E\u0647",
-  span: "\u062F\u0647\u0627\u0646\u0647",
-  spans: "\u062F\u0647\u0627\u0646\u0647",
-  line: "\u062E\u0637",
-  lines: "\u062E\u0637",
-  run: "\u0645\u0633\u06CC\u0631",
-  runs: "\u0645\u0633\u06CC\u0631",
-  // Area (including mm2, cm2, m2, sqft, in2)
-  m2: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  sqm: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  "sq.m": "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  sqmt: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  sqmtr: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  squaremeter: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  squaremeters: "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  cm2: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  sqcm: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  "sq.cm": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  mm2: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  sqmm: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  "sq.mm": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  ft2: "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
-  sqft: "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
-  "sq.ft": "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
-  sf: "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639",
-  in2: "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639",
-  sqin: "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639",
-  "sq.in": "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639",
-  yd2: "\u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639",
-  sqyd: "\u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639",
-  "sq.yd": "\u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639",
-  ha: "\u0647\u06A9\u062A\u0627\u0631",
-  hectare: "\u0647\u06A9\u062A\u0627\u0631",
-  // Volume (including cc, cm3, mm3, m3, nm3, ft3)
-  m3: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cbm: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cum: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  "cu.m": "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cubicmeter: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cubicmeters: "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  nm3: "\u0646\u0631\u0645\u0627\u0644 \u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  sm3: "\u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cm3: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cucm: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  "cu.cm": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cc: "\u0633\u06CC\u200C\u0633\u06CC",
-  ccs: "\u0633\u06CC\u200C\u0633\u06CC",
-  mm3: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  cumm: "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  ft3: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
-  cuft: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
-  cft: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
-  cf: "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628",
-  in3: "\u0627\u06CC\u0646\u0686\u200C\u0645\u06A9\u0639\u0628",
-  cuin: "\u0627\u06CC\u0646\u0686\u200C\u0645\u06A9\u0639\u0628",
-  yd3: "\u06CC\u0627\u0631\u062F\u0645\u06A9\u0639\u0628",
-  cuyd: "\u06CC\u0627\u0631\u062F\u0645\u06A9\u0639\u0628",
-  // Weight / Mass
-  kg: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
-  kgs: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
-  kilo: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
-  kilos: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
-  kilogram: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
-  kilograms: "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
-  g: "\u06AF\u0631\u0645",
-  gr: "\u06AF\u0631\u0645",
-  gm: "\u06AF\u0631\u0645",
-  gms: "\u06AF\u0631\u0645",
-  gram: "\u06AF\u0631\u0645",
-  grams: "\u06AF\u0631\u0645",
-  mg: "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645",
-  milligram: "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645",
-  ug: "\u0645\u06CC\u06A9\u0631\u0648\u06AF\u0631\u0645",
-  ton: "\u062A\u0646",
-  tons: "\u062A\u0646",
-  tonne: "\u062A\u0646",
-  tonnes: "\u062A\u0646",
-  t: "\u062A\u0646",
-  tn: "\u062A\u0646",
-  mton: "\u062A\u0646",
-  metricton: "\u062A\u0646",
-  metrictons: "\u062A\u0646",
-  lb: "\u067E\u0648\u0646\u062F",
-  lbs: "\u067E\u0648\u0646\u062F",
-  pound: "\u067E\u0648\u0646\u062F",
-  pounds: "\u067E\u0648\u0646\u062F",
-  oz: "\u0627\u0648\u0646\u0633",
-  ounce: "\u0627\u0648\u0646\u0633",
-  ounces: "\u0627\u0648\u0646\u0633",
-  // Liquids / Containers / Chemical Packaging
-  l: "\u0644\u06CC\u062A\u0631",
-  lt: "\u0644\u06CC\u062A\u0631",
-  lts: "\u0644\u06CC\u062A\u0631",
-  ltr: "\u0644\u06CC\u062A\u0631",
-  ltrs: "\u0644\u06CC\u062A\u0631",
-  liter: "\u0644\u06CC\u062A\u0631",
-  liters: "\u0644\u06CC\u062A\u0631",
-  litre: "\u0644\u06CC\u062A\u0631",
-  litres: "\u0644\u06CC\u062A\u0631",
-  ml: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
-  mls: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
-  milliliter: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
-  milliliters: "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
-  cl: "\u0633\u0627\u0646\u062A\u06CC\u200C\u0644\u06CC\u062A\u0631",
-  dl: "\u062F\u0633\u06CC\u200C\u0644\u06CC\u062A\u0631",
-  kl: "\u06A9\u06CC\u0644\u0648\u0644\u06CC\u062A\u0631",
-  gal: "\u06AF\u0627\u0644\u0646",
-  gals: "\u06AF\u0627\u0644\u0646",
-  gallon: "\u06AF\u0627\u0644\u0646",
-  gallons: "\u06AF\u0627\u0644\u0646",
-  jerrycan: "\u06AF\u0627\u0644\u0646",
-  jerrycans: "\u06AF\u0627\u0644\u0646",
-  jcan: "\u06AF\u0627\u0644\u0646",
-  qt: "\u06A9\u0648\u0627\u0631\u062A",
-  quart: "\u06A9\u0648\u0627\u0631\u062A",
-  pt: "\u067E\u06CC\u0646\u062A",
-  pint: "\u067E\u06CC\u0646\u062A",
-  drum: "\u0628\u0634\u06A9\u0647",
-  drums: "\u0628\u0634\u06A9\u0647",
-  dr: "\u0628\u0634\u06A9\u0647",
-  drm: "\u0628\u0634\u06A9\u0647",
-  dm: "\u0628\u0634\u06A9\u0647",
-  barrel: "\u0628\u0634\u06A9\u0647",
-  barrels: "\u0628\u0634\u06A9\u0647",
-  bbl: "\u0628\u0634\u06A9\u0647",
-  can: "\u0642\u0648\u0637\u06CC",
-  cans: "\u0642\u0648\u0637\u06CC",
-  cn: "\u0642\u0648\u0637\u06CC",
-  tin: "\u0642\u0648\u0637\u06CC",
-  tins: "\u0642\u0648\u0637\u06CC",
-  canister: "\u0642\u0648\u0637\u06CC",
-  bottle: "\u0628\u0637\u0631\u06CC",
-  bottles: "\u0628\u0637\u0631\u06CC",
-  btl: "\u0628\u0637\u0631\u06CC",
-  btls: "\u0628\u0637\u0631\u06CC",
-  flask: "\u0641\u0644\u0627\u0633\u06A9",
-  jar: "\u0634\u06CC\u0634\u0647",
-  jars: "\u0634\u06CC\u0634\u0647",
-  vial: "\u0648\u06CC\u0627\u0644",
-  vials: "\u0648\u06CC\u0627\u0644",
-  ampoule: "\u0622\u0645\u067E\u0648\u0644",
-  ampoules: "\u0622\u0645\u067E\u0648\u0644",
-  amp: "\u0622\u0645\u067E\u0648\u0644",
-  syringe: "\u0633\u0631\u0646\u06AF",
-  syringes: "\u0633\u0631\u0646\u06AF",
-  tube: "\u062A\u06CC\u0648\u0628",
-  tubes: "\u062A\u06CC\u0648\u0628",
-  tb: "\u062A\u06CC\u0648\u0628",
-  cartridge: "\u06A9\u0627\u0631\u062A\u0631\u06CC\u062C",
-  cartridges: "\u06A9\u0627\u0631\u062A\u0631\u06CC\u062C",
-  ctg: "\u06A9\u0627\u0631\u062A\u0631\u06CC\u062C",
-  capsule: "\u06A9\u067E\u0633\u0648\u0644",
-  capsules: "\u06A9\u067E\u0633\u0648\u0644",
-  cap: "\u06A9\u067E\u0633\u0648\u0644",
-  bucket: "\u0633\u0637\u0644",
-  buckets: "\u0633\u0637\u0644",
-  bkt: "\u0633\u0637\u0644",
-  pail: "\u0633\u0637\u0644",
-  pails: "\u0633\u0637\u0644",
-  cyl: "\u0633\u06CC\u0644\u0646\u062F\u0631",
-  cyls: "\u0633\u06CC\u0644\u0646\u062F\u0631",
-  cylinder: "\u0633\u06CC\u0644\u0646\u062F\u0631",
-  cylinders: "\u0633\u06CC\u0644\u0646\u062F\u0631",
-  tank: "\u0645\u062E\u0632\u0646",
-  tanks: "\u0645\u062E\u0632\u0646",
-  vessel: "\u0645\u062E\u0632\u0646",
-  vessels: "\u0645\u062E\u0632\u0646",
-  ibc: "\u0645\u062E\u0632\u0646 IBC",
-  tote: "\u0645\u062E\u0632\u0646",
-  spray: "\u0627\u0633\u067E\u0631\u06CC",
-  aerosol: "\u0627\u0633\u067E\u0631\u06CC",
-  // Pairs / Packaging / Bulk / Hardware Forms
-  pair: "\u062C\u0641\u062A",
-  pairs: "\u062C\u0641\u062A",
-  pr: "\u062C\u0641\u062A",
-  prs: "\u062C\u0641\u062A",
-  triple: "\u0633\u0647\u200C\u062A\u0627\u06CC\u06CC",
-  quad: "\u0686\u0647\u0627\u0631\u062A\u0627\u06CC\u06CC",
-  box: "\u062C\u0639\u0628\u0647",
-  boxes: "\u062C\u0639\u0628\u0647",
-  bx: "\u062C\u0639\u0628\u0647",
-  bxs: "\u062C\u0639\u0628\u0647",
-  case: "\u062C\u0639\u0628\u0647",
-  cases: "\u062C\u0639\u0628\u0647",
-  cs: "\u062C\u0639\u0628\u0647",
-  crate: "\u0635\u0646\u062F\u0648\u0642",
-  crates: "\u0635\u0646\u062F\u0648\u0642",
-  crt: "\u0635\u0646\u062F\u0648\u0642",
-  chest: "\u0635\u0646\u062F\u0648\u0642",
-  container: "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631",
-  containers: "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631",
-  cntr: "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631",
-  pack: "\u0628\u0633\u062A\u0647",
-  packs: "\u0628\u0633\u062A\u0647",
-  pk: "\u0628\u0633\u062A\u0647",
-  pks: "\u0628\u0633\u062A\u0647",
-  pkg: "\u0628\u0633\u062A\u0647",
-  pkgs: "\u0628\u0633\u062A\u0647",
-  pkt: "\u0628\u0633\u062A\u0647",
-  packet: "\u0628\u0633\u062A\u0647",
-  packets: "\u0628\u0633\u062A\u0647",
-  package: "\u0628\u0633\u062A\u0647",
-  packages: "\u0628\u0633\u062A\u0647",
-  pouch: "\u0628\u0633\u062A\u0647",
-  sachet: "\u0633\u0627\u0634\u0647",
-  sachets: "\u0633\u0627\u0634\u0647",
-  ctn: "\u06A9\u0627\u0631\u062A\u0646",
-  ctns: "\u06A9\u0627\u0631\u062A\u0646",
-  carton: "\u06A9\u0627\u0631\u062A\u0646",
-  cartons: "\u06A9\u0627\u0631\u062A\u0646",
-  bag: "\u06A9\u06CC\u0633\u0647",
-  bags: "\u06A9\u06CC\u0633\u0647",
-  bg: "\u06A9\u06CC\u0633\u0647",
-  bgs: "\u06A9\u06CC\u0633\u0647",
-  sack: "\u06A9\u06CC\u0633\u0647",
-  sacks: "\u06A9\u06CC\u0633\u0647",
-  bale: "\u0639\u062F\u0644",
-  bales: "\u0639\u062F\u0644",
-  roll: "\u0631\u0648\u0644",
-  rolls: "\u0631\u0648\u0644",
-  rl: "\u0631\u0648\u0644",
-  rls: "\u0631\u0648\u0644",
-  coil: "\u06A9\u0644\u0627\u0641",
-  coils: "\u06A9\u0644\u0627\u0641",
-  hank: "\u06A9\u0644\u0627\u0641",
-  reel: "\u0642\u0631\u0642\u0631\u0647",
-  reels: "\u0642\u0631\u0642\u0631\u0647",
-  spool: "\u0642\u0631\u0642\u0631\u0647",
-  spools: "\u0642\u0631\u0642\u0631\u0647",
-  bobbin: "\u0642\u0631\u0642\u0631\u0647",
-  ring: "\u062D\u0644\u0642\u0647",
-  rings: "\u062D\u0644\u0642\u0647",
-  loop: "\u062D\u0644\u0642\u0647",
-  loops: "\u062D\u0644\u0642\u0647",
-  sheet: "\u0648\u0631\u0642",
-  sheets: "\u0648\u0631\u0642",
-  sh: "\u0648\u0631\u0642",
-  sht: "\u0648\u0631\u0642",
-  shts: "\u0648\u0631\u0642",
-  plate: "\u0648\u0631\u0642",
-  plates: "\u0648\u0631\u0642",
-  plt: "\u067E\u0627\u0644\u062A",
-  plts: "\u067E\u0627\u0644\u062A",
-  pallet: "\u067E\u0627\u0644\u062A",
-  pallets: "\u067E\u0627\u0644\u062A",
-  pal: "\u067E\u0627\u0644\u062A",
-  bundle: "\u0628\u0627\u0646\u062F\u0644",
-  bundles: "\u0628\u0627\u0646\u062F\u0644",
-  bdl: "\u0628\u0627\u0646\u062F\u0644",
-  bdls: "\u0628\u0627\u0646\u062F\u0644",
-  bun: "\u0628\u0627\u0646\u062F\u0644",
-  lot: "\u067E\u0627\u0631\u062A",
-  lots: "\u067E\u0627\u0631\u062A",
-  batch: "\u0628\u0686",
-  batches: "\u0628\u0686",
-  strip: "\u0646\u0648\u0627\u0631",
-  strips: "\u0646\u0648\u0627\u0631",
-  tape: "\u0646\u0648\u0627\u0631",
-  tapes: "\u0646\u0648\u0627\u0631",
-  ribbon: "\u0646\u0648\u0627\u0631",
-  disc: "\u062F\u06CC\u0633\u06A9",
-  discs: "\u062F\u06CC\u0633\u06A9",
-  disk: "\u062F\u06CC\u0633\u06A9",
-  disks: "\u062F\u06CC\u0633\u06A9",
-  pad: "\u067E\u062F",
-  pads: "\u067E\u062F",
-  mat: "\u067E\u062F",
-  tile: "\u06A9\u0627\u0634\u06CC",
-  tiles: "\u06A9\u0627\u0634\u06CC",
-  brick: "\u0622\u062C\u0631",
-  bricks: "\u0622\u062C\u0631",
-  slab: "\u0627\u0633\u0644\u0628",
-  slabs: "\u0627\u0633\u0644\u0628",
-  board: "\u062A\u062E\u062A\u0647",
-  boards: "\u062A\u062E\u062A\u0647",
-  plank: "\u0627\u0644\u0648\u0627\u0631",
-  leaf: "\u0628\u0631\u06AF",
-  leaves: "\u0628\u0631\u06AF",
-  blade: "\u062A\u06CC\u063A\u0647",
-  blades: "\u062A\u06CC\u063A\u0647",
-  sleeve: "\u063A\u0644\u0627\u0641",
-  sleeves: "\u063A\u0644\u0627\u0641",
-  jacket: "\u063A\u0644\u0627\u0641",
-  element: "\u0627\u0644\u0645\u0646\u062A",
-  elements: "\u0627\u0644\u0645\u0646\u062A",
-  elem: "\u0627\u0644\u0645\u0646\u062A",
-  core: "\u0631\u0634\u062A\u0647",
-  cores: "\u0631\u0634\u062A\u0647",
-  strand: "\u0631\u0634\u062A\u0647",
-  strands: "\u0631\u0634\u062A\u0647",
-  string: "\u0631\u0634\u062A\u0647",
-  strings: "\u0631\u0634\u062A\u0647",
-  pole: "\u0642\u0637\u0628",
-  poles: "\u0642\u0637\u0628",
-  pin: "\u067E\u06CC\u0646",
-  pins: "\u067E\u06CC\u0646",
-  port: "\u067E\u0648\u0631\u062A",
-  ports: "\u067E\u0648\u0631\u062A",
-  channel: "\u06A9\u0627\u0646\u0627\u0644",
-  channels: "\u06A9\u0627\u0646\u0627\u0644",
-  ch: "\u06A9\u0627\u0646\u0627\u0644",
-  point: "\u0646\u0642\u0637\u0647",
-  points: "\u0646\u0642\u0637\u0647",
-  link: "\u0644\u06CC\u0646\u06A9",
-  links: "\u0644\u06CC\u0646\u06A9",
-  tray: "\u0633\u06CC\u0646\u06CC",
-  trays: "\u0633\u06CC\u0646\u06CC",
-  head: "\u0647\u062F",
-  body: "\u0628\u062F\u0646\u0647",
-  shell: "\u067E\u0648\u0633\u062A\u0647",
-  shaft: "\u0634\u0641\u062A",
-  plug: "\u067E\u0644\u0627\u06AF",
-  cone: "\u0645\u062E\u0631\u0648\u0637",
-  ream: "\u0628\u0646\u062F",
-  // Electrical / Power / Pressure / Engineering Units
-  kw: "\u06A9\u06CC\u0644\u0648\u0648\u0627\u062A",
-  mw: "\u0645\u06AF\u0627\u0648\u0627\u062A",
-  w: "\u0648\u0627\u062A",
-  watt: "\u0648\u0627\u062A",
-  kva: "\u06A9\u06CC\u0644\u0648\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631",
-  mva: "\u0645\u06AF\u0627\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631",
-  va: "\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631",
-  kv: "\u06A9\u06CC\u0644\u0648\u0648\u0644\u062A",
-  v: "\u0648\u0644\u062A",
-  volt: "\u0648\u0644\u062A",
-  volts: "\u0648\u0644\u062A",
-  mv: "\u0645\u06CC\u0644\u06CC\u200C\u0648\u0644\u062A",
-  a: "\u0622\u0645\u067E\u0631",
-  ampere: "\u0622\u0645\u067E\u0631",
-  amperes: "\u0622\u0645\u067E\u0631",
-  ma: "\u0645\u06CC\u0644\u06CC\u200C\u0622\u0645\u067E\u0631",
-  ah: "\u0622\u0645\u067E\u0631\u0633\u0627\u0639\u062A",
-  kwh: "\u06A9\u06CC\u0644\u0648\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A",
-  mwh: "\u0645\u06AF\u0627\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A",
-  hz: "\u0647\u0631\u062A\u0632",
-  khz: "\u06A9\u06CC\u0644\u0648\u0647\u0631\u062A\u0632",
-  mhz: "\u0645\u06AF\u0627\u0647\u0631\u062A\u0632",
-  ohm: "\u0627\u0647\u0645",
-  kohm: "\u06A9\u06CC\u0644\u0648\u0647\u0645",
-  mohm: "\u0645\u06AF\u0627\u0627\u0647\u0645",
-  psi: "\u067E\u0648\u0646\u062F \u0628\u0631 \u0627\u06CC\u0646\u0686 \u0645\u0631\u0628\u0639",
-  pa: "\u067E\u0627\u0633\u06A9\u0627\u0644",
-  kpa: "\u06A9\u06CC\u0644\u0648\u067E\u0627\u0633\u06A9\u0627\u0644",
-  mpa: "\u0645\u06AF\u0627\u067E\u0627\u0633\u06A9\u0627\u0644",
-  rpm: "\u062F\u0648\u0631 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
-  gpm: "\u06AF\u0627\u0644\u0646 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
-  cfm: "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
-  scfm: "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647",
-  deg: "\u062F\u0631\u062C\u0647",
-  pct: "\u062F\u0631\u0635\u062F",
-  percent: "\u062F\u0631\u0635\u062F",
-  ppm: "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0627\u0645",
-  ppb: "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0628\u06CC",
-  // Time / Service / Documents
-  hr: "\u0633\u0627\u0639\u062A",
-  hrs: "\u0633\u0627\u0639\u062A",
-  hour: "\u0633\u0627\u0639\u062A",
-  hours: "\u0633\u0627\u0639\u062A",
-  min: "\u062F\u0642\u06CC\u0642\u0647",
-  mins: "\u062F\u0642\u06CC\u0642\u0647",
-  day: "\u0631\u0648\u0632",
-  days: "\u0631\u0648\u0632",
-  wk: "\u0647\u0641\u062A\u0647",
-  week: "\u0647\u0641\u062A\u0647",
-  weeks: "\u0647\u0641\u062A\u0647",
-  mo: "\u0645\u0627\u0647",
-  month: "\u0645\u0627\u0647",
-  months: "\u0645\u0627\u0647",
-  yr: "\u0633\u0627\u0644",
-  year: "\u0633\u0627\u0644",
-  years: "\u0633\u0627\u0644",
-  ls: "\u0645\u0642\u0637\u0648\u0639",
-  lumpsum: "\u0645\u0642\u0637\u0648\u0639",
-  job: "\u06A9\u0627\u0631",
-  srv: "\u0633\u0631\u0648\u06CC\u0633",
-  service: "\u0633\u0631\u0648\u06CC\u0633",
-  trip: "\u0633\u0631\u0648\u06CC\u0633 \u062D\u0645\u0644",
-  load: "\u0628\u0627\u0631",
-  sample: "\u0646\u0645\u0648\u0646\u0647",
-  samples: "\u0646\u0645\u0648\u0646\u0647",
-  test: "\u062A\u0633\u062A",
-  tests: "\u062A\u0633\u062A",
-  copy: "\u0646\u0633\u062E\u0647",
-  copies: "\u0646\u0633\u062E\u0647",
-  book: "\u062C\u0644\u062F",
-  books: "\u062C\u0644\u062F",
-  vol: "\u062C\u0644\u062F",
-  volume: "\u062C\u0644\u062F",
-  doc: "\u0633\u0646\u062F",
-  docs: "\u0633\u0646\u062F",
-  dwg: "\u0646\u0642\u0634\u0647",
-  drawing: "\u0646\u0642\u0634\u0647",
-  manual: "\u062F\u0641\u062A\u0631\u0686\u0647",
-  manuals: "\u062F\u0641\u062A\u0631\u0686\u0647",
-  // Persian spacing/spelling variants
-  "\u06A9\u06CC\u0644\u0648 \u06AF\u0631\u0645": "\u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645",
-  "\u0645\u062A\u0631 \u0645\u0631\u0628\u0639": "\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  "\u0645\u062A\u0631 \u0645\u06A9\u0639\u0628": "\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  "\u0633\u0627\u0646\u062A\u06CC \u0645\u062A\u0631": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631",
-  "\u0633\u0627\u0646\u062A\u06CC \u0645\u062A\u0631 \u0645\u0631\u0628\u0639": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  "\u0633\u0627\u0646\u062A\u06CC \u0645\u062A\u0631 \u0645\u06A9\u0639\u0628": "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631",
-  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631 \u0645\u0631\u0628\u0639": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631\u0645\u0631\u0628\u0639": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639",
-  "\u0645\u06CC\u0644\u06CC \u0645\u062A\u0631 \u0645\u06A9\u0639\u0628": "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628",
-  "\u0645\u06CC\u0644\u06CC \u0644\u06CC\u062A\u0631": "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631",
-  "\u0645\u06CC\u0644\u06CC \u06AF\u0631\u0645": "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645",
-  "\u0633\u06CC \u0633\u06CC": "\u0633\u06CC\u200C\u0633\u06CC",
-  \u062F\u0633\u062A\u06AF\u0627\u0647: "\u062F\u0633\u062A\u06AF\u0627\u0647",
-  \u062D\u0644\u0642\u0647: "\u062D\u0644\u0642\u0647",
-  \u0639\u062F\u062F\u06CC: "\u0639\u062F\u062F",
-  \u0628\u0644\u0648\u06A9: "\u0628\u0644\u0648\u06A9",
-  \u0633\u0644\u0648\u0644: "\u0633\u0644\u0648\u0644"
-};
-var COUNTING_UNIT_FA_TO_EN = {
-  \u0639\u062F\u062F: "PC",
-  \u0642\u0637\u0639\u0647: "PART",
-  "\u0642\u0637\u0639\u0647 \u06CC\u062F\u06A9\u06CC": "SPARE",
-  \u062F\u0648\u062C\u06CC\u0646: "DOZ",
-  \u0642\u0631\u0627\u0635: "GROSS",
-  \u0633\u062A: "SET",
-  \u06A9\u06CC\u062A: "KIT",
-  \u0645\u062C\u0645\u0648\u0639\u0647: "ASSY",
-  \u06AF\u0631\u0648\u0647: "GRP",
-  \u0633\u06CC\u0633\u062A\u0645: "SYS",
-  "\u0633\u0627\u0628\u200C\u0633\u06CC\u0633\u062A\u0645": "SUBSYS",
-  \u0645\u0627\u0698\u0648\u0644: "MOD",
-  \u067E\u0646\u0644: "PANEL",
-  \u06A9\u0627\u0628\u06CC\u0646\u062A: "CAB",
-  \u0631\u06A9: "RACK",
-  \u0627\u0633\u06A9\u06CC\u062F: "SKID",
-  \u0641\u0631\u06CC\u0645: "FRAME",
-  \u0628\u0627\u0646\u06A9: "BANK",
-  \u0628\u06CC: "BAY",
-  \u0627\u0633\u062A\u06A9: "STACK",
-  \u0645\u0631\u062D\u0644\u0647: "STAGE",
-  \u0628\u062E\u0634: "SEC",
-  \u0628\u0644\u0648\u06A9: "BLOCK",
-  \u0633\u0644\u0648\u0644: "CELL",
-  \u062F\u0633\u062A\u06AF\u0627\u0647: "UNIT",
-  \u062A\u062C\u0647\u06CC\u0632: "INST",
-  \u0627\u0628\u0632\u0627\u0631: "TOOL",
-  \u0645\u062A\u0631: "M",
-  "\u0645\u062A\u0631 \u0637\u0648\u0644": "LM",
-  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631": "CM",
-  "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631": "MM",
-  \u0645\u06CC\u06A9\u0631\u0648\u0645\u062A\u0631: "\xB5m",
-  \u0645\u06CC\u06A9\u0631\u0648\u0646: "MICRON",
-  \u06A9\u06CC\u0644\u0648\u0645\u062A\u0631: "KM",
-  \u0641\u0648\u062A: "FT",
-  "\u0641\u0648\u062A \u0637\u0648\u0644": "LF",
-  \u0627\u06CC\u0646\u0686: "IN",
-  \u06CC\u0627\u0631\u062F: "YD",
-  \u0645\u0627\u06CC\u0644: "MI",
-  \u0634\u0627\u062E\u0647: "LEN",
-  \u062F\u0647\u0627\u0646\u0647: "SPAN",
-  \u062E\u0637: "LINE",
-  \u0645\u0633\u06CC\u0631: "RUN",
-  \u0645\u062A\u0631\u0645\u0631\u0628\u0639: "m\xB2",
-  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639": "cm\xB2",
-  "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u0631\u0628\u0639": "mm\xB2",
-  "\u0641\u0648\u062A\u200C\u0645\u0631\u0628\u0639": "ft\xB2",
-  "\u0627\u06CC\u0646\u0686\u200C\u0645\u0631\u0628\u0639": "in\xB2",
-  \u06CC\u0627\u0631\u062F\u0645\u0631\u0628\u0639: "yd\xB2",
-  \u0647\u06A9\u062A\u0627\u0631: "HA",
-  \u0645\u062A\u0631\u0645\u06A9\u0639\u0628: "m\xB3",
-  "\u0646\u0631\u0645\u0627\u0644 \u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "Nm\xB3",
-  "\u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "Sm\xB3",
-  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "cm\xB3",
-  "\u0633\u06CC\u200C\u0633\u06CC": "CC",
-  "\u0645\u06CC\u0644\u06CC\u200C\u0645\u062A\u0631\u0645\u06A9\u0639\u0628": "mm\xB3",
-  "\u0641\u0648\u062A\u200C\u0645\u06A9\u0639\u0628": "ft\xB3",
-  "\u0627\u06CC\u0646\u0686\u200C\u0645\u06A9\u0639\u0628": "in\xB3",
-  \u06CC\u0627\u0631\u062F\u0645\u06A9\u0639\u0628: "yd\xB3",
-  \u06A9\u06CC\u0644\u0648\u06AF\u0631\u0645: "KG",
-  \u06AF\u0631\u0645: "G",
-  "\u0645\u06CC\u0644\u06CC\u200C\u06AF\u0631\u0645": "MG",
-  \u0645\u06CC\u06A9\u0631\u0648\u06AF\u0631\u0645: "\xB5g",
-  \u062A\u0646: "TON",
-  \u067E\u0648\u0646\u062F: "LB",
-  \u0627\u0648\u0646\u0633: "OZ",
-  \u0644\u06CC\u062A\u0631: "L",
-  "\u0645\u06CC\u0644\u06CC\u200C\u0644\u06CC\u062A\u0631": "ML",
-  "\u0633\u0627\u0646\u062A\u06CC\u200C\u0644\u06CC\u062A\u0631": "CL",
-  "\u062F\u0633\u06CC\u200C\u0644\u06CC\u062A\u0631": "DL",
-  \u06A9\u06CC\u0644\u0648\u0644\u06CC\u062A\u0631: "KL",
-  \u06AF\u0627\u0644\u0646: "GAL",
-  \u06A9\u0648\u0627\u0631\u062A: "QT",
-  \u067E\u06CC\u0646\u062A: "PT",
-  \u0628\u0634\u06A9\u0647: "DRUM",
-  \u0642\u0648\u0637\u06CC: "CAN",
-  \u0628\u0637\u0631\u06CC: "BTL",
-  \u0641\u0644\u0627\u0633\u06A9: "FLASK",
-  \u0634\u06CC\u0634\u0647: "JAR",
-  \u0648\u06CC\u0627\u0644: "VIAL",
-  \u0622\u0645\u067E\u0648\u0644: "AMP",
-  \u0633\u0631\u0646\u06AF: "SYRINGE",
-  \u062A\u06CC\u0648\u0628: "TUBE",
-  \u06A9\u0627\u0631\u062A\u0631\u06CC\u062C: "CTG",
-  \u06A9\u067E\u0633\u0648\u0644: "CAP",
-  \u0633\u0637\u0644: "PAIL",
-  \u0633\u06CC\u0644\u0646\u062F\u0631: "CYL",
-  \u0645\u062E\u0632\u0646: "TANK",
-  "\u0645\u062E\u0632\u0646 IBC": "IBC",
-  \u0627\u0633\u067E\u0631\u06CC: "SPRAY",
-  \u062C\u0641\u062A: "PAIR",
-  \u062C\u0639\u0628\u0647: "BOX",
-  \u0635\u0646\u062F\u0648\u0642: "CRATE",
-  \u06A9\u0627\u0646\u062A\u06CC\u0646\u0631: "CNTR",
-  \u0628\u0633\u062A\u0647: "PKG",
-  \u0633\u0627\u0634\u0647: "SACHET",
-  \u06A9\u0627\u0631\u062A\u0646: "CTN",
-  \u06A9\u06CC\u0633\u0647: "BAG",
-  \u0639\u062F\u0644: "BALE",
-  \u0631\u0648\u0644: "ROLL",
-  \u06A9\u0644\u0627\u0641: "COIL",
-  \u0642\u0631\u0642\u0631\u0647: "REEL",
-  \u062D\u0644\u0642\u0647: "RING",
-  \u0648\u0631\u0642: "SHEET",
-  \u067E\u0627\u0644\u062A: "PLT",
-  \u0628\u0627\u0646\u062F\u0644: "BDL",
-  \u067E\u0627\u0631\u062A: "LOT",
-  \u0628\u0686: "BATCH",
-  \u0646\u0648\u0627\u0631: "STRIP",
-  \u062F\u06CC\u0633\u06A9: "DISC",
-  \u067E\u062F: "PAD",
-  \u06A9\u0627\u0634\u06CC: "TILE",
-  \u0622\u062C\u0631: "BRICK",
-  \u0627\u0633\u0644\u0628: "SLAB",
-  \u062A\u062E\u062A\u0647: "BOARD",
-  \u0627\u0644\u0648\u0627\u0631: "PLANK",
-  \u0628\u0631\u06AF: "LEAF",
-  \u062A\u06CC\u063A\u0647: "BLADE",
-  \u063A\u0644\u0627\u0641: "SLEEVE",
-  \u0627\u0644\u0645\u0646\u062A: "ELEM",
-  \u0631\u0634\u062A\u0647: "CORE",
-  \u0642\u0637\u0628: "POLE",
-  \u067E\u06CC\u0646: "PIN",
-  \u067E\u0648\u0631\u062A: "PORT",
-  \u06A9\u0627\u0646\u0627\u0644: "CH",
-  \u0646\u0642\u0637\u0647: "PT",
-  \u0644\u06CC\u0646\u06A9: "LINK",
-  \u0633\u06CC\u0646\u06CC: "TRAY",
-  \u0647\u062F: "HEAD",
-  \u0628\u062F\u0646\u0647: "BODY",
-  \u067E\u0648\u0633\u062A\u0647: "SHELL",
-  \u0634\u0641\u062A: "SHAFT",
-  \u067E\u0644\u0627\u06AF: "PLUG",
-  \u0645\u062E\u0631\u0648\u0637: "CONE",
-  \u0628\u0646\u062F: "REAM",
-  \u06A9\u06CC\u0644\u0648\u0648\u0627\u062A: "KW",
-  \u0645\u06AF\u0627\u0648\u0627\u062A: "MW",
-  \u0648\u0627\u062A: "W",
-  "\u06A9\u06CC\u0644\u0648\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631": "KVA",
-  "\u0645\u06AF\u0627\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631": "MVA",
-  "\u0648\u0644\u062A\u200C\u0622\u0645\u067E\u0631": "VA",
-  \u06A9\u06CC\u0644\u0648\u0648\u0644\u062A: "KV",
-  \u0648\u0644\u062A: "V",
-  "\u0645\u06CC\u0644\u06CC\u200C\u0648\u0644\u062A": "MV",
-  \u0622\u0645\u067E\u0631: "A",
-  "\u0645\u06CC\u0644\u06CC\u200C\u0622\u0645\u067E\u0631": "mA",
-  \u0622\u0645\u067E\u0631\u0633\u0627\u0639\u062A: "Ah",
-  "\u06A9\u06CC\u0644\u0648\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A": "kWh",
-  "\u0645\u06AF\u0627\u0648\u0627\u062A\u200C\u0633\u0627\u0639\u062A": "MWh",
-  \u0647\u0631\u062A\u0632: "Hz",
-  \u06A9\u06CC\u0644\u0648\u0647\u0631\u062A\u0632: "kHz",
-  \u0645\u06AF\u0627\u0647\u0631\u062A\u0632: "MHz",
-  \u0627\u0647\u0645: "\u03A9",
-  \u06A9\u06CC\u0644\u0648\u0647\u0645: "k\u03A9",
-  \u0645\u06AF\u0627\u0627\u0647\u0645: "M\u03A9",
-  "\u067E\u0648\u0646\u062F \u0628\u0631 \u0627\u06CC\u0646\u0686 \u0645\u0631\u0628\u0639": "PSI",
-  \u067E\u0627\u0633\u06A9\u0627\u0644: "Pa",
-  \u06A9\u06CC\u0644\u0648\u067E\u0627\u0633\u06A9\u0627\u0644: "kPa",
-  \u0645\u06AF\u0627\u067E\u0627\u0633\u06A9\u0627\u0644: "MPa",
-  "\u062F\u0648\u0631 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "RPM",
-  "\u06AF\u0627\u0644\u0646 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "GPM",
-  "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "CFM",
-  "\u0641\u0648\u062A \u0645\u06A9\u0639\u0628 \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F \u0628\u0631 \u062F\u0642\u06CC\u0642\u0647": "SCFM",
-  \u062F\u0631\u062C\u0647: "DEG",
-  \u062F\u0631\u0635\u062F: "%",
-  "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0627\u0645": "PPM",
-  "\u067E\u06CC\u200C\u067E\u06CC\u200C\u0628\u06CC": "PPB",
-  \u0633\u0627\u0639\u062A: "HR",
-  \u062F\u0642\u06CC\u0642\u0647: "MIN",
-  \u0631\u0648\u0632: "DAY",
-  \u0647\u0641\u062A\u0647: "WK",
-  \u0645\u0627\u0647: "MO",
-  \u0633\u0627\u0644: "YR",
-  \u0645\u0642\u0637\u0648\u0639: "LS",
-  \u06A9\u0627\u0631: "JOB",
-  \u0633\u0631\u0648\u06CC\u0633: "SRV",
-  "\u0633\u0631\u0648\u06CC\u0633 \u062D\u0645\u0644": "TRIP",
-  \u0628\u0627\u0631: "LOAD",
-  \u0646\u0645\u0648\u0646\u0647: "SAMPLE",
-  \u062A\u0633\u062A: "TEST",
-  \u0646\u0633\u062E\u0647: "COPY",
-  \u062C\u0644\u062F: "VOL",
-  \u0633\u0646\u062F: "DOC",
-  \u0646\u0642\u0634\u0647: "DWG",
-  \u062F\u0641\u062A\u0631\u0686\u0647: "MANUAL"
-};
-function normalizeCountingUnitToFa(raw) {
-  const cleaned = normalizePersianChars(String(raw ?? ""));
-  if (!cleaned || cleaned === "-" || cleaned === "\u2014") return "";
-  const exactKey = cleaned.toLowerCase().replace(/\.+$/, "").trim();
-  if (COUNTING_UNIT_EN_TO_FA[exactKey]) {
-    return COUNTING_UNIT_EN_TO_FA[exactKey];
-  }
-  const compact = exactKey.replace(/²/g, "2").replace(/³/g, "3").replace(/\^/g, "").replace(/[.\s_-]+/g, "");
-  if (COUNTING_UNIT_EN_TO_FA[compact]) {
-    return COUNTING_UNIT_EN_TO_FA[compact];
-  }
-  const withoutParenS = exactKey.replace(/\((?:e?s)\)$/i, "").replace(/[.\s_-]+/g, "");
-  if (COUNTING_UNIT_EN_TO_FA[withoutParenS]) {
-    return COUNTING_UNIT_EN_TO_FA[withoutParenS];
-  }
-  if (cleaned.includes("/") && !cleaned.includes(" ")) {
-    const parts = cleaned.split("/").map((p) => p.trim()).filter(Boolean);
-    if (parts.length === 2) {
-      const p1 = COUNTING_UNIT_EN_TO_FA[parts[0].toLowerCase().replace(/²/g, "2").replace(/³/g, "3")];
-      const p2 = COUNTING_UNIT_EN_TO_FA[parts[1].toLowerCase().replace(/²/g, "2").replace(/³/g, "3")];
-      if (p1 && p2) return `${p1}/${p2}`;
-    }
-  }
-  return cleaned;
-}
-function formatCountingUnit(raw, lang) {
-  const cleaned = normalizePersianChars(String(raw ?? ""));
-  if (!cleaned || cleaned === "-" || cleaned === "\u2014") return "";
-  if (lang === "fa") {
-    return normalizeCountingUnitToFa(cleaned);
-  }
-  if (COUNTING_UNIT_FA_TO_EN[cleaned]) {
-    return COUNTING_UNIT_FA_TO_EN[cleaned];
-  }
-  const normalizedFa = normalizeCountingUnitToFa(cleaned);
-  if (/[\u0600-\u06FF]/.test(cleaned) && COUNTING_UNIT_FA_TO_EN[normalizedFa]) {
-    return COUNTING_UNIT_FA_TO_EN[normalizedFa];
-  }
-  return cleaned;
-}
-var CHEMICAL_TYPE_RULES = [
-  { pattern: /\b(turbine\s+oil|lube\s+oil|lubricating\s+oil|hydraulic\s+oil|gear\s+oil|transformer\s+oil|compressor\s+oil|insulating\s+oil|mineral\s+oil|synthetic\s+oil|iso\s*vg)\b|روغن\s*(?:توربین|هیدرولیک|ترانس|کمپرسور|صنعتی|موتور|گیربکس)/i, labelFa: "\u0631\u0648\u063A\u0646 \u0635\u0646\u0639\u062A\u06CC / \u0631\u0648\u0627\u0646\u200C\u06A9\u0627\u0631" },
-  { pattern: /\b(grease|lubricant|anti[\s-]*seize|molykote|vaseline)\b|گریس|روان[\s‌]*کار/i, labelFa: "\u06AF\u0631\u06CC\u0633 \u0648 \u0631\u0648\u0627\u0646\u200C\u06A9\u0627\u0631" },
-  { pattern: /\b(resin|epoxy|hardener|catalyst|polymer|curing\s+agent|grout|mortar)\b|رزین|اپوکسی|هاردنر|کاتالیست|گروت/i, labelFa: "\u0631\u0632\u06CC\u0646 \u0648 \u0627\u067E\u0648\u06A9\u0633\u06CC" },
-  { pattern: /\b(paint|primer|enamel|coating|varnish|lacquer|thinner|zinc\s+rich|topcoat|undercoat)\b|رنگ\s*(?:صنعتی|اپوکسی|پلی|ضد\s*زنگ)|تینر|پرایمر|پوشش\s*ضد\s*خوردگی/i, labelFa: "\u0631\u0646\u06AF\u060C \u067E\u0631\u0627\u06CC\u0645\u0631 \u0648 \u062A\u06CC\u0646\u0631" },
-  { pattern: /\b(adhesive|glue|sealant|silicone|loctite|threadlocker|cement|paste|compound|putty|mastic)\b|چسب|درزگیر|سیلیکون|خمیر\s*آب[\s‌]*بندی|لاکتایت/i, labelFa: "\u0686\u0633\u0628 \u0648 \u062F\u0631\u0632\u06AF\u06CC\u0631 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC" },
-  { pattern: /\b(acid|sulfuric|sulphuric|hydrochloric|nitric|phosphoric|citric|hcl|h2so4|alkali|caustic|naoh|sodium\s+hydroxide|ammonia|hydrazine|phosphate|trisodium)\b|اسید|قلیا|سود\s*سوزآور|آمونیاک|هیدرازین|فسفات/i, labelFa: "\u0627\u0633\u06CC\u062F\u060C \u0628\u0627\u0632 \u0648 \u0645\u0648\u0627\u062F \u062A\u0635\u0641\u06CC\u0647 \u0622\u0628" },
-  { pattern: /\b(solvent|degreaser|cleaner|detergent|acetone|alcohol|ethanol|methanol|isopropyl|xylene|toluene|naphtha|cleaner\s+spray|contact\s+cleaner|wd[\s-]*40)\b|حلال|چربی[\s‌]*زدا|شستشو\s*دهنده|الکل|استون|تولوئن|اسپری\s*تمیز/i, labelFa: "\u062D\u0644\u0627\u0644 \u0648 \u067E\u0627\u06A9\u200C\u06A9\u0646\u0646\u062F\u0647 \u0635\u0646\u0639\u062A\u06CC" },
-  { pattern: /\b(inhibitor|biocide|flocculant|coagulant|antiscalant|anti[\s-]*scalant|scale\s+inhibitor|corrosion\s+inhibitor|oxygen\s+scavenger|defouler|antifoam|defoamer|coolant|antifreeze|glycol|ethylene\s+glycol)\b|ضد\s*خوردگی|ضد\s*رسوب|ضد\s*یخ|کولانت|گلیکول|بایوساید|فلوکولانت/i, labelFa: "\u0628\u0627\u0632\u062F\u0627\u0631\u0646\u062F\u0647 \u0648 \u0627\u0641\u0632\u0648\u062F\u0646\u06CC \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC" },
-  { pattern: /\b(sf6|nitrogen|argon|helium|oxygen|acetylene|co2|refrigerant|freon|r134a|r410a|r407c|r22|compressed\s+gas|calibration\s+gas|halon|fm200)\b|گاز\s*(?:صنعتی|کالیبراسیون|مبرد|آرگون|ازت|نیتروژن|استیلن|اکسیژن)|مبرد|فریون/i, labelFa: "\u06AF\u0627\u0632 \u0635\u0646\u0639\u062A\u06CC / \u0645\u0628\u0631\u062F" },
-  { pattern: /\b(silica\s+gel|desiccant|activated\s+carbon|molecular\s+sieve|ion\s+exchange|electrolyte|battery\s+water|distilled\s+water|demineralized|reagent|buffer\s+solution|chemical|chemicals|msds|powder\s+extinguishing)\b|سیلیکاژل|رطوبت[\s‌]*گیر|کربن\s*فعال|الکترولیت|ماده\s*شیمیایی|مواد\s*شیمیایی|معرف\s*آزمایشگاهی/i, labelFa: "\u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC \u0648 \u0645\u0635\u0631\u0641\u06CC" }
-];
-var SPECIAL_TOOLS_PATTERN = /\b(special\s+tool|special\s+tools|tool\s*kit|toolkit|tool\s*box|tool\s*set|torque\s+wrench|hydraulic\s+wrench|impact\s+wrench|spanner|wrench|ratchet|socket\s+set|allen\s+key|hex\s+key|screwdriver|pliers|cutter|crimper|crimping\s+tool|stripper|puller|extractor|jacking\s+tool|hydraulic\s+jack|lifting\s+beam|lifting\s+lug|lifting\s+tackle|lifting\s+device|spreader\s+beam|chain\s+block|hoist|sling|shackle|eyebolt|alignment\s+tool|laser\s+alignment|feeler\s+gauge|micrometer|vernier|caliper|dial\s+indicator|multimeter|megger|clamp\s+meter|calibrator|oscilloscope|borescope|thermometer\s+gun|pyrometer|tachometer|stroboscope|test\s+bench|test\s+kit|testing\s+device|calibration\s+kit|maintenance\s+tool|erection\s+tool|commissioning\s+tool|assembly\s+tool|disassembly\s+tool|mounting\s+tool|dismounting\s+tool|overhaul\s+tool|grinder|drill\s+machine|welding\s+machine|hand\s+tool|power\s+tool|fixture|jig|mandrel|template\s+gauge|turnbuckle\s+tool|grease\s+gun|oil\s+pump\s+hand)\b|ابزار\s*(?:مخصوص|تخصصی|دقیق|نصب|تعمیر|تعمیرات|نگهداری|مونتاژ|دمونتاژ|اندازه[\s‌]*گیری|تست|کالیبراسیون|دستی|برقی|بادی|هیدرولیک)|آچار\s*(?:ترک|گشتاور|بکس|تخت|رینگ|آلن|مخصوص|هیدرولیک)|ترکمتر|جعبه\s*ابزار|ست\s*ابزار|کیت\s*ابزار|پولی[\s‌]*کش|بلبرینگ[\s‌]*کش|جک\s*هیدرولیک|جرثقیل\s*زنجیری|تیر\s*بلندکننده|قید\s*و\s*بند|میکرومتر|کولیس|ساعت\s*اندیکاتور|مولتی[\s‌]*متر|میگر|کالیبراتور|دستگاه\s*تست|تراز\s*لیزری/i;
-var SPARE_PARTS_PATTERN = /\b(spare\s+part|spare\s+parts|spares|operational\s+spare|commissioning\s+spare|start[\s-]*up\s+spare|2[\s-]*year\s+spare|two[\s-]*year\s+spare|mandatory\s+spare|recommended\s+spare|capital\s+spare|strategic\s+spare|insurance\s+spare|consumable\s+spare|repair\s+kit|seal\s+kit|gasket\s+kit|o[\s-]*ring\s+kit|overhaul\s+kit|maintenance\s+kit|service\s+kit|rebuild\s+kit|replacement\s+part|replacement\s+kit|wear\s+part|wearing\s+part|backup\s+module|spare\s+module|spare\s+card|spare\s+fuse|spare\s+filter|spare\s+seal|spare\s+bearing|spare\s+coil|spare\s+lamp|spare\s+relay|spare\s+sensor|spare\s+valve|spare\s+gasket|spare\s+kit|for\s+2\s+years|2\s+years\s+operation|for\s+commissioning|start[\s-]*up\s+and\s+commissioning)\b|لوازم\s*یدکی|قطعات\s*یدکی|قطعه\s*یدکی|یدکی\s*(?:دوساله|دو\s*ساله|بهره[\s‌]*برداری|راه[\s‌]*اندازی|اضطراری|استراتژیک|تعمیراتی|مصرفی)|کیت\s*(?:تعمیر|تعمیرات|آب[\s‌]*بندی|سیل|اورینگ|گسکت|سرویس|اورهال|جایگزین)|پک\s*یدکی|رزرو\s*یدکی|قطعات\s*مصرفی\s*یدکی/i;
-function inferItemClassification(description, notes, generalDescription) {
-  const combined = normalizePersianChars(
-    [description || "", notes || "", generalDescription || ""].filter(Boolean).join(" ")
-  );
-  if (!combined) {
-    return { itemCategory: "", chemicalType: "" };
-  }
-  const notesClean = normalizePersianChars(notes || "");
-  if (notesClean) {
-    if (/(?:^|\s)(?:مواد\s*شیمیایی|ماده\s*شیمیایی|chemical(?:s)?)(?:\s|$|[،,.;:-])/i.test(notesClean)) {
-      const chemMatch = CHEMICAL_TYPE_RULES.find((r) => r.pattern.test(combined));
-      return { itemCategory: "chemicals", chemicalType: chemMatch?.labelFa || "" };
-    }
-    if (/(?:^|\s)(?:ابزار(?:های)?\s*مخصوص|special\s*tools?)(?:\s|$|[،,.;:-])/i.test(notesClean)) {
-      return { itemCategory: "special_tools", chemicalType: "" };
-    }
-    if (/(?:^|\s)(?:لوازم\s*یدکی|قطعات?\s*یدکی|spare\s*parts?|spares)(?:\s|$|[،,.;:-])/i.test(notesClean)) {
-      return { itemCategory: "spare_parts", chemicalType: "" };
-    }
-  }
-  const isExplicitSpare = SPARE_PARTS_PATTERN.test(combined);
-  const isSpecialTool = SPECIAL_TOOLS_PATTERN.test(combined);
-  const chemRule = CHEMICAL_TYPE_RULES.find((r) => r.pattern.test(combined));
-  const isHardwareWithChemicalWord = /\b(oil\s+(?:filter|pump|cooler|heater|tank|seal|ring|gauge|level|switch|sensor|pipe|line|hose|strainer|separator|skimmer|mist|pan|sump|drain|nozzle|burner|valve)|grease\s+(?:nipple|fitting|gun|cup|trap|pipe|line)|gas\s+(?:turbine|valve|meter|detector|analyzer|sensor|filter|burner|pipe|line|cooler|compressor|hood|mask)|chemical\s+(?:pump|tank|dosing|injection|valve|hose|suit|gloves)|acid\s+(?:resistant|proof|pump|tank|valve)|paint\s+(?:brush|roller|gun|spray\s+gun|booth)|epoxy\s+(?:coated|lined|painted|insulated)|silicone\s+(?:cable|wire|hose|gasket|o[\s-]*ring|rubber|tube|sleeve)|resin\s+(?:bonded|impregnated|cast|transformer)|water\s+(?:pump|tank|valve|pipe|filter|cooler))\b|فیلتر\s*روغن|پمپ\s*(?:روغن|گاز|اسید|تزریق\s*مواد)|مبدل\s*روغن|مخزن\s*(?:روغن|گاز|اسید|مواد\s*شیمیایی)|شیر\s*(?:گاز|روغن)|توربین\s*گاز|کابل\s*سیلیکون|گسکت\s*سیلیکون|شیلنگ\s*سیلیکون|گریس[\s‌]*خور|قلم[\s‌]*مو/i.test(
-    combined
-  );
-  if (isSpecialTool) {
-    return { itemCategory: "special_tools", chemicalType: "" };
-  }
-  if (chemRule && !isHardwareWithChemicalWord) {
-    return { itemCategory: "chemicals", chemicalType: chemRule.labelFa };
-  }
-  if (isExplicitSpare) {
-    return { itemCategory: "spare_parts", chemicalType: "" };
-  }
-  return { itemCategory: "", chemicalType: "" };
-}
-function normalizeTransitStatus(raw, allowedCustomStatuses) {
-  const cleaned = normalizePersianChars(String(raw ?? ""));
-  if (!cleaned || cleaned === "-" || cleaned === "\u2014") {
-    return "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644";
-  }
-  if (cleaned === "\u0631\u0633\u06CC\u062F\u0647") return "\u0631\u0633\u06CC\u062F\u0647";
-  if (cleaned === "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC") return "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC";
-  if (cleaned === "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644") return "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644";
-  if (Array.isArray(allowedCustomStatuses) && allowedCustomStatuses.length > 0) {
-    const lowerCleaned = cleaned.toLowerCase();
-    for (const custom of allowedCustomStatuses) {
-      const cNorm = normalizePersianChars(custom);
-      if (!cNorm || cNorm === "\u067E\u0627\u06CC\u0627\u0646") continue;
-      if (cNorm.toLowerCase() === lowerCleaned) {
-        return cNorm;
-      }
-    }
-  }
-  const lower = cleaned.toLowerCase();
-  if (cleaned.includes("\u0631\u0633\u06CC\u062F") || cleaned.includes("\u067E\u0627\u06CC\u0627\u0646") || cleaned.includes("\u062A\u06A9\u0645\u06CC\u0644") || cleaned.includes("\u062A\u062D\u0648\u06CC\u0644") || cleaned.includes("\u0648\u0631\u0648\u062F") || cleaned.includes("\u0648\u0627\u0631\u062F") || cleaned.includes("\u0627\u0646\u0628\u0627\u0631") || cleaned.includes("\u062A\u062E\u0644\u06CC\u0647") || cleaned.includes("\u0628\u0633\u062A\u0647") || lower.includes("arrived") || lower.includes("deliver") || lower.includes("done") || lower.includes("finish") || lower.includes("complet") || lower.includes("receiv") || lower.includes("closed")) {
-    return "\u0631\u0633\u06CC\u062F\u0647";
-  }
-  if (cleaned.includes("\u0628\u0627\u0632\u0631\u0633") || cleaned.includes("\u0645\u0645\u06CC\u0632\u06CC") || cleaned.includes("\u06A9\u0646\u062A\u0631\u0644") || cleaned.includes("\u062A\u0633\u062A") || cleaned.includes("\u0622\u0632\u0645\u0648\u0646") || cleaned.includes("\u0631\u0644\u06CC\u0632") || lower.includes("inspect") || lower.includes("qc") || lower.includes("test") || lower.includes("audit")) {
-    return "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC";
-  }
-  return "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644";
-}
-function getTransitStatusOptions(configured) {
-  const result = [...DEFAULT_TRANSIT_STATUSES];
-  if (Array.isArray(configured)) {
-    for (const raw of configured) {
-      const clean = normalizePersianChars(raw);
-      if (!clean || clean === "\u067E\u0627\u06CC\u0627\u0646" || result.includes(clean)) continue;
-      result.push(clean);
-    }
-  }
-  return result;
-}
-
-// src/shared/csvParser.ts
-var GENERAL_IMPORT_COLUMNS = [
-  { key: "rowNo", labelFa: "\u0631\u062F\u06CC\u0641", labelEn: "Row No." },
-  { key: "arrivalDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", labelEn: "Arrival Date", isDate: true },
-  { key: "releaseNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 Release Note", labelEn: "Release Note No." },
-  { key: "releaseDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E Release Note", labelEn: "Release Note Date", isDate: true },
-  { key: "supplier", labelFa: "\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", labelEn: "Supplier", required: true },
-  { key: "dispatchLocation", labelFa: "\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", labelEn: "Dispatch Location", required: true },
-  { key: "employerEntryMinutesNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", labelEn: "Employer Entry Minutes No." },
-  { key: "mapnaEntryMinutesNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0645\u067E\u0646\u0627", labelEn: "MAPNA Entry Minutes No." },
-  { key: "packingListNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", labelEn: "Packing List No.", required: true },
-  { key: "packageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", labelEn: "Package No.", required: true },
-  { key: "packageType", labelFa: "\u0646\u0648\u0639 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC", labelEn: "Package Type" },
-  { key: "itemCount", labelFa: "\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645 \u0646\u06AF\u0644\u0647", labelEn: "Package Item Count", isNumeric: true },
-  { key: "itemDescription", labelFa: "\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", labelEn: "Item Description", required: true },
-  { key: "island", labelFa: "\u062C\u0632\u06CC\u0631\u0647", labelEn: "Island" },
-  { key: "system", labelFa: "\u0633\u06CC\u0633\u062A\u0645", labelEn: "System" },
-  { key: "subSystem", labelFa: "\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", labelEn: "Sub-System" },
-  { key: "unit", labelFa: "\u0648\u0627\u062D\u062F", labelEn: "Unit" },
-  { key: "grossWeight", labelFa: "\u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635 (kg)", labelEn: "Gross Weight (kg)", isNumeric: true },
-  { key: "netWeight", labelFa: "\u0648\u0632\u0646 \u062E\u0627\u0644\u0635 (kg)", labelEn: "Net Weight (kg)", isNumeric: true },
-  { key: "lengthCm", labelFa: "\u0637\u0648\u0644 (\u0645\u062A\u0631)", labelEn: "Length (m)", isNumeric: true },
-  { key: "widthCm", labelFa: "\u0639\u0631\u0636 (\u0645\u062A\u0631)", labelEn: "Width (m)", isNumeric: true },
-  { key: "heightCm", labelFa: "\u0627\u0631\u062A\u0641\u0627\u0639 (\u0645\u062A\u0631)", labelEn: "Height (m)", isNumeric: true },
-  { key: "billOfLadingNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", labelEn: "Waybill No." },
-  { key: "vehicleNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062E\u0648\u062F\u0631\u0648", labelEn: "Vehicle No." },
-  { key: "weighbridgeWeight", labelFa: "\u0648\u0632\u0646 \u0628\u0627\u0633\u06A9\u0648\u0644 (kg)", labelEn: "Weighbridge Weight (kg)", isNumeric: true },
-  { key: "freightCost", labelFa: "\u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644 (\u0631\u06CC\u0627\u0644)", labelEn: "Freight Cost (IRR)", isNumeric: true },
-  { key: "opiInvitationNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 OPI", labelEn: "OPI Invitation No." },
-  { key: "opiInvitationDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 OPI", labelEn: "OPI Invitation Date", isDate: true },
-  { key: "driverName", labelFa: "\u0646\u0627\u0645 \u0631\u0627\u0646\u0646\u062F\u0647", labelEn: "Driver Name" },
-  { key: "purchasePackageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0633\u062A\u0647 \u062E\u0631\u06CC\u062F", labelEn: "Purchase Package No." }
-];
-var DETAILED_IMPORT_COLUMNS = [
-  { key: "rowNo", labelFa: "\u0631\u062F\u06CC\u0641", labelEn: "Row No." },
-  { key: "arrivalDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", labelEn: "Arrival Date", isDate: true },
-  { key: "supplier", labelFa: "\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", labelEn: "Supplier" },
-  { key: "origin", labelFa: "\u0645\u0628\u062F\u0627", labelEn: "Origin" },
-  { key: "shipmentNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0645\u062D\u0645\u0648\u0644\u0647 / \u067E\u06A9\u06CC\u0646\u06AF", labelEn: "Shipment / Packing No.", required: true },
-  { key: "packageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", labelEn: "Package No." },
-  { key: "itemNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0622\u06CC\u062A\u0645", labelEn: "Item No.", required: true },
-  { key: "generalDescription", labelFa: "\u0634\u0631\u062D \u06A9\u0644\u06CC", labelEn: "General Description" },
-  { key: "description", labelFa: "\u0634\u0631\u062D", labelEn: "Description", required: true },
-  { key: "size", labelFa: "\u0627\u0646\u062F\u0627\u0632\u0647", labelEn: "Size" },
-  { key: "itemCode", labelFa: "\u06A9\u062F \u06A9\u0627\u0644\u0627", labelEn: "Item Code" },
-  { key: "itemCategory", labelFa: "\u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u062A\u062E\u0635\u0635\u06CC \u0642\u0644\u0645", labelEn: "Item Classification" },
-  { key: "chemicalType", labelFa: "\u0646\u0648\u0639 \u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", labelEn: "Chemical Type" },
-  { key: "productionDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062A\u0648\u0644\u06CC\u062F", labelEn: "Production Date", isDate: true },
-  { key: "expirationDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627\u0621", labelEn: "Expiration Date", isDate: true },
-  { key: "packingQty", labelFa: "\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF", labelEn: "Packing Qty", isNumeric: true },
-  { key: "actualQty", labelFa: "\u0645\u0642\u062F\u0627\u0631 \u0648\u0627\u0642\u0639\u06CC", labelEn: "Actual Qty", isNumeric: true },
-  { key: "shortage", labelFa: "\u06A9\u0633\u0631\u06CC", labelEn: "Shortage", isNumeric: true },
-  { key: "surplus", labelFa: "\u0627\u0636\u0627\u0641\u06CC", labelEn: "Surplus", isNumeric: true },
-  { key: "damagedQty", labelFa: "\u0622\u0633\u06CC\u0628 \u062F\u06CC\u062F\u0647", labelEn: "Damaged Qty", isNumeric: true },
-  { key: "mtoRef", labelFa: "MTO", labelEn: "MTO" },
-  { key: "repNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", labelEn: "Substitution No." },
-  { key: "repStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", labelEn: "Substitution Status" },
-  { key: "repReprocured", labelFa: "\u062A\u0623\u0645\u06CC\u0646 \u0645\u062C\u062F\u062F \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0634\u062F\u0647", labelEn: "Reprocured Replacement" },
-  { key: "repDescription", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", labelEn: "Substitution Description" },
-  { key: "countingUnit", labelFa: "\u0648\u0627\u062D\u062F \u0634\u0645\u0627\u0631\u0634", labelEn: "Counting Unit" },
-  { key: "island", labelFa: "\u062C\u0632\u06CC\u0631\u0647", labelEn: "Island" },
-  { key: "system", labelFa: "\u0633\u06CC\u0633\u062A\u0645", labelEn: "System" },
-  { key: "subSystem", labelFa: "\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", labelEn: "Sub-System" },
-  { key: "unit", labelFa: "\u0648\u0627\u062D\u062F", labelEn: "Unit" },
-  { key: "opiNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", labelEn: "Invitation No." },
-  { key: "opiDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", labelEn: "Invitation Date", isDate: true },
-  { key: "merNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", labelEn: "Discrepancy/Shortage No." },
-  { key: "merStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", labelEn: "Discrepancy/Shortage Status" },
-  { key: "merDescription", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", labelEn: "Shortage/Discrepancy Notes" },
-  { key: "notes", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062A\u062C\u0647\u06CC\u0632", labelEn: "Equipment Notes" },
-  { key: "materialBalanceNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644", labelEn: "Material Balance No." },
-  { key: "balanceStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644", labelEn: "Material Balance Status" },
-  { key: "storageLocation", labelFa: "\u0645\u062D\u0644 \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC", labelEn: "Storage Location" },
-  { key: "gcvReceiptNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", labelEn: "Consumption Receipt No." },
-  { key: "receiver", labelFa: "\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647", labelEn: "Receiver" },
-  { key: "gcvDeliveredQty", labelFa: "\u062A\u0639\u062F\u0627\u062F \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", labelEn: "Consumption Receipt Qty", isNumeric: true },
-  { key: "mivContractorNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647", labelEn: "MIV Issue No." },
-  { key: "mivContractorDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647", labelEn: "MIV Issue Date", isDate: true },
-  { key: "mivContractorQty", labelFa: "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647 \u0628\u0627 \u062D\u0648\u0627\u0644\u0647", labelEn: "Total MIV Issued Qty", isNumeric: true },
-  { key: "mivReceiver", labelFa: "\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647 (\u062D\u0648\u0627\u0644\u0647)", labelEn: "MIV Receiver" },
-  { key: "smrContractorNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", labelEn: "Return to Contractor WH No." },
-  { key: "smrContractorDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC (\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631)", labelEn: "Contractor Return Date", isDate: true },
-  { key: "smrContractorQty", labelFa: "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC (\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631)", labelEn: "Total Contractor Returned Qty", isNumeric: true },
-  { key: "smrContractorNote", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC (\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631)", labelEn: "Contractor Return Note" },
-  { key: "smrMapnaNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", labelEn: "Return to Employer WH No." },
-  { key: "smrMapnaDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC (\u06A9\u0627\u0631\u0641\u0631\u0645\u0627)", labelEn: "Employer Return Date", isDate: true },
-  { key: "smrMapnaQty", labelFa: "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC (\u06A9\u0627\u0631\u0641\u0631\u0645\u0627)", labelEn: "Total Employer Returned Qty", isNumeric: true },
-  { key: "smrMapnaNote", labelFa: "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC (\u06A9\u0627\u0631\u0641\u0631\u0645\u0627)", labelEn: "Employer Return Note" },
-  { key: "smrDeliverer", labelFa: "\u062A\u062D\u0648\u06CC\u0644 \u0622\u0648\u0631\u0646\u062F\u0647", labelEn: "Returned By" },
-  { key: "stocktakeStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", labelEn: "Stocktake Status" },
-  { key: "stocktakeDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0622\u062E\u0631\u06CC\u0646 \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", labelEn: "Last Stocktake Date", isDate: true }
-];
-var TRANSIT_IMPORT_COLUMNS = [
-  { key: "arrivalDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", labelEn: "Arrival Date", isDate: true },
-  { key: "overallStatus", labelFa: "\u0648\u0636\u0639\u06CC\u062A \u06A9\u0644\u06CC", labelEn: "Overall Status" },
-  { key: "inspectionRequest", labelFa: "\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC", labelEn: "Inspection Request" },
-  { key: "releaseNetNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0631\u0644\u06CC\u0632\u0646\u062A", labelEn: "Release Net No." },
-  { key: "releaseNetDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0631\u0644\u06CC\u0632\u0646\u062A", labelEn: "Release Net Date", isDate: true },
-  { key: "mapnaShippingNotice", labelFa: "\u0627\u0639\u0644\u0627\u0645 \u062D\u0645\u0644 \u0628\u0647 \u0645\u067E\u0646\u0627", labelEn: "MAPNA Shipping Notice" },
-  { key: "interimNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", labelEn: "Interim No." },
-  { key: "interimDate", labelFa: "\u062A\u0627\u0631\u06CC\u062E \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", labelEn: "Interim Date", isDate: true },
-  { key: "supplier", labelFa: "\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", labelEn: "Supplier" },
-  { key: "dispatchLocation", labelFa: "\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", labelEn: "Dispatch Location" },
-  { key: "packingListNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", labelEn: "Packing List No.", required: true },
-  { key: "packageNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", labelEn: "Package No." },
-  { key: "itemDescription", labelFa: "\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", labelEn: "Item Description" },
-  { key: "system", labelFa: "\u0633\u06CC\u0633\u062A\u0645", labelEn: "System" },
-  { key: "subSystem", labelFa: "\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", labelEn: "Sub-System" },
-  { key: "unit", labelFa: "\u0648\u0627\u062D\u062F", labelEn: "Unit" },
-  { key: "equipmentSupplyCode", labelFa: "\u06A9\u062F \u062A\u0627\u0645\u06CC\u0646 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A", labelEn: "Equipment Supply Code" },
-  { key: "carrierContractor", labelFa: "\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631 \u062D\u0645\u0644", labelEn: "Carrier Contractor" },
-  { key: "billOfLadingNo", labelFa: "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", labelEn: "Waybill No." },
-  { key: "amount", labelFa: "\u0645\u0628\u0644\u063A (\u0631\u06CC\u0627\u0644)", labelEn: "Amount (IRR)", isNumeric: true }
-];
-function getImportColumnsForScope(scope) {
-  if (scope === "general") return GENERAL_IMPORT_COLUMNS;
-  if (scope === "detailed") return DETAILED_IMPORT_COLUMNS;
-  return TRANSIT_IMPORT_COLUMNS;
-}
-function makeId() {
-  if (typeof globalThis.crypto !== "undefined" && typeof globalThis.crypto.randomUUID === "function") {
-    return globalThis.crypto.randomUUID();
-  }
-  return `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
-}
-function parseCsvMatrix(csvText) {
-  const text = csvText.replace(/^\uFEFF/, "");
-  const rows = [];
-  let currentRow = [];
-  let currentField = "";
-  let inQuotes = false;
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
-    if (inQuotes) {
-      if (ch === '"') {
-        if (text[i + 1] === '"') {
-          currentField += '"';
-          i += 1;
-        } else {
-          inQuotes = false;
-        }
-      } else {
-        currentField += ch;
-      }
-    } else if (ch === '"') {
-      inQuotes = true;
-    } else if (ch === ",") {
-      currentRow.push(currentField.trim());
-      currentField = "";
-    } else if (ch === "\r") {
-      if (text[i + 1] === "\n") i += 1;
-      currentRow.push(currentField.trim());
-      if (currentRow.some((cell) => cell !== "")) {
-        rows.push(currentRow);
-      }
-      currentRow = [];
-      currentField = "";
-    } else if (ch === "\n") {
-      currentRow.push(currentField.trim());
-      if (currentRow.some((cell) => cell !== "")) {
-        rows.push(currentRow);
-      }
-      currentRow = [];
-      currentField = "";
-    } else {
-      currentField += ch;
-    }
-  }
-  if (currentField !== "" || currentRow.length > 0) {
-    currentRow.push(currentField.trim());
-    if (currentRow.some((cell) => cell !== "")) {
-      rows.push(currentRow);
-    }
-  }
-  return rows;
-}
-function cleanStr(val) {
-  const raw = val || "";
-  if (!raw.trim()) return "";
-  const lines = raw.split(/\r?\n/).map(
-    (line) => line.replace(/[^\S\r\n]+/g, " ").trim().replace(/(^|[^\d.])(\d{2,4})\.(\d{1,2})\.(\d{1,2})(?!\d|\.)/g, (_m, prefix, p1, p2, p3) => {
-      const pad23 = (n) => n.length === 1 ? `0${n}` : n;
-      return `${prefix}${p1}/${pad23(p2)}/${pad23(p3)}`;
-    })
-  ).filter((l) => l !== "" && l !== "-" && l !== "\u2014");
-  return lines.join("\n");
-}
-function parseNum(val) {
-  const raw = normalizeDigits((val || "").trim()).replace(/,/g, "").replace(/،/g, "").replace(/٬/g, "").trim();
-  if (!raw || raw === "-" || raw === "\u2014") return null;
-  const n = Number(raw);
-  return Number.isFinite(n) ? n : null;
-}
-function normalizeHeaderText(h) {
-  return (h || "").replace(/\u200c/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").replace(/\s+/g, " ").trim();
-}
-function normalizeItemCategory(raw) {
-  const s = normalizeHeaderText(raw || "").toLowerCase();
-  if (!s) return "";
-  if (s.includes("\u0634\u06CC\u0645\u06CC") || s.includes("chemical")) return "chemicals";
-  if (s.includes("\u0627\u0628\u0632\u0627\u0631") || s.includes("tool")) return "special_tools";
-  if (s.includes("\u06CC\u062F\u06A9") || s.includes("spare")) return "spare_parts";
-  return "";
-}
-function detectCsvScope(matrix) {
-  const previewText = matrix.slice(0, 8).map((r) => r.join(" ")).join(" ").toLowerCase();
-  if (previewText.includes("\u0634\u0645\u0627\u0631\u0647 \u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F") || previewText.includes("\u0648\u0632\u0646 \u067E\u06A9\u06CC\u0646\u06AF") || previewText.includes("\u0645\u0628\u0644\u063A \u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644") || previewText.includes("employer entry minutes") || previewText.includes("weighbridge")) {
-    return "general";
-  }
-  if (previewText.includes("\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF") || previewText.includes("\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644") || previewText.includes("\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F") || previewText.includes("\u0634\u0631\u062D \u06A9\u0644\u06CC") || previewText.includes("packing qty") || previewText.includes("item code")) {
-    return "detailed";
-  }
-  if (previewText.includes("\u062F\u0631 \u062F\u0633\u062A \u062D\u0645\u0644") || previewText.includes("\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644") || previewText.includes("\u0631\u0644\u06CC\u0632\u0646\u062A") || previewText.includes("\u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628") || previewText.includes("overall status")) {
-    return "transit";
-  }
-  return null;
-}
-function findDataStartAndHeaders(matrix, scope) {
-  const headerRows = matrix.slice(0, Math.min(6, matrix.length));
-  const combinedCols = [];
-  const maxCols = Math.max(...headerRows.map((r) => r.length), 0);
-  let dataStartIndex = -1;
-  for (let r = 0; r < Math.min(10, matrix.length); r += 1) {
-    const first = normalizeDigits(cleanStr(matrix[r][0]));
-    const second = normalizeDigits(cleanStr(matrix[r][1]));
-    if ((scope === "general" || scope === "detailed") && /^\d+$/.test(first) && (/\d{2,4}[./-]\d{1,2}[./-]\d{1,2}/.test(second) || r >= 3)) {
-      const rowJoined = matrix[r].slice(0, 5).map((x) => normalizeDigits(x)).join(",");
-      if (!rowJoined.startsWith("1,2,3,4")) {
-        dataStartIndex = r;
-        break;
-      }
-    }
-    if (scope === "transit" && /\d{2,4}[./-]\d{1,2}[./-]\d{1,2}/.test(first)) {
-      dataStartIndex = r;
-      break;
-    }
-  }
-  if (dataStartIndex <= 0) {
-    const row0Text = (matrix[0] || []).join(" ").toLowerCase();
-    const looksLikeHeader = row0Text.includes("\u067E\u06A9\u06CC\u0646\u06AF") || row0Text.includes("packing") || row0Text.includes("\u0634\u0631\u062D") || row0Text.includes("description") || row0Text.includes("\u062A\u0627\u0631\u06CC\u062E") || row0Text.includes("date") || row0Text.includes("supplier") || row0Text.includes("\u062A\u0627\u0645\u06CC\u0646") || row0Text.includes("\u062A\u0623\u0645\u06CC\u0646") || row0Text.includes("\u0645\u062D\u0645\u0648\u0644\u0647") || row0Text.includes("\u0622\u06CC\u062A\u0645") || row0Text.includes("item");
-    dataStartIndex = looksLikeHeader ? 1 : Math.min(4, Math.max(1, matrix.length - 1));
-  }
-  const headerSlice = matrix.slice(0, dataStartIndex);
-  for (let c = 0; c < maxCols; c += 1) {
-    const parts = headerSlice.map((r) => normalizeHeaderText(r[c] || "")).filter((txt) => txt && !/^\d+$/.test(txt));
-    combinedCols[c] = parts.join(" | ");
-  }
-  const headerMap = {};
-  for (let c = 0; c < combinedCols.length; c += 1) {
-    const h = combinedCols[c];
-    if (h) headerMap[h] = c;
-  }
-  return { headerMap, combinedCols, dataStartIndex };
-}
-function findCol(combinedCols, candidates, optionsOrFallback) {
-  const opts = typeof optionsOrFallback === "number" ? { fallbackIndex: optionsOrFallback } : optionsOrFallback || {};
-  const excludes = (opts.excludeSubstrings || []).map((e) => normalizeHeaderText(e).toLowerCase());
-  const isExcluded = (header) => {
-    if (excludes.length === 0) return false;
-    const hLow = header.toLowerCase();
-    return excludes.some((ex) => hLow.includes(ex));
-  };
-  for (const cand of candidates) {
-    const cNorm = normalizeHeaderText(cand).toLowerCase();
-    if (!cNorm) continue;
-    const exactIdx = combinedCols.findIndex((h) => {
-      if (!h || isExcluded(h)) return false;
-      const hNorm = normalizeHeaderText(h).toLowerCase();
-      if (hNorm === cNorm) return true;
-      const segs = hNorm.split("|").map((s) => s.trim());
-      return segs.includes(cNorm);
-    });
-    if (exactIdx !== -1) return exactIdx;
-  }
-  for (const cand of candidates) {
-    const cNorm = normalizeHeaderText(cand).toLowerCase();
-    if (!cNorm) continue;
-    const subIdx = combinedCols.findIndex((h) => {
-      if (!h || isExcluded(h)) return false;
-      return normalizeHeaderText(h).toLowerCase().includes(cNorm);
-    });
-    if (subIdx !== -1) return subIdx;
-  }
-  return opts.fallbackIndex !== void 0 ? opts.fallbackIndex : -1;
-}
-function resolveIdx(explicitMapping, key, autoIdx) {
-  if (explicitMapping && Object.prototype.hasOwnProperty.call(explicitMapping, key)) {
-    const val = explicitMapping[key];
-    return typeof val === "number" && Number.isInteger(val) && val >= 0 ? val : -1;
-  }
-  return autoIdx;
-}
-function getAutoGeneralMapping(combinedCols) {
-  const defs = [
-    { key: "rowNo", candidates: ["\u0631\u062F\u06CC\u0641", "row no", "row"], fallback: 0 },
-    { key: "arrivalDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", "arrival date"], fallback: 1 },
-    { key: "releaseNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0631\u0644\u06CC\u0632", "release note", "release no"], fallback: 2 },
-    {
-      key: "releaseDate",
-      candidates: ["\u062A\u0627\u0631\u06CC\u062E release", "\u062A\u0627\u0631\u06CC\u062E \u0631\u0644\u06CC\u0632", "release date", "\u062A\u0627\u0631\u06CC\u062E"],
-      fallback: 3,
-      excludeSubstrings: ["\u0648\u0631\u0648\u062F", "\u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "opi"]
-    },
-    { key: "supplier", candidates: ["\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "supplier"], fallback: 4 },
-    { key: "dispatchLocation", candidates: ["\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", "dispatch location"], fallback: 5 },
-    { key: "employerEntryMinutesNo", candidates: ["\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"], fallback: 6 },
-    {
-      key: "mapnaEntryMinutesNo",
-      candidates: ["\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F \u06A9\u0627\u0644\u0627", "\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0648\u0631\u0648\u062F", "\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647 \u0645\u067E\u0646\u0627", "\u0645\u067E\u0646\u0627", "mapna"],
-      fallback: 7,
-      excludeSubstrings: ["\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer", "\u062A\u0627\u0631\u06CC\u062E", "date"]
-    },
-    { key: "packingListNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "\u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "packing list"], fallback: 8 },
-    { key: "packageNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", "package no"], fallback: 9 },
-    { key: "packageType", candidates: ["\u0646\u0648\u0639 \u0628\u0633\u062A\u0647 \u0628\u0646\u062F\u06CC", "\u0646\u0648\u0639 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC", "package type"], fallback: -1 },
-    { key: "itemCount", candidates: ["\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645 \u0646\u06AF\u0644\u0647", "\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645", "item count"], fallback: -1 },
-    { key: "itemDescription", candidates: ["\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", "item description", "\u0634\u0631\u062D"], fallback: 10 },
-    { key: "island", candidates: ["\u062C\u0632\u06CC\u0631\u0647", "island"], fallback: 11 },
-    { key: "system", candidates: ["\u0633\u06CC\u0633\u062A\u0645", "system"], fallback: 12, excludeSubstrings: ["\u0633\u0627\u0628", "sub"] },
-    { key: "subSystem", candidates: ["\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", "sub-system", "subsystem"], fallback: 13 },
-    { key: "unit", candidates: ["\u0648\u0627\u062D\u062F", "unit"], fallback: 14, excludeSubstrings: ["\u0634\u0645\u0627\u0631\u0634", "counting"] },
-    { key: "grossWeight", candidates: ["\u0646\u0627\u062E\u0627\u0644\u0635", "gross weight"], fallback: 15 },
-    { key: "netWeight", candidates: ["\u062E\u0627\u0644\u0635", "net weight"], fallback: 16, excludeSubstrings: ["\u0646\u0627\u062E\u0627\u0644\u0635", "gross"] },
-    { key: "lengthCm", candidates: ["\u0637\u0648\u0644", "length"], fallback: 17 },
-    { key: "widthCm", candidates: ["\u0639\u0631\u0636", "width"], fallback: 18 },
-    { key: "heightCm", candidates: ["\u0627\u0631\u062A\u0641\u0627\u0639", "height"], fallback: 19 },
-    { key: "billOfLadingNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", "\u0628\u0627\u0631\u0646\u0627\u0645\u0647", "waybill"], fallback: 20 },
-    { key: "vehicleNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062E\u0648\u062F\u0631\u0648", "\u067E\u0644\u0627\u06A9", "vehicle"], fallback: 21 },
-    { key: "weighbridgeWeight", candidates: ["\u0648\u0632\u0646 \u0628\u0627\u0633\u06A9\u0648\u0644", "weighbridge"], fallback: 22 },
-    { key: "freightCost", candidates: ["\u0645\u0628\u0644\u063A \u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644", "\u06A9\u0631\u0627\u06CC\u0647 \u062D\u0645\u0644", "freight"], fallback: 23 },
-    { key: "opiInvitationNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 opi", "opi invitation no"], fallback: 24 },
-    { key: "opiInvitationDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647 opi", "opi invitation date"], fallback: 25 },
-    { key: "driverName", candidates: ["\u0646\u0627\u0645 \u0631\u0627\u0646\u0646\u062F\u0647", "\u0631\u0627\u0646\u0646\u062F\u0647", "driver"], fallback: 26 },
-    {
-      key: "purchasePackageNo",
-      candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0633\u062A\u0647 \u062E\u0631\u06CC\u062F", "\u0628\u0633\u062A\u0647 \u062E\u0631\u06CC\u062F", "purchase package no", "purchase package", "po package"],
-      fallback: -1
-    }
-  ];
-  const mapped = {};
-  const claimed = /* @__PURE__ */ new Set();
-  for (const d of defs) {
-    const idx = findCol(combinedCols, d.candidates, {
-      fallbackIndex: -1,
-      excludeSubstrings: d.excludeSubstrings
-    });
-    mapped[d.key] = idx;
-    if (idx >= 0) claimed.add(idx);
-  }
-  const allowPositionalFallback = combinedCols.length >= 20;
-  if (allowPositionalFallback) {
-    for (const d of defs) {
-      if (mapped[d.key] === -1 && d.fallback >= 0 && d.fallback < combinedCols.length && !claimed.has(d.fallback)) {
-        mapped[d.key] = d.fallback;
-      }
-    }
-  }
-  return mapped;
-}
-function getAutoDetailedMapping(combinedCols) {
-  const hasRahkaran = combinedCols.some((h) => h.includes("\u06A9\u062F \u0631\u0627\u0647\u06A9\u0627\u0631\u0627\u0646"));
-  const offset = hasRahkaran ? 0 : -1;
-  const defs = [
-    { key: "rowNo", candidates: ["\u0631\u062F\u06CC\u0641", "row no"], fallback: 0 },
-    { key: "arrivalDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", "arrival date"], fallback: 1 },
-    { key: "supplier", candidates: ["\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "supplier"], fallback: 2 },
-    { key: "origin", candidates: ["\u0645\u0628\u062F\u0627", "\u0645\u0628\u062F\u0623", "origin"], fallback: 3 },
-    { key: "shipmentNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0645\u062D\u0645\u0648\u0644\u0647", "\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "shipment no", "packing list"], fallback: 4 },
-    { key: "packageNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", "package no"], fallback: 5 },
-    { key: "itemNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0622\u06CC\u062A\u0645", "item no"], fallback: 6 },
-    { key: "generalDescription", candidates: ["\u0634\u0631\u062D \u06A9\u0644\u06CC", "general description"], fallback: 7 },
-    {
-      key: "description",
-      candidates: ["\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", "\u0634\u0631\u062D", "description"],
-      fallback: 8,
-      excludeSubstrings: ["\u0634\u0631\u062D \u06A9\u0644\u06CC", "general description", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A"]
-    },
-    { key: "size", candidates: ["\u0627\u0646\u062F\u0627\u0632\u0647", "\u0633\u0627\u06CC\u0632", "size"], fallback: 9 },
-    { key: "itemCode", candidates: ["\u06A9\u062F \u06A9\u0627\u0644\u0627", "item code"], fallback: 10 },
-    { key: "itemCategory", candidates: ["\u062F\u0633\u062A\u0647 \u0628\u0646\u062F\u06CC \u062A\u062E\u0635\u0635\u06CC", "\u0646\u0648\u0639 \u0642\u0644\u0645", "item classification", "item category"], fallback: -1 },
-    { key: "chemicalType", candidates: ["\u0646\u0648\u0639 \u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", "\u0645\u0627\u062F\u0647 \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", "chemical type"], fallback: -1 },
-    {
-      key: "productionDate",
-      candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062A\u0648\u0644\u06CC\u062F", "production date", "mfg date"],
-      fallback: -1,
-      excludeSubstrings: ["\u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake", "\u0648\u0631\u0648\u062F", "arrival", "\u0627\u0646\u0642\u0636\u0627", "exp", "\u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "opi", "\u062D\u0648\u0627\u0644\u0647", "miv", "\u0628\u0631\u06AF\u0634\u062A", "smr"]
-    },
-    {
-      key: "expirationDate",
-      candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627", "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0642\u0636\u0627\u0621", "expiration date", "expiry date"],
-      fallback: -1,
-      excludeSubstrings: ["\u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake", "\u0648\u0631\u0648\u062F", "arrival", "\u062A\u0648\u0644\u06CC\u062F", "production", "mfg"]
-    },
-    { key: "packingQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF", "packing qty"], fallback: 12 + offset },
-    { key: "actualQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u0648\u0627\u0642\u0639\u06CC", "actual qty"], fallback: 13 + offset },
-    { key: "shortage", candidates: ["\u06A9\u0633\u0631\u06CC", "\u0645\u0642\u062F\u0627\u0631 \u06A9\u0633\u0631\u06CC", "shortage"], fallback: -1, excludeSubstrings: ["\u0634\u0645\u0627\u0631\u0647", "\u0648\u0636\u0639\u06CC\u062A", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A", "mer"] },
-    { key: "surplus", candidates: ["\u0627\u0636\u0627\u0641\u06CC", "\u0645\u0642\u062F\u0627\u0631 \u0627\u0636\u0627\u0641\u06CC", "surplus"], fallback: -1 },
-    { key: "damagedQty", candidates: ["\u0622\u0633\u06CC\u0628 \u062F\u06CC\u062F\u0647", "damaged qty"], fallback: -1 },
-    { key: "mtoRef", candidates: ["mto"], fallback: -1 },
-    { key: "repNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "\u0634\u0645\u0627\u0631\u0647 rep", "rep no", "substitution no"], fallback: 16 + offset },
-    { key: "repStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "\u0648\u0636\u0639\u06CC\u062A rep", "rep status", "substitution status"], fallback: 17 + offset },
-    { key: "repReprocured", candidates: ["\u062A\u0627\u0645\u06CC\u0646 \u0645\u062C\u062F\u062F \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0634\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u0645\u062C\u062F\u062F \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0634\u062F\u0647", "reprocured"], fallback: -1 },
-    { key: "repDescription", candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A rep", "rep description", "substitution description"], fallback: 18 + offset },
-    { key: "countingUnit", candidates: ["\u0648\u0627\u062D\u062F \u0634\u0645\u0627\u0631\u0634", "counting unit"], fallback: 19 + offset },
-    { key: "island", candidates: ["\u062C\u0632\u06CC\u0631\u0647", "island"], fallback: 20 + offset },
-    { key: "system", candidates: ["\u0633\u06CC\u0633\u062A\u0645", "system"], fallback: 21 + offset, excludeSubstrings: ["\u0633\u0627\u0628", "sub"] },
-    { key: "subSystem", candidates: ["\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", "sub-system", "subsystem"], fallback: 22 + offset },
-    { key: "unit", candidates: ["\u0648\u0627\u062D\u062F", "unit"], fallback: 23 + offset, excludeSubstrings: ["\u0634\u0645\u0627\u0631\u0634", "counting"] },
-    { key: "opiNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "\u0634\u0645\u0627\u0631\u0647 opi", "opi no", "invitation no"], fallback: 24 + offset },
-    { key: "opiDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062F\u0639\u0648\u062A\u0646\u0627\u0645\u0647", "\u062A\u0627\u0631\u06CC\u062E opi", "opi date", "invitation date"], fallback: 25 + offset },
-    { key: "merNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", "\u0634\u0645\u0627\u0631\u0647 mer", "mer no", "discrepancy"], fallback: 26 + offset },
-    { key: "merStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", "\u0648\u0636\u0639\u06CC\u062A mer", "mer status"], fallback: 27 + offset },
-    {
-      key: "merDescription",
-      candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u06A9\u0633\u0631\u06CC/\u0645\u063A\u0627\u06CC\u0631\u062A", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u06A9\u0633\u0631\u06CC", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0645\u063A\u0627\u06CC\u0631\u062A", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A mer", "mer description", "shortage notes", "discrepancy notes"],
-      fallback: -1
-    },
-    {
-      key: "notes",
-      candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u062A\u062C\u0647\u06CC\u0632", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A", "equipment notes", "notes"],
-      fallback: 28 + offset,
-      excludeSubstrings: ["rep", "\u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC", "smr", "\u0628\u0631\u06AF\u0634\u062A\u06CC", "\u06A9\u0633\u0631\u06CC", "\u0645\u063A\u0627\u06CC\u0631\u062A", "mer"]
-    },
-    { key: "balanceStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u0628\u0627\u0644\u0627\u0646\u0633", "\u0648\u0636\u0639\u06CC\u062A \u0645\u0648\u0627\u0632\u0646\u0647", "\u0648\u0636\u0639\u06CC\u062A \u06A9\u0646\u062A\u0631\u0644 \u0645\u0635\u0631\u0641", "balance status", "bmr status"], fallback: 29 + offset },
-    { key: "storageLocation", candidates: ["\u0645\u062D\u0644 \u0646\u06AF\u0647\u062F\u0627\u0631\u06CC", "storage location"], fallback: 30 + offset },
-    { key: "gcvReceiptNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", "\u0634\u0645\u0627\u0631\u0647 \u0631\u0633\u06CC\u062F", "gcv", "receipt no"], fallback: 31 + offset },
-    { key: "receiver", candidates: ["\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647", "receiver"], fallback: 32 + offset, excludeSubstrings: ["\u062D\u0648\u0627\u0644\u0647", "miv"] },
-    { key: "gcvDeliveredQty", candidates: ["\u062A\u0639\u062F\u0627\u062F \u0631\u0633\u06CC\u062F \u0645\u0635\u0631\u0641", "\u0645\u0642\u062F\u0627\u0631 \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647 gcv", "\u0645\u0642\u062F\u0627\u0631 \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647", "gcv delivered"], fallback: 33 + offset },
-    {
-      key: "mivContractorNo",
-      candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647", "\u0634\u0645\u0627\u0631\u0647 miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 miv"],
-      fallback: 35 + offset,
-      excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"]
-    },
-    {
-      key: "mivContractorDate",
-      candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647", "\u062A\u0627\u0631\u06CC\u062E miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E miv"],
-      fallback: 36 + offset,
-      excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"]
-    },
-    {
-      key: "mivContractorQty",
-      candidates: ["\u0645\u0642\u062F\u0627\u0631 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0639\u062F\u0627\u062F \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u062A\u062D\u0648\u06CC\u0644 \u0634\u062F\u0647 \u0628\u0627 \u062D\u0648\u0627\u0644\u0647", "\u0645\u0642\u062F\u0627\u0631 miv \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u0642\u062F\u0627\u0631 miv"],
-      fallback: 37 + offset,
-      excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"]
-    },
-    { key: "mivReceiver", candidates: ["\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647 (\u062D\u0648\u0627\u0644\u0647)", "\u062A\u062D\u0648\u06CC\u0644 \u06AF\u06CC\u0631\u0646\u062F\u0647 \u062D\u0648\u0627\u0644\u0647", "miv receiver"], fallback: -1 },
-    { key: "smrContractorNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0634\u0645\u0627\u0631\u0647 smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631"], fallback: 39 + offset },
-    { key: "smrContractorDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC"], fallback: 40 + offset, excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"] },
-    { key: "smrContractorQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u0642\u062F\u0627\u0631 smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u0645\u062C\u0645\u0648\u0639 \u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC"], fallback: 41 + offset, excludeSubstrings: ["\u0645\u067E\u0646\u0627", "mapna", "\u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "employer"] },
-    { key: "smrContractorNote", candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A smr \u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631"], fallback: 42 + offset },
-    { key: "materialBalanceNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633 \u0645\u062A\u0631\u06CC\u0627\u0644", "\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0644\u0627\u0646\u0633", "\u0634\u0645\u0627\u0631\u0647 \u0645\u0648\u0627\u0632\u0646\u0647", "\u0645\u0648\u0627\u0632\u0646\u0647 \u0645\u0648\u0627\u062F", "\u06AF\u0632\u0627\u0631\u0634 \u0645\u0648\u0627\u0632\u0646\u0647", "\u0634\u0645\u0627\u0631\u0647 \u06AF\u0632\u0627\u0631\u0634 \u0645\u0648\u0627\u0632\u0646\u0647", "material balance no", "bmr no"], fallback: 43 + offset },
-    { key: "smrMapnaNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0634\u0645\u0627\u0631\u0647 smr \u0645\u067E\u0646\u0627"], fallback: 44 + offset },
-    { key: "smrMapnaDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0627\u0631\u06CC\u062E smr \u0645\u067E\u0646\u0627"], fallback: 45 + offset },
-    { key: "smrMapnaQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0639\u062F\u0627\u062F \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0645\u0642\u062F\u0627\u0631 smr \u0645\u067E\u0646\u0627"], fallback: 46 + offset },
-    { key: "smrMapnaNote", candidates: ["\u062A\u0648\u0636\u06CC\u062D\u0627\u062A \u0628\u0631\u06AF\u0634\u062A\u06CC \u0628\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0648\u0636\u06CC\u062D\u0627\u062A smr \u0645\u067E\u0646\u0627"], fallback: 47 + offset },
-    { key: "smrDeliverer", candidates: ["\u062A\u062D\u0648\u06CC\u0644 \u0622\u0648\u0631\u0646\u062F\u0647", "returned by", "smr deliverer"], fallback: -1 },
-    { key: "mivMapnaNo", candidates: ["\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0634\u0645\u0627\u0631\u0647 \u062D\u0648\u0627\u0644\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0634\u0645\u0627\u0631\u0647 miv \u0645\u067E\u0646\u0627", "miv \u0645\u067E\u0646\u0627"], fallback: 48 + offset },
-    { key: "mivMapnaDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0627\u0631\u06CC\u062E \u062D\u0648\u0627\u0644\u0647 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0627\u0631\u06CC\u062E miv \u0645\u067E\u0646\u0627"], fallback: 49 + offset },
-    { key: "mivMapnaQty", candidates: ["\u0645\u0642\u062F\u0627\u0631 \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u062A\u0639\u062F\u0627\u062F \u062D\u0648\u0627\u0644\u0647 \u0627\u0646\u0628\u0627\u0631 \u06A9\u0627\u0631\u0641\u0631\u0645\u0627", "\u0645\u0642\u062F\u0627\u0631 miv \u0645\u067E\u0646\u0627"], fallback: 50 + offset },
-    { key: "stocktakeStatus", candidates: ["\u0648\u0636\u0639\u06CC\u062A \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0648\u0636\u0639\u06CC\u062A \u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake status"], fallback: -1 },
-    { key: "stocktakeDate", candidates: ["\u062A\u0627\u0631\u06CC\u062E \u0622\u062E\u0631\u06CC\u0646 \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "\u062A\u0627\u0631\u06CC\u062E \u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "last stocktake date", "stocktake date"], fallback: -1 },
-    {
-      key: "stocktakeInfo",
-      candidates: ["\u0627\u0646\u0628\u0627\u0631 \u06AF\u0631\u062F\u0627\u0646\u06CC", "\u0627\u0646\u0628\u0627\u0631\u06AF\u0631\u062F\u0627\u0646\u06CC", "stocktake"],
-      fallback: 51 + offset,
-      excludeSubstrings: ["\u0648\u0636\u0639\u06CC\u062A", "status", "\u062A\u0627\u0631\u06CC\u062E", "date"]
-    }
-  ];
-  const mapped = {};
-  const claimed = /* @__PURE__ */ new Set();
-  for (const d of defs) {
-    const idx = d.candidates ? findCol(combinedCols, d.candidates, {
-      fallbackIndex: -1,
-      excludeSubstrings: d.excludeSubstrings
-    }) : -1;
-    mapped[d.key] = idx;
-    if (idx >= 0) claimed.add(idx);
-  }
-  const nonEmptyHeaderCount = combinedCols.filter((h) => normalizeHeaderText(h) !== "").length;
-  const allowPositionalFallback = nonEmptyHeaderCount >= 45;
-  if (allowPositionalFallback) {
-    for (const d of defs) {
-      if (mapped[d.key] === -1 && d.fallback >= 0 && d.fallback < combinedCols.length && !claimed.has(d.fallback)) {
-        mapped[d.key] = d.fallback;
-        claimed.add(d.fallback);
-      }
-    }
-  }
-  return mapped;
-}
-function getAutoTransitMapping(combinedCols) {
-  return {
-    arrivalDate: findCol(combinedCols, ["\u062A\u0627\u0631\u06CC\u062E \u0648\u0631\u0648\u062F", "arrival date"], 0),
-    overallStatus: findCol(combinedCols, ["\u0648\u0636\u0639\u06CC\u062A \u06A9\u0644\u06CC", "overall status"], 1),
-    inspectionRequest: findCol(combinedCols, ["\u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC", "inspection request"], 2),
-    releaseNetNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0631\u0644\u06CC\u0632\u0646\u062A", "release net no"], 3),
-    releaseNetDate: findCol(combinedCols, ["\u062A\u0627\u0631\u06CC\u062E \u0631\u0644\u06CC\u0632\u0646\u062A", "release net date"], 4),
-    mapnaShippingNotice: findCol(combinedCols, ["\u0627\u0639\u0644\u0627\u0645 \u062D\u0645\u0644 \u0628\u0647 \u0645\u067E\u0646\u0627", "shipping notice"], 5),
-    interimNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", "interim no"], 6),
-    interimDate: findCol(combinedCols, ["\u062A\u0627\u0631\u06CC\u062E \u0639\u0644\u06CC \u0627\u0644\u062D\u0633\u0627\u0628", "interim date"], 7),
-    supplier: findCol(combinedCols, ["\u062A\u0627\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "\u062A\u0623\u0645\u06CC\u0646 \u06A9\u0646\u0646\u062F\u0647", "supplier"], 8),
-    dispatchLocation: findCol(combinedCols, ["\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644", "dispatch location"], 9),
-    packingListNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A", "packing list"], 10),
-    packageNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647", "package no"], 11),
-    itemDescription: findCol(combinedCols, ["\u0634\u0631\u062D \u06A9\u0627\u0644\u0627", "item description"], 12),
-    system: findCol(combinedCols, ["\u0633\u06CC\u0633\u062A\u0645", "system"], { fallbackIndex: 13, excludeSubstrings: ["\u0633\u0627\u0628", "sub"] }),
-    subSystem: findCol(combinedCols, ["\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645", "sub-system"], 14),
-    unit: findCol(combinedCols, ["\u0648\u0627\u062D\u062F", "unit"], 15),
-    equipmentSupplyCode: findCol(combinedCols, ["\u06A9\u062F \u062A\u0627\u0645\u06CC\u0646 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A", "supply code"], 16),
-    carrierContractor: findCol(combinedCols, ["\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631 \u062D\u0645\u0644", "carrier contractor"], 17),
-    billOfLadingNo: findCol(combinedCols, ["\u0634\u0645\u0627\u0631\u0647 \u0628\u0627\u0631\u0646\u0627\u0645\u0647", "waybill"], 18),
-    amount: findCol(combinedCols, ["\u0645\u0628\u0644\u063A", "amount"], 19)
-  };
-}
-function inspectMatrixColumns(matrix, explicitScope) {
-  const scope = explicitScope || detectCsvScope(matrix) || "general";
-  const { combinedCols, dataStartIndex } = findDataStartAndHeaders(matrix, scope);
-  const maxCols = Math.max(
-    combinedCols.length,
-    ...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length),
-    0
-  );
-  const paddedCols = [];
-  for (let c = 0; c < maxCols; c += 1) {
-    paddedCols[c] = combinedCols[c] || "";
-  }
-  const autoMap = scope === "general" ? getAutoGeneralMapping(paddedCols) : scope === "detailed" ? getAutoDetailedMapping(paddedCols) : getAutoTransitMapping(paddedCols);
-  const sanitizedMap = {};
-  for (const [k, idx] of Object.entries(autoMap)) {
-    sanitizedMap[k] = idx >= 0 && idx < maxCols ? idx : -1;
-  }
-  const fileColumns = Array.from({ length: maxCols }, (_, c) => {
-    const samples = [];
-    for (let r = dataStartIndex; r < Math.min(matrix.length, dataStartIndex + 3); r += 1) {
-      const val = cleanStr(matrix[r]?.[c]);
-      if (val) samples.push(val);
-    }
-    return {
-      index: c,
-      header: paddedCols[c] || `\u0633\u062A\u0648\u0646 ${c + 1}`,
-      samples
-    };
-  });
-  return {
-    scope,
-    dataStartIndex,
-    fileColumns,
-    targetFields: getImportColumnsForScope(scope),
-    mapping: sanitizedMap
-  };
-}
-function parseGeneralCsv(matrix, assumedCalendar, createdBy, explicitMapping) {
-  const { dataStartIndex, combinedCols } = findDataStartAndHeaders(matrix, "general");
-  const maxCols = Math.max(...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length), 28);
-  const paddedCols = [...combinedCols];
-  while (paddedCols.length < maxCols) paddedCols.push("");
-  const auto = getAutoGeneralMapping(paddedCols);
-  const col = (k) => resolveIdx(explicitMapping, k, auto[k] ?? -1);
-  const idxRowNo = col("rowNo");
-  const idxArrivalDate = col("arrivalDate");
-  const idxReleaseNo = col("releaseNo");
-  const idxReleaseDate = col("releaseDate");
-  const idxSupplier = col("supplier");
-  const idxDispatch = col("dispatchLocation");
-  const idxEmployerMin = col("employerEntryMinutesNo");
-  const idxMapnaMin = col("mapnaEntryMinutesNo");
-  const idxPackingList = col("packingListNo");
-  const idxPackageNo = col("packageNo");
-  const idxPackageType = col("packageType");
-  const idxItemCount = col("itemCount");
-  const idxDesc = col("itemDescription");
-  const idxIsland = col("island");
-  const idxSystem = col("system");
-  const idxSubSystem = col("subSystem");
-  const idxUnit = col("unit");
-  const idxGross = col("grossWeight");
-  const idxNet = col("netWeight");
-  const idxLen = col("lengthCm");
-  const idxWidth = col("widthCm");
-  const idxHeight = col("heightCm");
-  const idxWaybill = col("billOfLadingNo");
-  const idxVehicle = col("vehicleNo");
-  const idxWeighbridge = col("weighbridgeWeight");
-  const idxFreight = col("freightCost");
-  const idxOpiNo = col("opiInvitationNo");
-  const idxOpiDate = col("opiInvitationDate");
-  const idxDriver = col("driverName");
-  const idxPurchasePackageNo = col("purchasePackageNo");
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  const rows = [];
-  const rejectedRows = [];
-  let skippedEmpty = 0;
-  for (let r = dataStartIndex; r < matrix.length; r += 1) {
-    const line = matrix[r] || [];
-    const hasAnyValue = line.some((cell) => cleanStr(cell) !== "");
-    if (!hasAnyValue) {
-      skippedEmpty += 1;
-      continue;
-    }
-    const packingListNo = idxPackingList >= 0 ? cleanStr(line[idxPackingList]) : "";
-    const itemDescription = idxDesc >= 0 ? cleanStr(line[idxDesc]) : "";
-    const packageNo = idxPackageNo >= 0 ? cleanStr(line[idxPackageNo]) : "";
-    const rawRowNo = idxRowNo >= 0 ? normalizeDigits(cleanStr(line[idxRowNo])) : "";
-    const record = {
-      rowNo: rawRowNo,
-      arrivalDate: idxArrivalDate >= 0 ? parseFlexibleDateToIso(line[idxArrivalDate] || "", assumedCalendar) : "",
-      releaseNo: idxReleaseNo >= 0 ? cleanStr(line[idxReleaseNo]) : "",
-      releaseDate: idxReleaseDate >= 0 ? parseFlexibleDateToIso(line[idxReleaseDate] || "", assumedCalendar) : "",
-      supplier: idxSupplier >= 0 ? cleanStr(line[idxSupplier]) : "",
-      dispatchLocation: idxDispatch >= 0 ? cleanStr(line[idxDispatch]) : "",
-      employerEntryMinutesNo: idxEmployerMin >= 0 ? cleanStr(line[idxEmployerMin]) : "",
-      mapnaEntryMinutesNo: idxMapnaMin >= 0 ? cleanStr(line[idxMapnaMin]) : "",
-      packingListNo,
-      packageNo,
-      packageType: idxPackageType >= 0 ? cleanStr(line[idxPackageType]) : "",
-      itemCount: idxItemCount >= 0 ? parseNum(line[idxItemCount]) : null,
-      itemDescription,
-      island: idxIsland >= 0 ? cleanStr(line[idxIsland]) : "",
-      system: idxSystem >= 0 ? cleanStr(line[idxSystem]) : "",
-      subSystem: idxSubSystem >= 0 ? cleanStr(line[idxSubSystem]) : "",
-      unit: idxUnit >= 0 ? cleanStr(line[idxUnit]) : "",
-      grossWeight: idxGross >= 0 ? parseNum(line[idxGross]) : null,
-      netWeight: idxNet >= 0 ? parseNum(line[idxNet]) : null,
-      lengthCm: idxLen >= 0 ? parseNum(line[idxLen]) : null,
-      widthCm: idxWidth >= 0 ? parseNum(line[idxWidth]) : null,
-      heightCm: idxHeight >= 0 ? parseNum(line[idxHeight]) : null,
-      billOfLadingNo: idxWaybill >= 0 ? cleanStr(line[idxWaybill]) : "",
-      vehicleNo: idxVehicle >= 0 ? cleanStr(line[idxVehicle]) : "",
-      weighbridgeWeight: idxWeighbridge >= 0 ? parseNum(line[idxWeighbridge]) : null,
-      freightCost: idxFreight >= 0 ? parseNum(line[idxFreight]) : null,
-      opiInvitationNo: idxOpiNo >= 0 ? cleanStr(line[idxOpiNo]) : "",
-      opiInvitationDate: idxOpiDate >= 0 ? parseFlexibleDateToIso(line[idxOpiDate] || "", assumedCalendar) : "",
-      driverName: idxDriver >= 0 ? cleanStr(line[idxDriver]) : "",
-      purchasePackageNo: idxPurchasePackageNo >= 0 ? cleanStr(line[idxPurchasePackageNo]) : "",
-      createdAt: now,
-      updatedAt: now,
-      createdBy
-    };
-    if (!packingListNo && !itemDescription && !packageNo) {
-      rejectedRows.push({
-        id: makeId(),
-        scope: "general",
-        sourceRowIndex: r + 1,
-        reasonCode: "missing_required",
-        reasonFa: "\u0631\u062F\u06CC\u0641 \u062F\u0627\u0631\u0627\u06CC \u0645\u0642\u0627\u062F\u06CC\u0631 \u0645\u062A\u0646\u06CC/\u0639\u062F\u062F\u06CC \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0627\u0633\u062A \u0627\u0645\u0627 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u06A9\u0644\u06CC\u062F\u06CC (\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A\u060C \u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647 \u06CC\u0627 \u0634\u0631\u062D \u06A9\u0627\u0644\u0627) \u062E\u0627\u0644\u06CC \u0627\u0633\u062A \u06CC\u0627 \u0633\u062A\u0648\u0646 \u0627\u0634\u062A\u0628\u0627\u0647 \u0646\u06AF\u0627\u0634\u062A \u0634\u062F\u0647.",
-        reasonEn: "Row contains non-empty cells but key identifiers (Packing List No., Package No., and Item Description) are all empty or mis-mapped.",
-        canForceReplace: false,
-        canForceAdd: true,
-        canEditAndRetry: true,
-        rawRow: line.map((c) => cleanStr(c)).filter(Boolean).slice(0, 8),
-        parsedRow: record
-      });
-      continue;
-    }
-    rows.push(record);
-  }
-  return { rows, skippedEmpty, rejectedRows };
-}
-function parseDetailedCsv(matrix, assumedCalendar, createdBy, explicitMapping) {
-  const { dataStartIndex, combinedCols } = findDataStartAndHeaders(matrix, "detailed");
-  const maxCols = Math.max(...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length), 52);
-  const paddedCols = [...combinedCols];
-  while (paddedCols.length < maxCols) paddedCols.push("");
-  const auto = getAutoDetailedMapping(paddedCols);
-  const col = (k) => resolveIdx(explicitMapping, k, auto[k] ?? -1);
-  const idxRowNo = col("rowNo");
-  const idxArrivalDate = col("arrivalDate");
-  const idxSupplier = col("supplier");
-  const idxOrigin = col("origin");
-  const idxShipmentNo = col("shipmentNo");
-  const idxPackageNo = col("packageNo");
-  const idxItemNo = col("itemNo");
-  const idxGenDesc = col("generalDescription");
-  const idxDesc = col("description");
-  const idxSize = col("size");
-  const idxItemCode = col("itemCode");
-  const idxItemCategory = col("itemCategory");
-  const idxChemicalType = col("chemicalType");
-  const idxProductionDate = col("productionDate");
-  const idxExpirationDate = col("expirationDate");
-  const idxPackingQty = col("packingQty");
-  const idxActualQty = col("actualQty");
-  const idxShortage = col("shortage");
-  const idxSurplus = col("surplus");
-  const idxDamagedQty = col("damagedQty");
-  const idxMto = col("mtoRef");
-  const idxRepNo = col("repNo");
-  const idxRepStatus = col("repStatus");
-  const idxRepReprocured = col("repReprocured");
-  const idxRepDesc = col("repDescription");
-  const idxCountingUnit = col("countingUnit");
-  const idxIsland = col("island");
-  const idxSystem = col("system");
-  const idxSubSystem = col("subSystem");
-  const idxUnit = col("unit");
-  const idxOpiNo = col("opiNo");
-  const idxOpiDate = col("opiDate");
-  const idxMerNo = col("merNo");
-  const idxMerStatus = col("merStatus");
-  const idxMerDesc = col("merDescription");
-  const idxNotes = col("notes");
-  const idxBalanceStatus = col("balanceStatus");
-  const idxStorageLoc = col("storageLocation");
-  const idxGcvNo = col("gcvReceiptNo");
-  const idxReceiver = col("receiver");
-  const idxGcvQty = col("gcvDeliveredQty");
-  const idxMivConNo = col("mivContractorNo");
-  const idxMivConDate = col("mivContractorDate");
-  const idxMivConQty = col("mivContractorQty");
-  const idxMivReceiver = col("mivReceiver");
-  const idxSmrConNo = col("smrContractorNo");
-  const idxSmrConDate = col("smrContractorDate");
-  const idxSmrConQty = col("smrContractorQty");
-  const idxSmrConNote = col("smrContractorNote");
-  const idxBalNo = col("materialBalanceNo");
-  const idxSmrMapNo = col("smrMapnaNo");
-  const idxSmrMapDate = col("smrMapnaDate");
-  const idxSmrMapQty = col("smrMapnaQty");
-  const idxSmrMapNote = col("smrMapnaNote");
-  const idxSmrDeliverer = col("smrDeliverer");
-  const idxMivMapNo = col("mivMapnaNo");
-  const idxMivMapDate = col("mivMapnaDate");
-  const idxMivMapQty = col("mivMapnaQty");
-  const idxStocktakeStatus = col("stocktakeStatus");
-  const idxStocktakeDate = col("stocktakeDate");
-  const idxStocktake = col("stocktakeInfo");
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  const rows = [];
-  const rejectedRows = [];
-  let skippedEmpty = 0;
-  for (let r = dataStartIndex; r < matrix.length; r += 1) {
-    const line = matrix[r] || [];
-    const hasAnyValue = line.some((cell) => cleanStr(cell) !== "");
-    if (!hasAnyValue) {
-      skippedEmpty += 1;
-      continue;
-    }
-    const shipmentNo = idxShipmentNo >= 0 ? cleanStr(line[idxShipmentNo]) : "";
-    const description = idxDesc >= 0 ? cleanStr(line[idxDesc]) : "";
-    const generalDescription = idxGenDesc >= 0 ? cleanStr(line[idxGenDesc]) : "";
-    const notesVal = idxNotes >= 0 ? cleanStr(line[idxNotes]) : "";
-    const rawChemicalType = idxChemicalType >= 0 ? cleanStr(line[idxChemicalType]) : "";
-    const parsedCat = idxItemCategory >= 0 ? normalizeItemCategory(line[idxItemCategory]) : "";
-    const inferred = !parsedCat ? inferItemClassification(description, notesVal, generalDescription) : { itemCategory: parsedCat, chemicalType: "" };
-    const itemCategory = parsedCat || (rawChemicalType ? "chemicals" : inferred.itemCategory);
-    const chemicalType = rawChemicalType || (itemCategory === "chemicals" ? inferred.chemicalType : "");
-    const packingQtyVal = idxPackingQty >= 0 ? parseNum(line[idxPackingQty]) : null;
-    const rawActualQtyVal = idxActualQty >= 0 ? parseNum(line[idxActualQty]) : null;
-    const parsedShortageVal = idxShortage >= 0 ? parseNum(line[idxShortage]) : null;
-    const parsedSurplusVal = idxSurplus >= 0 ? parseNum(line[idxSurplus]) : null;
-    let actualQtyVal = rawActualQtyVal;
-    if (actualQtyVal === null && packingQtyVal !== null) {
-      if (parsedShortageVal !== null && parsedShortageVal > 0) {
-        actualQtyVal = Math.max(0, packingQtyVal - parsedShortageVal);
-      } else if (parsedSurplusVal !== null && parsedSurplusVal > 0) {
-        actualQtyVal = packingQtyVal + parsedSurplusVal;
-      }
-    }
-    let productionDateVal = idxProductionDate >= 0 ? parseFlexibleDateToIso(line[idxProductionDate] || "", assumedCalendar) : "";
-    let expirationDateVal = idxExpirationDate >= 0 ? parseFlexibleDateToIso(line[idxExpirationDate] || "", assumedCalendar) : "";
-    const stocktakeInfoVal = idxStocktake >= 0 ? cleanStr(line[idxStocktake]) : "";
-    const stocktakeStatusVal = idxStocktakeStatus >= 0 ? cleanStr(line[idxStocktakeStatus]) : "";
-    const stocktakeDateVal = idxStocktakeDate >= 0 ? parseFlexibleDateToIso(line[idxStocktakeDate] || "", assumedCalendar) : "";
-    if (itemCategory === "chemicals" && (!productionDateVal || !expirationDateVal)) {
-      const extracted = extractChemicalDatesFromTexts(
-        [notesVal, description, generalDescription],
-        assumedCalendar
-      );
-      if (!productionDateVal && extracted.productionDate) productionDateVal = extracted.productionDate;
-      if (!expirationDateVal && extracted.expirationDate) expirationDateVal = extracted.expirationDate;
-    }
-    const record = {
-      rowNo: idxRowNo >= 0 ? normalizeDigits(cleanStr(line[idxRowNo])) : "",
-      arrivalDate: idxArrivalDate >= 0 ? parseFlexibleDateToIso(line[idxArrivalDate] || "", assumedCalendar) : "",
-      supplier: idxSupplier >= 0 ? cleanStr(line[idxSupplier]) : "",
-      origin: idxOrigin >= 0 ? cleanStr(line[idxOrigin]) : "",
-      shipmentNo,
-      packageNo: idxPackageNo >= 0 ? cleanStr(line[idxPackageNo]) : "",
-      itemNo: idxItemNo >= 0 ? cleanStr(line[idxItemNo]) : "",
-      generalDescription,
-      description,
-      size: idxSize >= 0 ? cleanStr(line[idxSize]) : "",
-      itemCode: idxItemCode >= 0 ? cleanStr(line[idxItemCode]) : "",
-      itemCategory,
-      chemicalType,
-      productionDate: productionDateVal,
-      expirationDate: expirationDateVal,
-      packingQty: packingQtyVal,
-      actualQty: actualQtyVal,
-      damagedQty: idxDamagedQty >= 0 ? parseNum(line[idxDamagedQty]) : null,
-      mtoRef: idxMto >= 0 ? cleanStr(line[idxMto]) : "",
-      repNo: idxRepNo >= 0 ? cleanStr(line[idxRepNo]) : "",
-      repStatus: normalizeRepStatus(
-        idxRepStatus >= 0 ? cleanStr(line[idxRepStatus]) : "",
-        Boolean(idxRepNo >= 0 && cleanStr(line[idxRepNo]))
-      ),
-      repReprocured: idxRepReprocured >= 0 ? cleanStr(line[idxRepReprocured]) : "",
-      repDescription: idxRepDesc >= 0 ? cleanStr(line[idxRepDesc]) : "",
-      countingUnit: idxCountingUnit >= 0 ? normalizeCountingUnitToFa(cleanStr(line[idxCountingUnit])) : "",
-      island: idxIsland >= 0 ? cleanStr(line[idxIsland]) : "",
-      system: idxSystem >= 0 ? cleanStr(line[idxSystem]) : "",
-      subSystem: idxSubSystem >= 0 ? cleanStr(line[idxSubSystem]) : "",
-      unit: idxUnit >= 0 ? cleanStr(line[idxUnit]) : "",
-      opiNo: idxOpiNo >= 0 ? cleanStr(line[idxOpiNo]) : "",
-      opiDate: idxOpiDate >= 0 ? parseFlexibleDateToIso(line[idxOpiDate] || "", assumedCalendar) : "",
-      merNo: idxMerNo >= 0 ? cleanStr(line[idxMerNo]) : "",
-      merStatus: idxMerStatus >= 0 ? cleanStr(line[idxMerStatus]) : "",
-      merDescription: idxMerDesc >= 0 ? cleanStr(line[idxMerDesc]) : "",
-      notes: notesVal,
-      materialBalanceNo: idxBalNo >= 0 ? cleanStr(line[idxBalNo]) : "",
-      balanceStatus: idxBalanceStatus >= 0 ? cleanStr(line[idxBalanceStatus]) : "",
-      storageLocation: idxStorageLoc >= 0 ? cleanStr(line[idxStorageLoc]) : "",
-      gcvReceiptNo: idxGcvNo >= 0 ? cleanStr(line[idxGcvNo]) : "",
-      receiver: idxReceiver >= 0 ? cleanStr(line[idxReceiver]) : "",
-      gcvDeliveredQty: idxGcvQty >= 0 ? parseNum(line[idxGcvQty]) : null,
-      mivContractorNo: idxMivConNo >= 0 ? cleanStr(line[idxMivConNo]) : "",
-      mivContractorDate: idxMivConDate >= 0 ? parseFlexibleDateToIso(line[idxMivConDate] || "", assumedCalendar) : "",
-      mivContractorQty: idxMivConQty >= 0 ? parseNum(line[idxMivConQty]) : null,
-      mivReceiver: idxMivReceiver >= 0 ? cleanStr(line[idxMivReceiver]) : "",
-      smrContractorNo: idxSmrConNo >= 0 ? cleanStr(line[idxSmrConNo]) : "",
-      smrContractorDate: idxSmrConDate >= 0 ? parseFlexibleDateToIso(line[idxSmrConDate] || "", assumedCalendar) : "",
-      smrContractorQty: idxSmrConQty >= 0 ? parseNum(line[idxSmrConQty]) : null,
-      smrContractorNote: idxSmrConNote >= 0 ? cleanStr(line[idxSmrConNote]) : "",
-      smrMapnaNo: idxSmrMapNo >= 0 ? cleanStr(line[idxSmrMapNo]) : "",
-      smrMapnaDate: idxSmrMapDate >= 0 ? parseFlexibleDateToIso(line[idxSmrMapDate] || "", assumedCalendar) : "",
-      smrMapnaQty: idxSmrMapQty >= 0 ? parseNum(line[idxSmrMapQty]) : null,
-      smrMapnaNote: idxSmrMapNote >= 0 ? cleanStr(line[idxSmrMapNote]) : "",
-      smrDeliverer: idxSmrDeliverer >= 0 ? cleanStr(line[idxSmrDeliverer]) : "",
-      mivMapnaNo: idxMivMapNo >= 0 ? cleanStr(line[idxMivMapNo]) : "",
-      mivMapnaDate: idxMivMapDate >= 0 ? parseFlexibleDateToIso(line[idxMivMapDate] || "", assumedCalendar) : "",
-      mivMapnaQty: idxMivMapQty >= 0 ? parseNum(line[idxMivMapQty]) : null,
-      stocktakeInfo: stocktakeInfoVal,
-      ...stocktakeStatusVal ? { stocktakeStatus: stocktakeStatusVal } : {},
-      ...stocktakeDateVal ? { stocktakeDate: stocktakeDateVal } : {},
-      shortageBackfills: [],
-      ...idxShortage >= 0 && parsedShortageVal !== null ? { shortage: parsedShortageVal } : {},
-      ...idxSurplus >= 0 && parsedSurplusVal !== null ? { surplus: parsedSurplusVal } : {},
-      createdAt: now,
-      updatedAt: now,
-      createdBy
-    };
-    if (!shipmentNo && !description && !generalDescription) {
-      rejectedRows.push({
-        id: makeId(),
-        scope: "detailed",
-        sourceRowIndex: r + 1,
-        reasonCode: "missing_required",
-        reasonFa: "\u0631\u062F\u06CC\u0641 \u062F\u0627\u0631\u0627\u06CC \u062F\u0627\u062F\u0647 \u0627\u0633\u062A \u0627\u0645\u0627 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0627\u0635\u0644\u06CC (\u0634\u0645\u0627\u0631\u0647 \u0645\u062D\u0645\u0648\u0644\u0647/\u067E\u06A9\u06CC\u0646\u06AF\u060C \u0634\u0631\u062D \u06CC\u0627 \u0634\u0631\u062D \u06A9\u0644\u06CC) \u062E\u0627\u0644\u06CC \u0647\u0633\u062A\u0646\u062F \u06CC\u0627 \u0633\u062A\u0648\u0646 \u0627\u0634\u062A\u0628\u0627\u0647 \u0646\u06AF\u0627\u0634\u062A \u0634\u062F\u0647\u200C\u0627\u0646\u062F.",
-        reasonEn: "Row contains data but key identifiers (Shipment No., Description, and General Description) are empty or mis-mapped.",
-        canForceReplace: false,
-        canForceAdd: true,
-        canEditAndRetry: true,
-        rawRow: line.map((c) => cleanStr(c)).filter(Boolean).slice(0, 8),
-        parsedRow: record
-      });
-      continue;
-    }
-    rows.push(record);
-  }
-  return { rows, skippedEmpty, rejectedRows };
-}
-function parseTransitCsv(matrix, assumedCalendar, createdBy, explicitMapping) {
-  const { dataStartIndex, combinedCols } = findDataStartAndHeaders(matrix, "transit");
-  const maxCols = Math.max(...matrix.slice(0, Math.min(20, matrix.length)).map((r) => r.length), 20);
-  const paddedCols = [...combinedCols];
-  while (paddedCols.length < maxCols) paddedCols.push("");
-  const auto = getAutoTransitMapping(paddedCols);
-  const col = (k) => resolveIdx(explicitMapping, k, auto[k] ?? -1);
-  const idxArrivalDate = col("arrivalDate");
-  const idxOverallStatus = col("overallStatus");
-  const idxInspectionReq = col("inspectionRequest");
-  const idxReleaseNetNo = col("releaseNetNo");
-  const idxReleaseNetDate = col("releaseNetDate");
-  const idxShippingNotice = col("mapnaShippingNotice");
-  const idxInterimNo = col("interimNo");
-  const idxInterimDate = col("interimDate");
-  const idxSupplier = col("supplier");
-  const idxDispatch = col("dispatchLocation");
-  const idxPackingList = col("packingListNo");
-  const idxPackageNo = col("packageNo");
-  const idxItemDescription = col("itemDescription");
-  const idxSystem = col("system");
-  const idxSubSystem = col("subSystem");
-  const idxUnit = col("unit");
-  const idxSupplyCode = col("equipmentSupplyCode");
-  const idxCarrier = col("carrierContractor");
-  const idxWaybill = col("billOfLadingNo");
-  const idxAmount = col("amount");
-  const now = (/* @__PURE__ */ new Date()).toISOString();
-  const rows = [];
-  const rejectedRows = [];
-  let skippedEmpty = 0;
-  for (let r = dataStartIndex; r < matrix.length; r += 1) {
-    const line = matrix[r] || [];
-    const hasAnyValue = line.some((cell) => cleanStr(cell) !== "");
-    if (!hasAnyValue) {
-      skippedEmpty += 1;
-      continue;
-    }
-    const packingListNo = idxPackingList >= 0 ? cleanStr(line[idxPackingList]) : "";
-    const itemDescription = idxItemDescription >= 0 ? cleanStr(line[idxItemDescription]) : "";
-    const rawOverallStatus = idxOverallStatus >= 0 ? cleanStr(line[idxOverallStatus]) : "";
-    const overallStatus = rawOverallStatus ? normalizeTransitStatus(rawOverallStatus) : "";
-    const record = {
-      rowNo: String(rows.length + 1),
-      arrivalDate: idxArrivalDate >= 0 ? parseFlexibleDateToIso(line[idxArrivalDate] || "", assumedCalendar) : "",
-      overallStatus: overallStatus || "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644",
-      inspectionRequest: idxInspectionReq >= 0 ? cleanStr(line[idxInspectionReq]) : "",
-      releaseNetNo: idxReleaseNetNo >= 0 ? cleanStr(line[idxReleaseNetNo]) : "",
-      releaseNetDate: idxReleaseNetDate >= 0 ? parseFlexibleDateToIso(line[idxReleaseNetDate] || "", assumedCalendar) : "",
-      mapnaShippingNotice: idxShippingNotice >= 0 ? cleanStr(line[idxShippingNotice]) : "",
-      interimNo: idxInterimNo >= 0 ? cleanStr(line[idxInterimNo]) : "",
-      interimDate: idxInterimDate >= 0 ? parseFlexibleDateToIso(line[idxInterimDate] || "", assumedCalendar) : "",
-      supplier: idxSupplier >= 0 ? cleanStr(line[idxSupplier]) : "",
-      dispatchLocation: idxDispatch >= 0 ? cleanStr(line[idxDispatch]) : "",
-      packingListNo,
-      packageNo: idxPackageNo >= 0 ? cleanStr(line[idxPackageNo]) : "",
-      itemDescription,
-      system: idxSystem >= 0 ? cleanStr(line[idxSystem]) : "",
-      subSystem: idxSubSystem >= 0 ? cleanStr(line[idxSubSystem]) : "",
-      unit: idxUnit >= 0 ? cleanStr(line[idxUnit]) : "",
-      equipmentSupplyCode: idxSupplyCode >= 0 ? cleanStr(line[idxSupplyCode]) : "",
-      carrierContractor: idxCarrier >= 0 ? cleanStr(line[idxCarrier]) : "",
-      billOfLadingNo: idxWaybill >= 0 ? cleanStr(line[idxWaybill]) : "",
-      amount: idxAmount >= 0 ? parseNum(line[idxAmount]) : null,
-      createdAt: now,
-      updatedAt: now,
-      createdBy
-    };
-    if (!packingListNo && !itemDescription && !overallStatus) {
-      rejectedRows.push({
-        id: makeId(),
-        scope: "transit",
-        sourceRowIndex: r + 1,
-        reasonCode: "missing_required",
-        reasonFa: "\u0631\u062F\u06CC\u0641 \u062F\u0627\u0631\u0627\u06CC \u062F\u0627\u062F\u0647 \u0627\u0633\u062A \u0627\u0645\u0627 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u06A9\u0644\u06CC\u062F\u06CC (\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A\u060C \u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u0648 \u0648\u0636\u0639\u06CC\u062A \u06A9\u0644\u06CC) \u062E\u0627\u0644\u06CC \u0647\u0633\u062A\u0646\u062F.",
-        reasonEn: "Row contains data but key identifiers (Packing List No., Item Description, and Overall Status) are empty.",
-        canForceReplace: false,
-        canForceAdd: true,
-        canEditAndRetry: true,
-        rawRow: line.map((c) => cleanStr(c)).filter(Boolean).slice(0, 8),
-        parsedRow: record
-      });
-      continue;
-    }
-    rows.push(record);
-  }
-  return { rows, skippedEmpty, rejectedRows };
 }
 
 // src/server/store.ts
@@ -11413,298 +13674,6 @@ function stripDetailedEntryImages(d) {
   return rest;
 }
 
-// src/shared/generalDescription.ts
-var UPPERCASE_ACRONYMS = /* @__PURE__ */ new Set([
-  "IPE",
-  "HBA",
-  "HEA",
-  "HEB",
-  "HEM",
-  "UPN",
-  "UPE",
-  "IPN",
-  "RHS",
-  "SHS",
-  "CHS",
-  "PVC",
-  "UPVC",
-  "CPVC",
-  "HDPE",
-  "LDPE",
-  "MDPE",
-  "PEX",
-  "PPR",
-  "PP",
-  "PE",
-  "PTFE",
-  "FRP",
-  "GRP",
-  "GRE",
-  "SS",
-  "CS",
-  "AS",
-  "LTCS",
-  "PLC",
-  "DCS",
-  "HMI",
-  "SCADA",
-  "HVAC",
-  "UPS",
-  "VFD",
-  "VSD",
-  "MCC",
-  "MCB",
-  "MCCB",
-  "ACB",
-  "VCB",
-  "RCCB",
-  "RCBO",
-  "ELCB",
-  "CT",
-  "PT",
-  "VT",
-  "RTD",
-  "LED",
-  "LCD",
-  "OPI",
-  "MTO",
-  "MER",
-  "GCV",
-  "MIV",
-  "SMR",
-  "REP",
-  "OSDR",
-  "NCR",
-  "API",
-  "ASME",
-  "ANSI",
-  "ASTM",
-  "DIN",
-  "ISO",
-  "IEC",
-  "NEMA",
-  "DN",
-  "PN",
-  "SCH",
-  "SMLS",
-  "ERW",
-  "SAW",
-  "LSAW",
-  "SSAW",
-  "BW",
-  "SW",
-  "NPT",
-  "BSP",
-  "BSPT",
-  "BSPP",
-  "RF",
-  "FF",
-  "RTJ",
-  "WN",
-  "SO",
-  "BL",
-  "LJ",
-  "SF6",
-  "AC",
-  "DC",
-  "ID",
-  "OD",
-  "CNC",
-  "GIS",
-  "AIS",
-  "HV",
-  "MV",
-  "LV",
-  "XLPE",
-  "SWA",
-  "AWA",
-  "UV",
-  "PRV",
-  "PSV",
-  "PCV",
-  "FCV",
-  "LCV",
-  "TCV",
-  "XV",
-  "MOV",
-  "SDV",
-  "BDV",
-  "NRV",
-  "OEM",
-  "MAPNA"
-]);
-function formatWord(word) {
-  const clean = word.trim();
-  if (!clean) return "";
-  if (clean === "&" || clean === "/" || clean === "-") return clean;
-  if (clean.includes("-")) {
-    return clean.split("-").map((part) => formatWord(part)).join("-");
-  }
-  const upper = clean.toUpperCase();
-  if (UPPERCASE_ACRONYMS.has(upper)) {
-    return upper;
-  }
-  const alphaOnly = upper.replace(/[^A-Z0-9]/g, "");
-  if (alphaOnly && UPPERCASE_ACRONYMS.has(alphaOnly)) {
-    return upper;
-  }
-  return clean.charAt(0).toUpperCase() + clean.slice(1).toLowerCase();
-}
-function formatGeneralDescriptionCase(raw) {
-  const trimmed = (raw || "").replace(/\s+/g, " ").trim();
-  if (!trimmed) return "";
-  return trimmed.split(" ").map((token) => formatWord(token)).filter(Boolean).join(" ");
-}
-var MATERIAL_RULES = [
-  // Valves (specific types first)
-  { pattern: /\b(safety\s+relief\s+valve|psv|prv)\b/i, label: "Safety Relief Valve" },
-  { pattern: /\b(safety\s+valve)\b/i, label: "Safety Valve" },
-  { pattern: /\b(relief\s+valve)\b/i, label: "Relief Valve" },
-  { pattern: /\b(control\s+valve|fcv|pcv|lcv|tcv)\b/i, label: "Control Valve" },
-  { pattern: /\b(solenoid\s+valve)\b/i, label: "Solenoid Valve" },
-  { pattern: /\b(butterfly\s+valve)\b/i, label: "Butterfly Valve" },
-  { pattern: /\b(ball\s+valve)\b/i, label: "Ball Valve" },
-  { pattern: /\b(gate\s+valve)\b/i, label: "Gate Valve" },
-  { pattern: /\b(globe\s+valve)\b/i, label: "Globe Valve" },
-  { pattern: /\b(check\s+valve|non[\s-]*return\s+valve|nrv)\b/i, label: "Check Valve" },
-  { pattern: /\b(needle\s+valve)\b/i, label: "Needle Valve" },
-  { pattern: /\b(plug\s+valve)\b/i, label: "Plug Valve" },
-  { pattern: /\b(diaphragm\s+valve)\b/i, label: "Diaphragm Valve" },
-  { pattern: /\b(pinch\s+valve)\b/i, label: "Pinch Valve" },
-  { pattern: /\b(relief|shut[\s-]*off|isolation|drain|vent|bleed)\s+valve\b/i, label: "Valve" },
-  { pattern: /\bvalve\b|شیر/i, label: "Valve" },
-  // Steel profiles & structural acronyms (keep acronyms uppercase!)
-  { pattern: /\bipe[\s\-_]*\d*\b/i, label: "IPE Beam" },
-  { pattern: /\bhba[\s\-_]*\d*\b/i, label: "HBA Beam" },
-  { pattern: /\bheb[\s\-_]*\d*\b/i, label: "HEB Beam" },
-  { pattern: /\bhea[\s\-_]*\d*\b/i, label: "HEA Beam" },
-  { pattern: /\bhem[\s\-_]*\d*\b/i, label: "HEM Beam" },
-  { pattern: /\bupn[\s\-_]*\d*\b/i, label: "UPN Channel" },
-  { pattern: /\bupe[\s\-_]*\d*\b/i, label: "UPE Channel" },
-  { pattern: /\bipn[\s\-_]*\d*\b/i, label: "IPN Beam" },
-  { pattern: /\bh[\s-]*beam\b/i, label: "H-Beam" },
-  { pattern: /\bi[\s-]*beam\b/i, label: "I-Beam" },
-  { pattern: /\b(u[\s-]*channel|c[\s-]*channel|channel\s+bar)\b|ناودانی/i, label: "Channel" },
-  { pattern: /\b(angle\s+bar|equal\s+angle|unequal\s+angle|l[\s-]*angle)\b|نبشی/i, label: "Angle" },
-  { pattern: /\b(grating)\b|گریتینگ/i, label: "Grating" },
-  { pattern: /\b(steel\s+plate|chequered\s+plate|plate)\b|ورق/i, label: "Plate" },
-  { pattern: /\b(sheet)\b/i, label: "Sheet" },
-  { pattern: /\b(rebar|deformed\s+bar|round\s+bar|flat\s+bar)\b|میلگرد|تسمه/i, label: "Steel Bar" },
-  // Flanges, Fittings, Piping
-  { pattern: /\b(blind\s+flange)\b/i, label: "Blind Flange" },
-  { pattern: /\b(spectacle\s+blind)\b/i, label: "Spectacle Blind" },
-  { pattern: /\b(weld\s*neck\s+flange|wn\s+flange|wnrf|slip[\s-]*on\s+flange|flange|flanges)\b|فلنج/i, label: "Flange" },
-  { pattern: /\b(concentric\s+reducer|eccentric\s+reducer|reducer)\b|تبدیل/i, label: "Reducer" },
-  { pattern: /\b(elbow|90\s*deg|45\s*deg|bend)\b|زانو/i, label: "Elbow" },
-  { pattern: /\b(equal\s+tee|reducing\s+tee|tee)\b|سه‌راهی|سه راهی/i, label: "Tee" },
-  { pattern: /\b(weldolet|sockolet|threadolet|latrolet|elbolet|olet)\b/i, label: "Olet" },
-  { pattern: /\b(coupling|full\s+coupling|half\s+coupling)\b|بوشن/i, label: "Coupling" },
-  { pattern: /\b(union)\b|مهره ماسوره/i, label: "Union" },
-  { pattern: /\b(nipple)\b|مغزی/i, label: "Nipple" },
-  { pattern: /\b(pipe\s+cap|end\s+cap|cap)\b|درپوش/i, label: "Cap" },
-  { pattern: /\b(bushing)\b/i, label: "Bushing" },
-  { pattern: /\b(saddle)\b/i, label: "Saddle" },
-  { pattern: /\b(expansion\s+joint|bellows)\b|لرزه‌گیر|لرزه گیر/i, label: "Expansion Joint" },
-  { pattern: /\b(steam\s+trap)\b|تله بخار/i, label: "Steam Trap" },
-  { pattern: /\b(y[\s-]*strainer|basket\s+strainer|strainer)\b|صافی/i, label: "Strainer" },
-  { pattern: /\b(manifold)\b|منیفولد/i, label: "Manifold" },
-  { pattern: /\b(hdpe\s+pipe)\b/i, label: "HDPE Pipe" },
-  { pattern: /\b(upvc\s+pipe)\b/i, label: "UPVC Pipe" },
-  { pattern: /\b(cpvc\s+pipe)\b/i, label: "CPVC Pipe" },
-  { pattern: /\b(pvc\s+pipe)\b/i, label: "PVC Pipe" },
-  { pattern: /\b(ss\s+pipe|stainless\s+steel\s+pipe)\b/i, label: "SS Pipe" },
-  { pattern: /\b(pipe|piping|spool)\b|لوله/i, label: "Pipe" },
-  { pattern: /\b(tubing|tube)\b|تیوب/i, label: "Tube" },
-  { pattern: /\b(flexible\s+hose|hydraulic\s+hose|hose)\b|شلنگ/i, label: "Hose" },
-  // Gaskets, Seals, Fasteners, Supports
-  { pattern: /\b(spiral\s+wound\s+gasket|ring\s+joint\s+gasket|gasket)\b|گسکت|واشر آب‌بندی/i, label: "Gasket" },
-  { pattern: /\b(o[\s-]*ring)\b/i, label: "O-Ring" },
-  { pattern: /\b(mechanical\s+seal|oil\s+seal|seal)\b|سیل/i, label: "Seal" },
-  { pattern: /\b(stud\s+bolt|studbolt)\b|استاد بولت/i, label: "Stud Bolt" },
-  { pattern: /\b(anchor\s+bolt)\b|انکر بولت/i, label: "Anchor Bolt" },
-  { pattern: /\b(u[\s-]*bolt)\b/i, label: "U-Bolt" },
-  { pattern: /\b(hex\s+bolt|bolt\s*&\s*nut|bolt)\b|پیچ/i, label: "Bolt & Nut" },
-  { pattern: /\b(hex\s+nut|lock\s+nut|nut)\b|مهره/i, label: "Nut" },
-  { pattern: /\b(spring\s+washer|flat\s+washer|washer)\b|واشر/i, label: "Washer" },
-  { pattern: /\b(pipe\s+clamp|clamp|clip)\b|بست/i, label: "Clamp" },
-  { pattern: /\b(pipe\s+support|spring\s+hanger|support|hanger|bracket)\b|ساپورت|براکت/i, label: "Support" },
-  // Electrical & Cable
-  { pattern: /\b(cable\s+tray|ladder\s+tray)\b|سینی کابل/i, label: "Cable Tray" },
-  { pattern: /\b(cable\s+gland|gland)\b|گلند/i, label: "Cable Gland" },
-  { pattern: /\b(cable\s+lug|lug)\b|کابلشو/i, label: "Cable Lug" },
-  { pattern: /\b(fiber\s+optic|foc)\b|فیبر نوری/i, label: "Fiber Optic Cable" },
-  { pattern: /\b(power\s+cable|control\s+cable|instrument\s+cable|xlpe|cable)\b|کابل/i, label: "Cable" },
-  { pattern: /\b(wire)\b|سیم/i, label: "Wire" },
-  { pattern: /\b(conduit)\b|کاندوئیت/i, label: "Conduit" },
-  { pattern: /\b(junction\s+box|terminal\s+box|pull\s+box)\b|جعبه تقسیم/i, label: "Junction Box" },
-  { pattern: /\b(terminal\s+block|terminal)\b|ترمینال/i, label: "Terminal Block" },
-  { pattern: /\b(mccb)\b/i, label: "MCCB Breaker" },
-  { pattern: /\b(mcb)\b/i, label: "MCB Breaker" },
-  { pattern: /\b(acb)\b/i, label: "ACB Breaker" },
-  { pattern: /\b(vcb)\b/i, label: "VCB Breaker" },
-  { pattern: /\b(circuit\s+breaker|breaker)\b|کلید اتوماتیک|بریکر/i, label: "Circuit Breaker" },
-  { pattern: /\b(contactor)\b|کنتاکتور/i, label: "Contactor" },
-  { pattern: /\b(relay)\b|رله/i, label: "Relay" },
-  { pattern: /\b(fuse)\b|فیوز/i, label: "Fuse" },
-  { pattern: /\b(switchgear|panel|cabinet|enclosure)\b|تابلو/i, label: "Panel & Switchgear" },
-  { pattern: /\b(transformer)\b|ترانسفورماتور/i, label: "Transformer" },
-  { pattern: /\b(busbar)\b|باسبار/i, label: "Busbar" },
-  { pattern: /\b(earthing|grounding)\b|ارت/i, label: "Earthing Material" },
-  { pattern: /\b(ups)\b/i, label: "UPS" },
-  { pattern: /\b(vfd|inverter|frequency\s+drive)\b|اینورتر|درایو/i, label: "VFD Drive" },
-  { pattern: /\b(battery|charger)\b|باتری/i, label: "Battery" },
-  { pattern: /\b(lighting|luminaire|floodlight|lamp)\b|چراغ|روشنایی/i, label: "Lighting Fixture" },
-  // Instrumentation & Control
-  { pattern: /\b(pressure\s+transmitter|dp\s+transmitter|temperature\s+transmitter|level\s+transmitter|flow\s+transmitter|transmitter)\b|ترانسمیتر/i, label: "Transmitter" },
-  { pattern: /\b(pressure\s+gauge|temperature\s+gauge|level\s+gauge|gauge|manometer)\b|گیج|مانومتر/i, label: "Gauge" },
-  { pattern: /\b(pressure\s+switch|temperature\s+switch|level\s+switch|flow\s+switch|limit\s+switch)\b/i, label: "Instrument Switch" },
-  { pattern: /\b(thermocouple)\b|ترموکوپل/i, label: "Thermocouple" },
-  { pattern: /\b(rtd|pt100)\b/i, label: "RTD Sensor" },
-  { pattern: /\b(thermowell)\b|ترمووِل/i, label: "Thermowell" },
-  { pattern: /\b(flow\s*meter|flowmeter)\b|فلومتر/i, label: "Flowmeter" },
-  { pattern: /\b(orifice\s+plate|orifice)\b|اوریفیس/i, label: "Orifice" },
-  { pattern: /\b(sensor|detector|analyzer)\b|سنسور/i, label: "Sensor" },
-  { pattern: /\b(plc)\b/i, label: "PLC" },
-  { pattern: /\b(dcs)\b/i, label: "DCS" },
-  { pattern: /\b(hmi)\b/i, label: "HMI" },
-  { pattern: /\b(actuator)\b|عملگر|اکچویتور/i, label: "Actuator" },
-  // Rotating & Mechanical Equipment
-  { pattern: /\b(centrifugal\s+pump|dosing\s+pump|metering\s+pump|pump)\b|پمپ/i, label: "Pump" },
-  { pattern: /\b(electric\s+motor|induction\s+motor|motor)\b|الکتروموتور|موتور/i, label: "Motor" },
-  { pattern: /\b(compressor)\b|کمپرسور/i, label: "Compressor" },
-  { pattern: /\b(blower|fan|ventilator)\b|فن|دمنده/i, label: "Fan & Blower" },
-  { pattern: /\b(gearbox|reducer\s+gear)\b|گیربکس/i, label: "Gearbox" },
-  { pattern: /\b(bearing)\b|بلبرینگ|یاتاقان/i, label: "Bearing" },
-  { pattern: /\b(filter\s+element|cartridge\s+filter|air\s+filter|oil\s+filter|filter)\b|فیلتر/i, label: "Filter" },
-  { pattern: /\b(heat\s+exchanger|exchanger|cooler|condenser|radiator)\b|مبدل/i, label: "Heat Exchanger" },
-  { pattern: /\b(hvac|ahu|chiller|damper)\b|دمپر/i, label: "HVAC Equipment" },
-  { pattern: /\b(tank|vessel|drum|separator)\b|مخزن/i, label: "Vessel & Tank" },
-  // Consumables & Insulation
-  { pattern: /\b(electrode|welding\s+rod|welding\s+wire|filler\s+metal)\b|الکترود/i, label: "Welding Consumable" },
-  { pattern: /\b(rock\s+wool|mineral\s+wool|glass\s+wool|insulation|cladding)\b|عایق/i, label: "Insulation" },
-  { pattern: /\b(paint|primer|coating|thinner)\b|رنگ/i, label: "Paint & Coating" },
-  { pattern: /\b(lubricant|grease|hydraulic\s+oil|turbine\s+oil|oil)\b|روغن|گریس/i, label: "Lubricant & Oil" }
-];
-function inferGeneralDescription(description) {
-  const clean = (description || "").replace(/\s+/g, " ").trim();
-  if (!clean) return "";
-  for (const rule of MATERIAL_RULES) {
-    if (rule.pattern.test(clean)) {
-      return formatGeneralDescriptionCase(rule.label);
-    }
-  }
-  const firstTokens = clean.replace(/["""'(),:;]/g, " ").split(/\s+/).filter((tok) => tok && !/^\d+(\.\d+)?$/.test(tok) && !/^\d+["']$/.test(tok));
-  if (firstTokens.length > 0) {
-    const first = firstTokens[0];
-    const acronymMatch = first.match(/^([A-Za-z]+)\d+$/);
-    if (acronymMatch && UPPERCASE_ACRONYMS.has(acronymMatch[1].toUpperCase())) {
-      return acronymMatch[1].toUpperCase();
-    }
-    return formatGeneralDescriptionCase(firstTokens.slice(0, 2).join(" "));
-  }
-  return "";
-}
-
 // src/shared/sizeExtractor.ts
 function toAsciiDigits(raw) {
   return raw.replace(/[۰-۹]/g, (d) => String(d.charCodeAt(0) - 1776)).replace(/[٠-٩]/g, (d) => String(d.charCodeAt(0) - 1632)).replace(/[×✕✖]/g, "x").replace(/[″“”]/g, '"').replace(/[′’]/g, "'");
@@ -12116,1397 +14085,53 @@ function buildDetailedMerDescription(item) {
   return base || rem;
 }
 
-// src/shared/smartExtractor.ts
-var MAX_DOCUMENT_BYTES = 15 * 1024 * 1024;
-var MAX_AUDIO_BYTES = 10 * 1024 * 1024;
-var ALLOWED_IMAGE_MIME_TYPES = /* @__PURE__ */ new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp"
-]);
-var ALLOWED_DOCUMENT_MIME_TYPES = /* @__PURE__ */ new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-  "application/pdf",
-  "text/plain",
-  "text/csv",
-  "text/tab-separated-values",
-  "application/csv"
-]);
-var ALLOWED_AUDIO_MIME_TYPES = /* @__PURE__ */ new Set([
-  "audio/webm",
-  "video/webm",
-  "audio/mp4",
-  "video/mp4",
-  "audio/x-m4a",
-  "audio/m4a",
-  "audio/aac",
-  "audio/mpeg",
-  "audio/mp3",
-  "audio/wav",
-  "audio/x-wav",
-  "audio/wave",
-  "audio/ogg",
-  "audio/opus",
-  "audio/flac"
-]);
-function normalizeMimeType(raw) {
-  return String(raw || "").split(";")[0].trim().toLowerCase();
-}
-function stripBase64DataUrl(raw) {
-  const s = String(raw || "").trim();
-  const idx = s.indexOf(",");
-  if (s.startsWith("data:") && idx >= 0) {
-    return s.slice(idx + 1).trim();
-  }
-  return s;
-}
-function estimateBase64ByteSize(base64Data) {
-  const clean = stripBase64DataUrl(base64Data).replace(/\s+/g, "");
-  if (!clean) return 0;
-  let padding = 0;
-  if (clean.endsWith("==")) padding = 2;
-  else if (clean.endsWith("=")) padding = 1;
-  return Math.max(0, Math.floor(clean.length * 3 / 4) - padding);
-}
-function validateAudioPayload(params) {
-  const cleanBase64 = stripBase64DataUrl(params.base64Data || "");
-  if (!cleanBase64) {
-    return {
-      ok: false,
-      status: 400,
-      code: "AUDIO_EMPTY",
-      errorFa: "\u062F\u0627\u062F\u0647 \u0635\u0648\u062A\u06CC \u0627\u0631\u0633\u0627\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-      errorEn: "No audio payload was provided."
-    };
-  }
-  const normalizedMime = normalizeMimeType(params.mimeType) || "audio/webm";
-  if (!ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime)) {
-    return {
-      ok: false,
-      status: 415,
-      code: "UNSUPPORTED_AUDIO_MIME",
-      errorFa: `\u0641\u0631\u0645\u062A \u0635\u0648\u062A\u06CC \xAB${normalizedMime}\xBB \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u0646\u0645\u06CC\u200C\u0634\u0648\u062F. \u0641\u0631\u0645\u062A\u200C\u0647\u0627\u06CC \u0645\u062C\u0627\u0632: WebM\u060C MP4/M4A\u060C MP3\u060C WAV \u0648 OGG.`,
-      errorEn: `Unsupported audio MIME type "${normalizedMime}". Supported formats: WebM, MP4/M4A, MP3, WAV, OGG.`
-    };
-  }
-  const byteSize = estimateBase64ByteSize(cleanBase64);
-  if (byteSize > MAX_AUDIO_BYTES) {
-    return {
-      ok: false,
-      status: 413,
-      code: "AUDIO_TOO_LARGE",
-      errorFa: "\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 \u06F1\u06F0 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0636\u0628\u0637 \u06A9\u0648\u062A\u0627\u0647\u200C\u062A\u0631\u06CC \u0627\u0646\u062C\u0627\u0645 \u062F\u0647\u06CC\u062F.",
-      errorEn: "Audio payload exceeds the 10 MB maximum limit. Please record a shorter clip."
-    };
-  }
-  return { ok: true, normalizedMime, byteSize, cleanBase64 };
-}
-function decodeBase64ToBytes(base64Data) {
-  const clean = stripBase64DataUrl(base64Data);
-  if (!clean) return new Uint8Array(0);
-  if (typeof Buffer !== "undefined") {
-    const buf = Buffer.from(clean, "base64");
-    return new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
-  }
-  const binary = atob(clean);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i += 1) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
-}
-var PDF_SYNTAX_NOISE_RE = /\b(?:obj|endobj|stream|endstream|xref|trailer|startxref|BT|ET|Tf|Td|TD|Tm|Tj|TJ|cm|re|rg|RG|gs|Do|q|Q)\b|\/(?:Type|Page|Pages|Font|Subtype|BaseFont|Filter|FlateDecode|DCTDecode|Length|Resources|ProcSet|MediaBox|Contents|Catalog|XObject|Image|Width|Height|ColorSpace|BitsPerComponent)\b/g;
-function extractPdfTextHeuristically(base64Data) {
-  try {
-    const bytes = decodeBase64ToBytes(base64Data);
-    if (bytes.length === 0) {
-      return { text: "", meaningfulCharCount: 0, wordCount: 0, isScanned: true };
-    }
-    const latin = new TextDecoder("latin1").decode(bytes);
-    const hasCompressedStreams = /\/FlateDecode\b/i.test(latin);
-    const hasImageXObjects = /\/Subtype\s*\/Image\b|\/DCTDecode\b|\/JPXDecode\b/i.test(latin);
-    const chunks = [];
-    const parenRe = /\(([^()\\]*(?:\\.[^()\\]*)*)\)/g;
-    let match = parenRe.exec(latin);
-    let safetyCounter = 0;
-    while (match && safetyCounter < 4e3) {
-      safetyCounter += 1;
-      const rawInner = match[1].replace(/\\n/g, "\n").replace(/\\r/g, " ").replace(/\\t/g, " ").replace(/\\([()\\])/g, "$1").trim();
-      if (rawInner.length >= 2 && rawInner.length <= 300) {
-        const printableRatio = (rawInner.match(/[A-Za-z0-9\u0600-\u06FF\s.,:/_-]/g)?.length || 0) / rawInner.length;
-        if (printableRatio >= 0.8 && /[A-Za-z0-9\u0600-\u06FF]{2,}/.test(rawInner)) {
-          chunks.push(rawInner);
-        }
-      }
-      match = parenRe.exec(latin);
-    }
-    const combined = chunks.join("\n").replace(PDF_SYNTAX_NOISE_RE, " ").replace(/[ \t]+/g, " ").replace(/\n{3,}/g, "\n\n").trim();
-    const meaningfulChars = (combined.match(/[A-Za-z0-9\u0600-\u06FF]/g) || []).length;
-    const words = combined.split(/\s+/).filter((w) => /[A-Za-z0-9\u0600-\u06FF]{2,}/.test(w));
-    const isScanned = meaningfulChars < 80 || words.length < 8 || hasImageXObjects && meaningfulChars < 180 || hasCompressedStreams && meaningfulChars < 120;
-    return {
-      text: combined,
-      meaningfulCharCount: meaningfulChars,
-      wordCount: words.length,
-      isScanned
-    };
-  } catch {
-    return { text: "", meaningfulCharCount: 0, wordCount: 0, isScanned: true };
-  }
-}
-function decideDocumentExtractionRoute(params) {
-  const normalizedMime = normalizeMimeType(params.mimeType);
-  const hasBase64 = Boolean(params.base64Data && stripBase64DataUrl(params.base64Data).length > 0);
-  const trimmedText = String(params.textData || "").trim();
-  if (!hasBase64 && !trimmedText) {
-    return {
-      ok: false,
-      status: 400,
-      code: "EMPTY_INPUT",
-      errorFa: "\u062F\u0627\u062F\u0647\u200C\u0627\u06CC \u0628\u0631\u0627\u06CC \u062A\u062D\u0644\u06CC\u0644 \u0627\u0631\u0633\u0627\u0644 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A.",
-      errorEn: "No input data provided for extraction."
-    };
-  }
-  if (hasBase64 && (params.mode === "voice" || ALLOWED_AUDIO_MIME_TYPES.has(normalizedMime))) {
-    const audioCheck = validateAudioPayload({
-      base64Data: params.base64Data,
-      mimeType: normalizedMime || "audio/webm"
-    });
-    if (!audioCheck.ok) return audioCheck;
-    return {
-      ok: true,
-      route: "voice",
-      normalizedMime: audioCheck.normalizedMime,
-      byteSize: audioCheck.byteSize
-    };
-  }
-  if (hasBase64) {
-    const byteSize = estimateBase64ByteSize(params.base64Data);
-    if (byteSize > MAX_DOCUMENT_BYTES) {
-      return {
-        ok: false,
-        status: 413,
-        code: "DOCUMENT_TOO_LARGE",
-        errorFa: "\u062D\u062C\u0645 \u0641\u0627\u06CC\u0644 \u0627\u0631\u0633\u0627\u0644\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 (\u06F1\u06F5 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A) \u0627\u0633\u062A.",
-        errorEn: "Uploaded file payload exceeds the 15 MB limit."
-      };
-    }
-    if (!normalizedMime || !ALLOWED_DOCUMENT_MIME_TYPES.has(normalizedMime)) {
-      return {
-        ok: false,
-        status: 415,
-        code: "UNSUPPORTED_MIME_TYPE",
-        errorFa: `\u0641\u0631\u0645\u062A \u0641\u0627\u06CC\u0644 \xAB${normalizedMime || "\u0646\u0627\u0645\u0634\u062E\u0635"}\xBB \u0645\u062C\u0627\u0632 \u0646\u06CC\u0633\u062A. \u0641\u0631\u0645\u062A\u200C\u0647\u0627\u06CC \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC\u200C\u0634\u062F\u0647: PNG\u060C JPG\u060C WEBP\u060C PDF\u060C CSV \u0648 \u0645\u062A\u0646.`,
-        errorEn: `Unsupported file MIME type "${normalizedMime || "unknown"}". Allowed: PNG, JPG, WEBP, PDF, CSV, and plain text.`
-      };
-    }
-    if (ALLOWED_IMAGE_MIME_TYPES.has(normalizedMime)) {
-      return {
-        ok: true,
-        route: "vision",
-        normalizedMime: normalizedMime === "image/jpg" ? "image/jpeg" : normalizedMime,
-        byteSize
-      };
-    }
-    if (normalizedMime === "application/pdf") {
-      if (trimmedText.length >= 120) {
-        return {
-          ok: true,
-          route: "pdf_text",
-          normalizedMime,
-          extractedText: trimmedText,
-          byteSize
-        };
-      }
-      const pdfInspect = extractPdfTextHeuristically(params.base64Data);
-      if (!pdfInspect.isScanned && pdfInspect.text) {
-        return {
-          ok: true,
-          route: "pdf_text",
-          normalizedMime,
-          extractedText: pdfInspect.text,
-          byteSize
-        };
-      }
-      return {
-        ok: true,
-        route: "pdf_ocr",
-        normalizedMime,
-        byteSize
-      };
-    }
-    const decodedText = trimmedText || new TextDecoder("utf-8", { fatal: false }).decode(decodeBase64ToBytes(params.base64Data));
-    return {
-      ok: true,
-      route: "text",
-      normalizedMime,
-      extractedText: decodedText,
-      byteSize
-    };
-  }
-  return {
-    ok: true,
-    route: "text",
-    normalizedMime: normalizedMime || "text/plain",
-    extractedText: trimmedText,
-    byteSize: trimmedText.length
-  };
-}
-function cleanText(raw) {
-  return normalizeDigits(raw || "").replace(/\u200c/g, " ").replace(/\r\n/g, "\n").replace(/[ \t]+/g, " ").trim();
-}
-function normalizeHeaderToken(raw) {
-  return normalizeDigits(String(raw || "")).replace(/[\u200c\u200f\u00a0]/g, " ").replace(/ي/g, "\u06CC").replace(/ك/g, "\u06A9").toLowerCase().replace(/[()[\]{}:：_./\\|-]+/g, " ").replace(/\s+/g, " ").trim();
-}
-function parseLooseNumber(raw) {
-  if (typeof raw === "number") return Number.isFinite(raw) ? raw : null;
-  const s = normalizeDigits(String(raw ?? "")).trim();
-  if (!s) return null;
-  const m = s.match(/-?\d[\d,،٬\s]*(?:\.\d+)?/);
-  if (!m) return null;
-  const clean = m[0].replace(/[,،٬\s]/g, "");
-  const n = Number(clean);
-  return Number.isFinite(n) ? n : null;
-}
-function extractRegexGroup(text, patterns) {
-  for (const re of patterns) {
-    const m = text.match(re);
-    if (m && m[1]) {
-      const val = m[1].trim().replace(/[،,.;:]+$/, "").trim();
-      if (val) return val;
-    }
-  }
-  return "";
-}
-function extractNumberGroup(text, patterns) {
-  const s = extractRegexGroup(text, patterns);
-  if (!s) return null;
-  return parseLooseNumber(s);
-}
-function extractVehiclePlate(text) {
-  const norm = cleanText(text);
-  const m = norm.match(
-    /(\d{1,2})\s*(?:ایران|iran|ir)?\s*(\d{3})\s*([\u0600-\u06FF])\s*(\d{2})/i
-  );
-  if (m) {
-    return `${m[1]} \u0627\u06CC\u0631\u0627\u0646 ${m[2]} ${m[3]} ${m[4]}`;
-  }
-  const rev = norm.match(
-    /(\d{2})\s*([\u0600-\u06FF])\s*(\d{3})\s*(?:ایران|iran|ir)\s*(\d{1,2})/i
-  );
-  if (rev) {
-    return `${rev[4]} \u0627\u06CC\u0631\u0627\u0646 ${rev[3]} ${rev[2]} ${rev[1]}`;
-  }
-  return extractRegexGroup(norm, [
-    /(?:پلاک|شماره خودرو|خودرو|vehicle(?:\s*no)?|plate)\s*[:：=]?\s*([^\n،,]+)/i
-  ]);
-}
-function decodeBase64ToText(base64Data, mimeType = "") {
-  try {
-    const bytes = decodeBase64ToBytes(base64Data);
-    if (bytes.length === 0) return "";
-    if (mimeType.includes("pdf")) {
-      return extractPdfTextHeuristically(base64Data).text;
-    }
-    return new TextDecoder("utf-8", { fatal: false }).decode(bytes);
-  } catch {
-    return "";
-  }
-}
-function detectDateInText(text, calendar = "jalali") {
-  const m = text.match(
-    /(?:تاریخ(?:\s+ورود)?|arrival\s*date|date)\s*[:：=]?\s*([0-9\u06F0-\u06F9]{2,4}[./-][0-9\u06F0-\u06F9]{1,2}[./-][0-9\u06F0-\u06F9]{1,2}|امروز|today)/i
-  );
-  if (m && m[1]) {
-    const raw = m[1].trim();
-    if (raw === "\u0627\u0645\u0631\u0648\u0632" || raw.toLowerCase() === "today") return getTodayIso();
-    const parsed = parseFlexibleDateToIso(raw, calendar);
-    if (parsed) return parsed;
-  }
-  const bare = text.match(/\b(\d{4}[./-]\d{1,2}[./-]\d{1,2})\b/);
-  if (bare) {
-    return parseFlexibleDateToIso(bare[1], calendar);
-  }
-  if (/امروز|\btoday\b/i.test(text)) {
-    return getTodayIso();
-  }
-  return "";
-}
-function prepareSpreadsheetSample(matrix, maxRows = 16, maxCols = 30) {
-  const out = [];
-  for (let r = 0; r < matrix.length && out.length < maxRows; r += 1) {
-    const row = matrix[r];
-    if (!Array.isArray(row)) continue;
-    const trimmed = row.slice(0, maxCols).map((cell) => String(cell ?? "").trim().slice(0, 120));
-    if (trimmed.some((c) => c.length > 0)) {
-      out.push(trimmed);
-    }
-  }
-  return out;
-}
-var GENERAL_COLUMN_SYNONYMS = {
-  packingListNo: [
-    /packing\s*list/i,
-    /\bpl\s*(?:no|num|#)?\b/i,
-    /shipment\s*(?:no|num|#)?/i,
-    /شماره\s*پکینگ/,
-    /پکینگ\s*لیست/,
-    /شماره\s*محموله/
-  ],
-  packageNo: [
-    /\bpkg\b/i,
-    /package\s*(?:no|num|#|id)/i,
-    /case\s*(?:no|num|#)/i,
-    /crate\s*(?:no|num|#)/i,
-    /box\s*(?:no|num|#)/i,
-    /marks?\s*(?:and|&)?\s*no/i,
-    /شماره\s*نگله/,
-    /شماره\s*بسته/,
-    /^نگله$/
-  ],
-  packageType: [
-    /package\s*type/i,
-    /packing\s*type/i,
-    /crate\s*type/i,
-    /kind\s*of\s*pkg/i,
-    /type\s*of\s*pack/i,
-    /نوع\s*بسته/,
-    /بسته\s*بندی/
-  ],
-  itemCount: [
-    /item\s*count/i,
-    /no\.?\s*of\s*items?/i,
-    /\bpcs\b/i,
-    /\bqty\b/i,
-    /quantity/i,
-    /تعداد\s*اقلام/,
-    /تعداد\s*قطعات/,
-    /^تعداد$/
-  ],
-  itemDescription: [
-    /item\s*desc/i,
-    /material\s*spec/i,
-    /commodity/i,
-    /contents?/i,
-    /description/i,
-    /goods\s*desc/i,
-    /شرح\s*کالا/,
-    /شرح\s*تجهیز/,
-    /توضیح\s*کالا/,
-    /^شرح$/
-  ],
-  grossWeight: [
-    /gross\s*(?:wt|weight)/i,
-    /\bgross\b/i,
-    /\bg\.?\s*w\.?\b/i,
-    /وزن\s*(?:پکینگ\s*)?ناخالص/,
-    /وزن\s*کل/
-  ],
-  netWeight: [
-    /net\s*(?:wt|weight)/i,
-    /\bnet\b/i,
-    /\bn\.?\s*w\.?\b/i,
-    /وزن\s*(?:پکینگ\s*)?خالص/
-  ],
-  lengthCm: [/\blength\b/i, /\bl\s*\(?(?:cm|mm|m)\)?/i, /^l$/i, /طول/],
-  widthCm: [/\bwidth\b/i, /\bw\s*\(?(?:cm|mm|m)\)?/i, /^w$/i, /عرض/],
-  heightCm: [/\bheight\b/i, /\bh\s*\(?(?:cm|mm|m)\)?/i, /^h$/i, /ارتفاع/],
-  dimensionsCombined: [/dim(?:ension)?s?/i, /l\s*[x×*]\s*w\s*[x×*]\s*h/i, /ابعاد/],
-  supplier: [/supplier/i, /vendor/i, /manufacturer/i, /shipper/i, /تامین\s*کننده/, /تأمین\s*کننده/, /فروشنده/],
-  dispatchLocation: [/dispatch/i, /origin/i, /port\s*of\s*loading/i, /محل\s*ارسال/, /مبدا/, /مبدأ/],
-  arrivalDate: [/arrival\s*date/i, /received?\s*date/i, /تاریخ\s*ورود/],
-  releaseNo: [/release\s*(?:note|no|#)/i, /شماره\s*ریلیز/, /ریلیز/],
-  billOfLadingNo: [/bill\s*of\s*lading/i, /waybill/i, /\bb\/?l\s*(?:no|#)?\b/i, /بارنامه/],
-  vehicleNo: [/vehicle\s*(?:no|plate)/i, /truck\s*(?:no|plate)/i, /پلاک/, /شماره\s*خودرو/],
-  driverName: [/driver/i, /راننده/],
-  island: [/island/i, /جزیره/],
-  subSystem: [/sub\s*-?\s*system/i, /ساب\s*سیستم/],
-  system: [/^system$/i, /\bsystem\b/i, /سیستم/],
-  unit: [/^unit$/i, /power\s*unit/i, /واحد\s*نیروگاهی/, /^واحد$/]
-};
-var DETAILED_COLUMN_SYNONYMS = {
-  shipmentNo: [/packing\s*list/i, /shipment\s*(?:no|#)?/i, /\bpl\s*(?:no|#)?\b/i, /شماره\s*پکینگ/, /شماره\s*محموله/],
-  packageNo: [/\bpkg\b/i, /package\s*(?:no|#)/i, /case\s*(?:no|#)/i, /box\s*(?:no|#)/i, /شماره\s*نگله/, /نگله/],
-  itemNo: [
-    /item\s*(?:no|num|#)/i,
-    /line\s*(?:no|#)/i,
-    /\bpos\.?\b/i,
-    /\bsr\.?\s*no\b/i,
-    /^no\.?$/i,
-    /ردیف/,
-    /شماره\s*آیتم/
-  ],
-  description: [
-    /material\s*spec/i,
-    /item\s*desc/i,
-    /detailed\s*desc/i,
-    /description/i,
-    /part\s*name/i,
-    /شرح\s*کالا/,
-    /شرح\s*دقیق/,
-    /^شرح$/
-  ],
-  generalDescription: [/general\s*desc/i, /category\s*desc/i, /شرح\s*کلی/],
-  itemCode: [
-    /item\s*code/i,
-    /part\s*(?:no|num|code|#)/i,
-    /material\s*code/i,
-    /tag\s*(?:no|#)/i,
-    /\bsku\b/i,
-    /کد\s*کالا/,
-    /پارت\s*نامبر/
-  ],
-  mtoRef: [/mto/i, /bom\s*ref/i, /drawing/i, /مرجع\s*mto/i],
-  size: [/\bsize\b/i, /spec(?:ification)?/i, /dimension/i, /rating/i, /سایز/, /ابعاد/],
-  packingQty: [
-    /packing\s*qty/i,
-    /\bqty\b/i,
-    /quantity/i,
-    /\bpcs\b/i,
-    /count/i,
-    /مقدار\s*پکینگ/,
-    /تعداد/,
-    /مقدار/
-  ],
-  actualQty: [/actual\s*qty/i, /received\s*qty/i, /مقدار\s*واقعی/, /شمارش\s*شده/],
-  damagedQty: [/damaged/i, /broken/i, /آسیب\s*دیده/],
-  countingUnit: [/\buom\b/i, /counting\s*unit/i, /unit\s*of\s*measure/i, /^unit$/i, /واحد\s*شمارش/],
-  notes: [/remark/i, /note/i, /comment/i, /توضیحات/, /یادداشت/],
-  productionDate: [/prod(?:uction)?\s*date/i, /mfg\s*date/i, /تاریخ\s*تولید/],
-  expirationDate: [/exp(?:ir(?:y|ation))?\s*date/i, /shelf\s*life/i, /تاریخ\s*انقضا/]
-};
-var PACKAGE_TYPE_EN_TO_FA = [
-  [/wood(?:en)?\s*(?:box|case)/i, "\u0635\u0646\u062F\u0648\u0642 \u0686\u0648\u0628\u06CC"],
-  [/crate/i, "\u062C\u0639\u0628\u0647 \u0645\u0634\u0628\u06A9"],
-  [/pallet/i, "\u067E\u0627\u0644\u062A"],
-  [/bundle/i, "\u0628\u0627\u0646\u062F\u0644"],
-  [/carton|corrugated/i, "\u06A9\u0627\u0631\u062A\u0646"],
-  [/drum|barrel/i, "\u0628\u0634\u06A9\u0647"],
-  [/bag|sack/i, "\u06A9\u06CC\u0633\u0647"],
-  [/reel|spool/i, "\u0642\u0631\u0642\u0631\u0647"],
-  [/loose|bare/i, "\u0641\u0644\u0647"],
-  [/steel\s*(?:box|frame|skid)|skid/i, "\u0627\u0633\u06A9\u06CC\u062F \u0641\u0644\u0632\u06CC"],
-  [/container/i, "\u06A9\u0627\u0646\u062A\u06CC\u0646\u0631"]
-];
-function normalizePackageTypeLabel(raw, lang = "fa") {
-  const trimmed = String(raw || "").trim();
-  if (!trimmed) return "";
-  if (lang === "fa") {
-    for (const [re, fa] of PACKAGE_TYPE_EN_TO_FA) {
-      if (re.test(trimmed)) return fa;
-    }
-    return trimmed;
-  }
-  return trimmed;
-}
-function extractMetadataFromPreHeaderRows(rows) {
-  const meta = {};
-  const joinedLines = [];
-  for (const row of rows) {
-    const nonEmpty = row.map((c) => String(c || "").trim()).filter(Boolean);
-    if (nonEmpty.length === 0) continue;
-    joinedLines.push(nonEmpty.join(" : "));
-    for (let c = 0; c < row.length - 1; c += 1) {
-      const k = normalizeHeaderToken(row[c]);
-      const v = String(row[c + 1] || "").trim();
-      if (!k || !v) continue;
-      if (!meta.packingListNo && /(?:packing\s*list|shipment|pl\s*no|شماره\s*پکینگ)/.test(k)) {
-        meta.packingListNo = v;
-      } else if (!meta.supplier && /(?:supplier|vendor|shipper|تامین|تأمین)/.test(k)) {
-        meta.supplier = v;
-      } else if (!meta.dispatchLocation && /(?:origin|dispatch|from|port|محل\s*ارسال|مبدا|مبدأ)/.test(k)) {
-        meta.dispatchLocation = v;
-      } else if (!meta.billOfLadingNo && /(?:bill\s*of\s*lading|waybill|b\s*l|بارنامه)/.test(k)) {
-        meta.billOfLadingNo = v;
-      } else if (!meta.arrivalDate && /(?:arrival\s*date|date|تاریخ)/.test(k)) {
-        meta.arrivalDate = v;
-      } else if (!meta.island && /(?:island|جزیره)/.test(k)) {
-        meta.island = v;
-      } else if (!meta.system && /(?:^system$|سیستم)/.test(k)) {
-        meta.system = v;
-      } else if (!meta.subSystem && /(?:sub\s*system|ساب\s*سیستم)/.test(k)) {
-        meta.subSystem = v;
-      } else if (!meta.unit && /(?:^unit$|واحد)/.test(k)) {
-        meta.unit = v;
-      }
-    }
-  }
-  const text = joinedLines.join("\n");
-  if (!meta.packingListNo) {
-    meta.packingListNo = extractRegexGroup(text, [
-      /(?:packing\s*list(?:\s*no)?|pl\s*(?:no|#)|شماره\s*پکینگ)\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
-    ]);
-  }
-  if (!meta.supplier) {
-    meta.supplier = extractRegexGroup(text, [
-      /(?:supplier|vendor|shipper|تامین\s*کننده|تأمین\s*کننده)\s*[:：=]\s*([^\n:]+)/i
-    ]);
-  }
-  if (!meta.dispatchLocation) {
-    meta.dispatchLocation = extractRegexGroup(text, [
-      /(?:origin|dispatch\s*location|port\s*of\s*loading|محل\s*ارسال|مبدا|مبدأ)\s*[:：=]\s*([^\n:]+)/i
-    ]);
-  }
-  return meta;
-}
-function inferSpreadsheetColumnMappingLocally(matrix, target) {
-  const synonyms = target === "general" ? GENERAL_COLUMN_SYNONYMS : DETAILED_COLUMN_SYNONYMS;
-  const maxScanRows = Math.min(matrix.length, 15);
-  let bestRowIdx = 0;
-  let bestScore = -1;
-  let bestMap = {};
-  let bestConf = {};
-  for (let r = 0; r < maxScanRows; r += 1) {
-    const row = matrix[r] || [];
-    const colMap = {};
-    const conf = {};
-    const usedCols = /* @__PURE__ */ new Set();
-    let score = 0;
-    const fieldOrder = Object.keys(synonyms);
-    for (const field of fieldOrder) {
-      const patterns = synonyms[field];
-      for (let c = 0; c < row.length; c += 1) {
-        if (usedCols.has(c)) continue;
-        const normCell = normalizeHeaderToken(row[c]);
-        if (!normCell || normCell.length > 70) continue;
-        let matchedIdx = -1;
-        for (let p = 0; p < patterns.length; p += 1) {
-          if (patterns[p].test(normCell)) {
-            matchedIdx = p;
-            break;
-          }
-        }
-        if (matchedIdx >= 0) {
-          colMap[field] = c;
-          usedCols.add(c);
-          conf[field] = matchedIdx <= 2 ? "high" : "medium";
-          score += matchedIdx <= 2 ? 2 : 1;
-          break;
-        }
-      }
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      bestRowIdx = r;
-      bestMap = colMap;
-      bestConf = conf;
-    }
-  }
-  const preHeaderRows = bestRowIdx > 0 ? matrix.slice(0, bestRowIdx) : [];
-  const generalMetadata = extractMetadataFromPreHeaderRows(preHeaderRows);
-  const warnings = [];
-  if (bestScore <= 0) {
-    warnings.push("\u0633\u0627\u062E\u062A\u0627\u0631 \u0633\u0631\u0633\u062A\u0648\u0646 \u0641\u0627\u06CC\u0644 \u0628\u0647\u200C\u0637\u0648\u0631 \u0642\u0637\u0639\u06CC \u0634\u0646\u0627\u0633\u0627\u06CC\u06CC \u0646\u0634\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u0646\u06AF\u0627\u0634\u062A \u0633\u062A\u0648\u0646\u200C\u0647\u0627 \u0648 \u0645\u0642\u0627\u062F\u06CC\u0631 \u067E\u06CC\u0634\u200C\u0646\u0645\u0627\u06CC\u0634 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u0648 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u06A9\u0646\u06CC\u062F.");
-  } else if (target === "general" && bestMap.itemDescription === void 0) {
-    warnings.push("\u0633\u062A\u0648\u0646 \xAB\u0634\u0631\u062D \u06A9\u0627\u0644\u0627\xBB \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0634\u0646\u0627\u0633\u0627\u06CC\u06CC \u0646\u0634\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u062A\u06A9\u0645\u06CC\u0644 \u0646\u0645\u0627\u06CC\u06CC\u062F.");
-  } else if (target === "detailed" && bestMap.description === void 0) {
-    warnings.push("\u0633\u062A\u0648\u0646 \xAB\u0634\u0631\u062D \u06A9\u0627\u0644\u0627\xBB \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0634\u0646\u0627\u0633\u0627\u06CC\u06CC \u0646\u0634\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u062A\u06A9\u0645\u06CC\u0644 \u0646\u0645\u0627\u06CC\u06CC\u062F.");
-  }
-  return {
-    headerRowIndex: bestRowIdx,
-    columnMap: bestMap,
-    generalMetadata,
-    confidenceByField: bestConf,
-    warnings
-  };
-}
-function parseCombinedDimensions(raw) {
-  const norm = normalizeDigits(String(raw || ""));
-  const m = norm.match(/(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)\s*[x×*]\s*(\d+(?:\.\d+)?)/i);
-  if (!m) return { l: null, w: null, h: null, assumedCm: false };
-  let l = Number(m[1]);
-  let w = Number(m[2]);
-  let h = Number(m[3]);
-  const explicitlyCm = /\bcm\b|سانتی/i.test(norm);
-  const explicitlyMm = /\bmm\b|میلی/i.test(norm);
-  let assumedCm = false;
-  if (explicitlyMm || Math.max(l, w, h) > 300) {
-    l = Number((l / 1e3).toFixed(3));
-    w = Number((w / 1e3).toFixed(3));
-    h = Number((h / 1e3).toFixed(3));
-    assumedCm = true;
-  } else if (explicitlyCm || Math.max(l, w, h) > 25) {
-    l = Number((l / 100).toFixed(3));
-    w = Number((w / 100).toFixed(3));
-    h = Number((h / 100).toFixed(3));
-    assumedCm = true;
-  }
-  return { l, w, h, assumedCm };
-}
-function isSummaryFooterRow(cells) {
-  const joined = normalizeHeaderToken(cells.filter(Boolean).slice(0, 4).join(" "));
-  return /^(?:total|grand\s*total|sub\s*total|sum|جمع\s*کل|مجموع)\b/.test(joined);
-}
-function applyColumnMappingToMatrix(matrix, mapping, target, options) {
-  const calendar = options?.calendar || "jalali";
-  const lang = options?.lang || "fa";
-  const engine = options?.engine || "local";
-  const route = options?.route || "spreadsheet_hybrid";
-  const headerIdx = Math.max(0, Math.min(matrix.length - 1, Number(mapping.headerRowIndex) || 0));
-  const headerRow = matrix[headerIdx] || [];
-  const colMap = mapping.columnMap || {};
-  const meta = mapping.generalMetadata || {};
-  const baseConf = mapping.confidenceByField || {};
-  const getCell = (row, field) => {
-    const idx = colMap[field];
-    if (typeof idx !== "number" || idx < 0 || idx >= row.length) return "";
-    return String(row[idx] ?? "").trim();
-  };
-  const dimHeaderIsCm = (field) => {
-    const idx = colMap[field];
-    if (typeof idx !== "number") return false;
-    const h = normalizeHeaderToken(headerRow[idx] || "");
-    return /\bcm\b|سانتی/.test(h);
-  };
-  const dimHeaderIsMm = (field) => {
-    const idx = colMap[field];
-    if (typeof idx !== "number") return false;
-    const h = normalizeHeaderToken(headerRow[idx] || "");
-    return /\bmm\b|میلی/.test(h);
-  };
-  const convertDimToMeters = (raw, field) => {
-    const n = parseLooseNumber(raw);
-    if (n === null) return { val: null, converted: false };
-    if (dimHeaderIsMm(field) || /\bmm\b/i.test(raw)) {
-      return { val: Number((n / 1e3).toFixed(3)), converted: true };
-    }
-    if (dimHeaderIsCm(field) || /\bcm\b/i.test(raw) || n > 25) {
-      return { val: Number((n / 100).toFixed(3)), converted: true };
-    }
-    return { val: n, converted: false };
-  };
-  const topWarnings = [...mapping.warnings || []];
-  if (target === "general") {
-    const packages = [];
-    const header = {
-      packingListNo: meta.packingListNo || "",
-      arrivalDate: meta.arrivalDate ? parseFlexibleDateToIso(meta.arrivalDate, calendar) : "",
-      releaseNo: meta.releaseNo || "",
-      releaseDate: meta.releaseDate ? parseFlexibleDateToIso(meta.releaseDate, calendar) : "",
-      supplier: meta.supplier || "",
-      dispatchLocation: meta.dispatchLocation || "",
-      billOfLadingNo: meta.billOfLadingNo || "",
-      vehicleNo: meta.vehicleNo ? extractVehiclePlate(meta.vehicleNo) : "",
-      driverName: meta.driverName || "",
-      island: meta.island || "",
-      system: meta.system || "",
-      subSystem: meta.subSystem || "",
-      unit: meta.unit || ""
-    };
-    for (let r = headerIdx + 1; r < matrix.length; r += 1) {
-      const row = matrix[r];
-      if (!Array.isArray(row) || row.every((c) => !String(c || "").trim())) continue;
-      if (isSummaryFooterRow(row)) continue;
-      const pkCell = getCell(row, "packingListNo");
-      if (pkCell && !header.packingListNo) header.packingListNo = pkCell;
-      const supCell = getCell(row, "supplier");
-      if (supCell && !header.supplier) header.supplier = supCell;
-      const dispCell = getCell(row, "dispatchLocation");
-      if (dispCell && !header.dispatchLocation) header.dispatchLocation = dispCell;
-      const arrCell = getCell(row, "arrivalDate");
-      if (arrCell && !header.arrivalDate) header.arrivalDate = parseFlexibleDateToIso(arrCell, calendar);
-      const relCell = getCell(row, "releaseNo");
-      if (relCell && !header.releaseNo) header.releaseNo = relCell;
-      const blCell = getCell(row, "billOfLadingNo");
-      if (blCell && !header.billOfLadingNo) header.billOfLadingNo = blCell;
-      const vehCell = getCell(row, "vehicleNo");
-      if (vehCell && !header.vehicleNo) header.vehicleNo = extractVehiclePlate(vehCell);
-      const drvCell = getCell(row, "driverName");
-      if (drvCell && !header.driverName) header.driverName = drvCell;
-      const rawPkgNo = getCell(row, "packageNo");
-      const rawDesc = getCell(row, "itemDescription");
-      const rawPkgType = getCell(row, "packageType");
-      const rawCount = getCell(row, "itemCount");
-      const rawGross = getCell(row, "grossWeight");
-      const rawNet = getCell(row, "netWeight");
-      if (!rawPkgNo && !rawDesc && !rawGross && !rawPkgType) continue;
-      const rowConf = {};
-      const rowWarns = [];
-      const packageNo2 = rawPkgNo || String(packages.length + 1);
-      rowConf.packageNo = rawPkgNo ? baseConf.packageNo || "high" : "low";
-      if (!rawPkgNo) rowWarns.push("\u0634\u0645\u0627\u0631\u0647 \u0646\u06AF\u0644\u0647 \u062F\u0631 \u0631\u062F\u06CC\u0641 \u062E\u0627\u0644\u06CC \u0628\u0648\u062F \u0648 \u0628\u0647\u200C\u0635\u0648\u0631\u062A \u062A\u0631\u062A\u06CC\u0628\u06CC \u067E\u06CC\u0634\u0646\u0647\u0627\u062F \u0634\u062F.");
-      const packageType = normalizePackageTypeLabel(rawPkgType, lang);
-      rowConf.packageType = packageType ? baseConf.packageType || "high" : "low";
-      if (!packageType) rowWarns.push("\u0646\u0648\u0639 \u0628\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0645\u0634\u062E\u0635 \u0646\u06CC\u0633\u062A.");
-      const parsedCount = parseLooseNumber(rawCount);
-      const itemCount = parsedCount !== null && parsedCount > 0 ? Math.round(parsedCount) : null;
-      rowConf.itemCount = itemCount !== null ? baseConf.itemCount || "high" : "medium";
-      const itemDescription = rawDesc;
-      rowConf.itemDescription = itemDescription ? baseConf.itemDescription || "high" : "low";
-      if (!itemDescription) rowWarns.push("\u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u062E\u0627\u0644\u06CC \u0627\u0633\u062A.");
-      const grossWeight = parseLooseNumber(rawGross);
-      const netWeight = parseLooseNumber(rawNet);
-      rowConf.grossWeight = grossWeight !== null ? baseConf.grossWeight || "high" : "medium";
-      rowConf.netWeight = netWeight !== null ? baseConf.netWeight || "high" : "medium";
-      if (grossWeight !== null && netWeight !== null && netWeight > grossWeight) {
-        rowWarns.push("\u0648\u0632\u0646 \u062E\u0627\u0644\u0635 \u0627\u0632 \u0648\u0632\u0646 \u0646\u0627\u062E\u0627\u0644\u0635 \u0628\u06CC\u0634\u062A\u0631 \u0627\u0633\u062A\u061B \u0644\u0637\u0641\u0627\u064B \u0628\u0631\u0631\u0633\u06CC \u0634\u0648\u062F.");
-        rowConf.netWeight = "low";
-      }
-      let lDim = convertDimToMeters(getCell(row, "lengthCm"), "lengthCm");
-      let wDim = convertDimToMeters(getCell(row, "widthCm"), "widthCm");
-      let hDim = convertDimToMeters(getCell(row, "heightCm"), "heightCm");
-      if (lDim.val === null && wDim.val === null && hDim.val === null) {
-        const comb = parseCombinedDimensions(getCell(row, "dimensionsCombined"));
-        if (comb.l !== null) {
-          lDim = { val: comb.l, converted: comb.assumedCm };
-          wDim = { val: comb.w, converted: comb.assumedCm };
-          hDim = { val: comb.h, converted: comb.assumedCm };
-        }
-      }
-      if (lDim.converted || wDim.converted || hDim.converted) {
-        rowConf.lengthCm = "medium";
-      }
-      const island = getCell(row, "island") || header.island || "";
-      const system = getCell(row, "system") || header.system || "";
-      const subSystem = getCell(row, "subSystem") || header.subSystem || "";
-      const unit = getCell(row, "unit") || header.unit || "";
-      if (island && !header.island) header.island = island;
-      if (system && !header.system) header.system = system;
-      if (subSystem && !header.subSystem) header.subSystem = subSystem;
-      if (unit && !header.unit) header.unit = unit;
-      packages.push({
-        packageNo: packageNo2,
-        packageType,
-        itemCount,
-        itemDescription,
-        island,
-        system,
-        subSystem,
-        unit,
-        grossWeight,
-        netWeight,
-        lengthCm: lDim.val,
-        widthCm: wDim.val,
-        heightCm: hDim.val,
-        confidence: rowConf,
-        warnings: rowWarns.length > 0 ? rowWarns : void 0
-      });
-    }
-    const headerConfidence = {
-      packingListNo: header.packingListNo ? "high" : "low",
-      supplier: header.supplier ? "high" : "low",
-      dispatchLocation: header.dispatchLocation ? "high" : "medium",
-      arrivalDate: header.arrivalDate ? "high" : "medium"
-    };
-    return {
-      summary: lang === "en" ? `Extracted ${packages.length} package rows deterministically across full sheet` : `${packages.length.toLocaleString("fa-IR")} \u0631\u062F\u06CC\u0641 \u0646\u06AF\u0644\u0647 \u0627\u0632 \u06A9\u0644 \u0634\u06CC\u062A \u0628\u0627 \u0646\u06AF\u0627\u0634\u062A \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0634\u062F`,
-      ...header,
-      header,
-      packages,
-      engine,
-      route,
-      offlineFallback: engine === "local",
-      warnings: topWarnings.length > 0 ? topWarnings : void 0,
-      confidenceByField: headerConfidence,
-      columnMapping: mapping
-    };
-  }
-  const items = [];
-  let shipmentNo = meta.packingListNo || meta.shipmentNo || "";
-  let packageNo = meta.packageNo || "";
-  for (let r = headerIdx + 1; r < matrix.length; r += 1) {
-    const row = matrix[r];
-    if (!Array.isArray(row) || row.every((c) => !String(c || "").trim())) continue;
-    if (isSummaryFooterRow(row)) continue;
-    const sCell = getCell(row, "shipmentNo");
-    if (sCell && !shipmentNo) shipmentNo = sCell;
-    const pCell = getCell(row, "packageNo");
-    if (pCell && !packageNo) packageNo = pCell;
-    const rawDesc = getCell(row, "description");
-    const rawCode = getCell(row, "itemCode");
-    const rawQty = getCell(row, "packingQty");
-    if (!rawDesc && !rawCode && !rawQty) continue;
-    const rowConf = {};
-    const rowWarns = [];
-    const itemNo = getCell(row, "itemNo") || String(items.length + 1);
-    const description = rawDesc || rawCode;
-    rowConf.description = rawDesc ? baseConf.description || "high" : "low";
-    if (!rawDesc) rowWarns.push("\u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u062F\u0631 \u0631\u062F\u06CC\u0641 \u062E\u0627\u0644\u06CC \u0627\u0633\u062A.");
-    const generalDescription = getCell(row, "generalDescription") || inferGeneralDescription(description);
-    const packingQty = parseLooseNumber(rawQty);
-    rowConf.packingQty = packingQty !== null ? baseConf.packingQty || "high" : "low";
-    if (packingQty === null) rowWarns.push("\u0645\u0642\u062F\u0627\u0631 \u067E\u06A9\u06CC\u0646\u06AF \u0645\u0634\u062E\u0635 \u0646\u06CC\u0633\u062A.");
-    const actualQty = parseLooseNumber(getCell(row, "actualQty"));
-    const damagedQty = parseLooseNumber(getCell(row, "damagedQty"));
-    const rawUnit = getCell(row, "countingUnit");
-    const countingUnit = normalizeCountingUnitToFa(rawUnit) || "\u0639\u062F\u062F";
-    rowConf.countingUnit = rawUnit ? "high" : "medium";
-    const notes = getCell(row, "notes");
-    const inferred = inferItemClassification(description, notes, generalDescription);
-    const prodRaw = getCell(row, "productionDate");
-    const expRaw = getCell(row, "expirationDate");
-    items.push({
-      itemNo,
-      description,
-      generalDescription,
-      itemCode: rawCode,
-      mtoRef: getCell(row, "mtoRef"),
-      size: getCell(row, "size"),
-      packingQty,
-      actualQty,
-      damagedQty,
-      countingUnit,
-      itemCategory: inferred.itemCategory,
-      chemicalType: inferred.itemCategory === "chemicals" ? inferred.chemicalType : "",
-      productionDate: prodRaw ? parseFlexibleDateToIso(prodRaw, calendar) : "",
-      expirationDate: expRaw ? parseFlexibleDateToIso(expRaw, calendar) : "",
-      notes,
-      confidence: rowConf,
-      warnings: rowWarns.length > 0 ? rowWarns : void 0
-    });
-  }
-  return {
-    summary: lang === "en" ? `Extracted ${items.length} detailed equipment rows across full sheet` : `${items.length.toLocaleString("fa-IR")} \u0642\u0644\u0645 \u062A\u062C\u0647\u06CC\u0632 \u0627\u0632 \u06A9\u0644 \u0634\u06CC\u062A \u0628\u0627 \u0646\u06AF\u0627\u0634\u062A \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0634\u062F`,
-    shipmentNo,
-    packageNo,
-    arrivalDate: meta.arrivalDate ? parseFlexibleDateToIso(meta.arrivalDate, calendar) : "",
-    supplier: meta.supplier || "",
-    origin: meta.dispatchLocation || "",
-    island: meta.island || "",
-    system: meta.system || "",
-    subSystem: meta.subSystem || "",
-    unit: meta.unit || "",
-    items,
-    engine,
-    route,
-    offlineFallback: engine === "local",
-    warnings: topWarnings.length > 0 ? topWarnings : void 0,
-    confidenceByField: {
-      shipmentNo: shipmentNo ? "high" : "medium",
-      packageNo: packageNo ? "high" : "medium"
-    },
-    columnMapping: mapping
-  };
-}
-function matchCanonicalOption(rawValue, options) {
-  const clean = normalizeHeaderToken(rawValue);
-  if (!clean) return { value: "", exact: false };
-  for (const opt of options) {
-    if (normalizeHeaderToken(opt) === clean) {
-      return { value: opt, exact: true };
-    }
-  }
-  const faPkg = normalizePackageTypeLabel(rawValue, "fa");
-  for (const opt of options) {
-    if (normalizeHeaderToken(opt) === normalizeHeaderToken(faPkg)) {
-      return { value: opt, exact: true };
-    }
-  }
-  for (const opt of options) {
-    const nOpt = normalizeHeaderToken(opt);
-    if (nOpt && (nOpt.includes(clean) || clean.includes(nOpt))) {
-      return { value: opt, exact: false };
-    }
-  }
-  return { value: rawValue.trim(), exact: false };
-}
-function validateAndNormalizeVoiceFieldValues(rawFields, fieldSchema, calendar = "jalali") {
-  const schemaMap = /* @__PURE__ */ new Map();
-  for (const f of fieldSchema) {
-    if (f && typeof f.key === "string" && f.key.trim()) {
-      schemaMap.set(f.key.trim(), f);
-    }
-  }
-  const fields = {};
-  const fieldConfidence = {};
-  const updatedKeys = [];
-  const warnings = [];
-  for (const [key, rawVal] of Object.entries(rawFields || {})) {
-    const def = schemaMap.get(key);
-    if (!def) continue;
-    if (rawVal === null || rawVal === void 0) continue;
-    const strVal = String(rawVal).trim();
-    if (!strVal) continue;
-    if (def.type === "integer") {
-      const n = parseLooseNumber(strVal);
-      if (n === null || !Number.isFinite(n)) {
-        warnings.push(`\u0645\u0642\u062F\u0627\u0631 \u0641\u06CC\u0644\u062F \xAB${def.labelFa}\xBB \u0639\u062F\u062F\u06CC \u0646\u0628\u0648\u062F \u0648 \u0646\u0627\u062F\u06CC\u062F\u0647 \u06AF\u0631\u0641\u062A\u0647 \u0634\u062F.`);
-        continue;
-      }
-      fields[key] = Math.max(0, Math.round(n));
-      fieldConfidence[key] = "high";
-      updatedKeys.push(key);
-    } else if (def.type === "number") {
-      const n = parseLooseNumber(strVal);
-      if (n === null || !Number.isFinite(n)) {
-        warnings.push(`\u0645\u0642\u062F\u0627\u0631 \u0641\u06CC\u0644\u062F \xAB${def.labelFa}\xBB \u0639\u062F\u062F\u06CC \u0646\u0628\u0648\u062F \u0648 \u0646\u0627\u062F\u06CC\u062F\u0647 \u06AF\u0631\u0641\u062A\u0647 \u0634\u062F.`);
-        continue;
-      }
-      fields[key] = n;
-      fieldConfidence[key] = "high";
-      updatedKeys.push(key);
-    } else if (def.type === "date") {
-      const iso = strVal === "\u0627\u0645\u0631\u0648\u0632" || strVal.toLowerCase() === "today" ? getTodayIso() : parseFlexibleDateToIso(strVal, calendar);
-      if (!iso) {
-        warnings.push(`\u062A\u0627\u0631\u06CC\u062E \u062A\u0634\u062E\u06CC\u0635\u200C\u062F\u0627\u062F\u0647\u200C\u0634\u062F\u0647 \u0628\u0631\u0627\u06CC \xAB${def.labelFa}\xBB \u0645\u0639\u062A\u0628\u0631 \u0646\u0628\u0648\u062F.`);
-        continue;
-      }
-      fields[key] = iso;
-      fieldConfidence[key] = "high";
-      updatedKeys.push(key);
-    } else if (def.type === "plate") {
-      const plate = extractVehiclePlate(strVal) || strVal;
-      fields[key] = plate;
-      fieldConfidence[key] = /\d{1,2}\s*ایران\s*\d{3}\s*[\u0600-\u06FF]\s*\d{2}/.test(plate) ? "high" : "medium";
-      updatedKeys.push(key);
-    } else {
-      if (Array.isArray(def.options) && def.options.length > 0) {
-        const matched = matchCanonicalOption(strVal, def.options);
-        if (matched.value) {
-          fields[key] = matched.value;
-          fieldConfidence[key] = matched.exact ? "high" : "medium";
-          if (!matched.exact && !def.options.includes(matched.value)) {
-            warnings.push(`\u0645\u0642\u062F\u0627\u0631 \xAB${matched.value}\xBB \u0628\u0631\u0627\u06CC \u0641\u06CC\u0644\u062F \xAB${def.labelFa}\xBB \u062F\u0631 \u0641\u0647\u0631\u0633\u062A \u067E\u06CC\u0634\u0646\u0647\u0627\u062F\u06CC \u0646\u0628\u0648\u062F\u061B \u0644\u0637\u0641\u0627\u064B \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.`);
-          }
-          updatedKeys.push(key);
-        }
-      } else {
-        fields[key] = strVal;
-        fieldConfidence[key] = "high";
-        updatedKeys.push(key);
-      }
-    }
-  }
-  return { fields, fieldConfidence, updatedKeys, warnings };
-}
-function mapTextToFormFieldsLocally(rawText, fieldSchema, target = "general", calendar = "jalali") {
-  const transcript = cleanText(rawText);
-  if (!transcript) {
-    return {
-      transcript: "",
-      fields: {},
-      fieldConfidence: {},
-      updatedKeys: [],
-      warnings: ["\u0645\u062A\u0646\u06CC \u0628\u0631\u0627\u06CC \u0646\u06AF\u0627\u0634\u062A \u0628\u0647 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0641\u0631\u0645 \u0648\u0627\u0631\u062F \u0646\u0634\u062F\u0647 \u0627\u0633\u062A."],
-      engine: "local",
-      route: "local"
-    };
-  }
-  const stopLookahead = "(?=\\s*(?:\u0634\u0645\u0627\u0631\u0647\\s*\u067E\u06A9\u06CC\u0646\u06AF|\u067E\u06A9\u06CC\u0646\u06AF\\s*\u0644\u06CC\u0633\u062A|\u067E\u06A9\u06CC\u0646\u06AF|\u062A\u0627\u0645\u06CC\u0646|\u062A\u0623\u0645\u06CC\u0646|\u062F\u0631\u062E\u0648\u0627\u0633\u062A\\s*\u06A9\u0646\u0646\u062F\u0647|\u0645\u062D\u0644\\s*\u0627\u0631\u0633\u0627\u0644|\u0645\u0628\u062F\u0627|\u0645\u0628\u062F\u0623|\u062A\u0627\u0631\u06CC\u062E|\u0631\u06CC\u0644\u06CC\u0632|\u0646\u06AF\u0644\u0647|\u067E\u06A9\u06CC\u062C|\u0646\u0648\u0639\\s*\u0628\u0633\u062A\u0647|\u062A\u0639\u062F\u0627\u062F\\s*\u0628\u0633\u062A\u0647|\u062A\u0639\u062F\u0627\u062F\\s*\u0627\u0642\u0644\u0627\u0645|\u062A\u0639\u062F\u0627\u062F|\u0645\u0642\u062F\u0627\u0631|\u0634\u0631\u062D\\s*\u06A9\u0644\u06CC|\u0634\u0631\u062D\\s*\u06A9\u0627\u0644\u0627|\u0634\u0631\u062D|\u062C\u0632\u06CC\u0631\u0647|\u0633\u06CC\u0633\u062A\u0645|\u0633\u0627\u0628\\s*\u0633\u06CC\u0633\u062A\u0645|\u0648\u0627\u062D\u062F|\u0628\u0627\u0631\u0646\u0627\u0645\u0647|\u0645\u062F\u0644\\s*\u062E\u0648\u062F\u0631\u0648|\u0646\u0648\u0639\\s*\u062E\u0648\u062F\u0631\u0648|\u067E\u0644\u0627\u06A9|\u0634\u0645\u0627\u0631\u0647\\s*\u062E\u0648\u062F\u0631\u0648|\u062E\u0648\u062F\u0631\u0648|\u0631\u0627\u0646\u0646\u062F\u0647|\u06A9\u0631\u0627\u06CC\u0647|\u0628\u0627\u0633\u06A9\u0648\u0644|\u0648\u0632\u0646|\u0637\u0648\u0644|\u0639\u0631\u0636|\u0627\u0631\u062A\u0641\u0627\u0639|\u06A9\u062F\\s*\u06A9\u0627\u0644\u0627|\u0633\u0627\u06CC\u0632|\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647|\u0645\u0648\u0627\u062F|\u0627\u0646\u0642\u0636\u0627|\u062A\u0648\u0644\u06CC\u062F|supplier|origin|dispatch|package|packing|item|qty|quantity|island|system|unit|weight|driver|plate|vehicle|freight|$|\\n|\u060C|,))";
-  const extracted = {};
-  const base = extractEquipmentOffline({
-    target,
-    mode: "voice",
-    textData: transcript,
-    calendar
-  });
-  if (target === "general") {
-    const g = base;
-    if (g.packingListNo) extracted.packingListNo = g.packingListNo;
-    if (g.arrivalDate) extracted.arrivalDate = g.arrivalDate;
-    if (g.supplier) extracted.supplier = g.supplier;
-    if (g.dispatchLocation) extracted.dispatchLocation = g.dispatchLocation;
-    if (g.employerEntryMinutesNo) extracted.employerEntryMinutesNo = g.employerEntryMinutesNo;
-    if (g.billOfLadingNo) extracted.billOfLadingNo = g.billOfLadingNo;
-    if (g.vehicleNo) extracted.vehicleNo = g.vehicleNo;
-    if (g.freightCost !== null && g.freightCost !== void 0) extracted.freightCost = g.freightCost;
-    if (g.driverName) extracted.driverName = g.driverName;
-    const requester = extractRegexGroup(transcript, [
-      new RegExp(`(?:\u062F\u0631\u062E\u0648\u0627\u0633\u062A\\s*\u06A9\u0646\u0646\u062F\u0647|\u067E\u06CC\u0645\u0627\u0646\u06A9\u0627\u0631|requester|contractor)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-    ]);
-    if (requester) extracted.requester = requester;
-    const releaseNo = extractRegexGroup(transcript, [
-      /(?:شماره\s*ریلیز|ریلیز\s*نوت|ریلیز|release\s*(?:note|no|#)?)\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
-    ]);
-    if (releaseNo) extracted.releaseNo = releaseNo;
-    const vehicleModel = extractRegexGroup(transcript, [
-      new RegExp(`(?:\u0645\u062F\u0644\\s*\u062E\u0648\u062F\u0631\u0648|\u0646\u0648\u0639\\s*\u062E\u0648\u062F\u0631\u0648|\u0648\u0633\u06CC\u0644\u0647\\s*\u0646\u0642\u0644\u06CC\u0647|vehicle\\s*model)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-    ]);
-    if (vehicleModel) extracted.vehicleModel = vehicleModel;
-    const weighbridgeWeight = extractNumberGroup(transcript, [
-      /(?:وزن\s*باسکول(?:\s*سایت)?|باسکول|weighbridge(?:\s*weight)?)\s*[:：=]?\s*([\d,،.]+)/i
-    ]);
-    if (weighbridgeWeight !== null) extracted.weighbridgeWeight = weighbridgeWeight;
-    const pkg0 = g.packages?.[0];
-    if (pkg0) {
-      if (pkg0.packageNo) extracted.packageNo = pkg0.packageNo;
-      if (pkg0.packageType) extracted.packageType = normalizePackageTypeLabel(pkg0.packageType, "fa");
-      if (pkg0.itemCount !== null && pkg0.itemCount !== void 0) extracted.itemCount = pkg0.itemCount;
-      if (pkg0.itemDescription) extracted.itemDescription = pkg0.itemDescription;
-      if (pkg0.island) extracted.island = pkg0.island;
-      if (pkg0.system) extracted.system = pkg0.system;
-      if (pkg0.subSystem) extracted.subSystem = pkg0.subSystem;
-      if (pkg0.unit) extracted.unit = pkg0.unit;
-      if (pkg0.grossWeight !== null && pkg0.grossWeight !== void 0) extracted.grossWeight = pkg0.grossWeight;
-      if (pkg0.netWeight !== null && pkg0.netWeight !== void 0) extracted.netWeight = pkg0.netWeight;
-      if (pkg0.lengthCm !== null && pkg0.lengthCm !== void 0) extracted.lengthCm = pkg0.lengthCm;
-      if (pkg0.widthCm !== null && pkg0.widthCm !== void 0) extracted.widthCm = pkg0.widthCm;
-      if (pkg0.heightCm !== null && pkg0.heightCm !== void 0) extracted.heightCm = pkg0.heightCm;
-    }
-  } else {
-    const d = base;
-    if (d.shipmentNo) extracted.shipmentNo = d.shipmentNo;
-    if (d.packageNo) extracted.packageNo = d.packageNo;
-    if (d.arrivalDate) extracted.arrivalDate = d.arrivalDate;
-    if (d.supplier) extracted.supplier = d.supplier;
-    if (d.origin) extracted.origin = d.origin;
-    if (d.island) extracted.island = d.island;
-    if (d.system) extracted.system = d.system;
-    if (d.subSystem) extracted.subSystem = d.subSystem;
-    if (d.unit) extracted.unit = d.unit;
-    const it0 = d.items?.[0];
-    if (it0) {
-      if (it0.itemNo) extracted.itemNo = it0.itemNo;
-      if (it0.description) extracted.description = it0.description;
-      if (it0.generalDescription) extracted.generalDescription = it0.generalDescription;
-      if (it0.itemCode) extracted.itemCode = it0.itemCode;
-      if (it0.size) extracted.size = it0.size;
-      if (it0.packingQty !== null && it0.packingQty !== void 0) extracted.packingQty = it0.packingQty;
-      if (it0.countingUnit) extracted.countingUnit = it0.countingUnit;
-      if (it0.itemCategory) extracted.itemCategory = it0.itemCategory;
-      if (it0.chemicalType) extracted.chemicalType = it0.chemicalType;
-    }
-  }
-  for (const field of fieldSchema) {
-    if (extracted[field.key] !== void 0) continue;
-    const escapedFa = field.labelFa.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-    const patterns = [
-      new RegExp(`${escapedFa}\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-    ];
-    if (field.labelEn) {
-      const escapedEn = field.labelEn.replace(/[.*+?^${}()|[\]\\]/g, "\\$&").replace(/\s+/g, "\\s+");
-      patterns.push(new RegExp(`${escapedEn}\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i"));
-    }
-    const found = extractRegexGroup(transcript, patterns);
-    if (found) extracted[field.key] = found;
-  }
-  const normalized = validateAndNormalizeVoiceFieldValues(extracted, fieldSchema, calendar);
-  if (normalized.updatedKeys.length === 0) {
-    normalized.warnings.push(
-      "\u0641\u06CC\u0644\u062F \u0645\u0634\u062E\u0635\u06CC \u0627\u0632 \u0645\u062A\u0646/\u062F\u0633\u062A\u0648\u0631 \u062A\u0634\u062E\u06CC\u0635 \u062F\u0627\u062F\u0647 \u0646\u0634\u062F. \u0646\u0645\u0648\u0646\u0647: \xAB\u0634\u0645\u0627\u0631\u0647 \u067E\u06A9\u06CC\u0646\u06AF PL-4020 \u062A\u0627\u0645\u06CC\u0646\u200C\u06A9\u0646\u0646\u062F\u0647 \u0632\u06CC\u0645\u0646\u0633 \u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644 \u062A\u0647\u0631\u0627\u0646\xBB."
-    );
-  }
-  return {
-    transcript,
-    fields: normalized.fields,
-    fieldConfidence: normalized.fieldConfidence,
-    updatedKeys: normalized.updatedKeys,
-    warnings: normalized.warnings,
-    engine: "local",
-    route: "local"
-  };
-}
-function tryTabularParse(text, target, calendar) {
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-  if (lines.length < 2) return null;
-  const isTsv = lines[0].includes("	") && lines[1].includes("	");
-  const isCsv = lines[0].includes(",") && lines[1].includes(",");
-  if (!isTsv && !isCsv) return null;
-  const matrix = isTsv ? lines.map((l) => l.split("	").map((c) => c.trim())) : parseCsvMatrix(text);
-  if (matrix.length < 2) return null;
-  if (target === "general") {
-    const parsed2 = parseGeneralCsv(matrix, calendar, "smart-offline");
-    if (parsed2.rows.length > 0) {
-      const first = parsed2.rows[0];
-      const header = {
-        packingListNo: first.packingListNo,
-        arrivalDate: first.arrivalDate,
-        releaseNo: first.releaseNo,
-        releaseDate: first.releaseDate,
-        supplier: first.supplier,
-        dispatchLocation: first.dispatchLocation,
-        employerEntryMinutesNo: first.employerEntryMinutesNo,
-        mapnaEntryMinutesNo: first.mapnaEntryMinutesNo,
-        billOfLadingNo: first.billOfLadingNo,
-        vehicleNo: first.vehicleNo,
-        weighbridgeWeight: first.weighbridgeWeight,
-        freightCost: first.freightCost,
-        opiInvitationNo: first.opiInvitationNo,
-        opiInvitationDate: first.opiInvitationDate,
-        driverName: first.driverName,
-        island: first.island,
-        system: first.system,
-        subSystem: first.subSystem,
-        unit: first.unit
-      };
-      return {
-        summary: `\u0627\u0633\u062A\u062E\u0631\u0627\u062C ${parsed2.rows.length} \u0646\u06AF\u0644\u0647 \u0627\u0632 \u0641\u0627\u06CC\u0644 \u062C\u062F\u0648\u0644\u06CC`,
-        ...header,
-        header,
-        packages: parsed2.rows.map((r) => ({
-          packageNo: r.packageNo,
-          packageType: r.packageType,
-          itemCount: r.itemCount,
-          itemDescription: r.itemDescription,
-          island: r.island,
-          system: r.system,
-          subSystem: r.subSystem,
-          unit: r.unit,
-          grossWeight: r.grossWeight,
-          netWeight: r.netWeight,
-          lengthCm: r.lengthCm,
-          widthCm: r.widthCm,
-          heightCm: r.heightCm
-        })),
-        engine: "local",
-        route: "spreadsheet_standard",
-        offlineFallback: true
-      };
-    }
-    const localMap2 = inferSpreadsheetColumnMappingLocally(matrix, "general");
-    if (Object.keys(localMap2.columnMap).length >= 2) {
-      return applyColumnMappingToMatrix(matrix, localMap2, "general", {
-        calendar,
-        engine: "local",
-        route: "spreadsheet_hybrid"
-      });
-    }
-    return null;
-  }
-  const parsed = parseDetailedCsv(matrix, calendar, "smart-offline");
-  if (parsed.rows.length > 0) {
-    const first = parsed.rows[0];
-    return {
-      summary: `\u0627\u0633\u062A\u062E\u0631\u0627\u062C ${parsed.rows.length} \u0642\u0644\u0645 \u0627\u0632 \u0641\u0627\u06CC\u0644 \u062C\u062F\u0648\u0644\u06CC`,
-      shipmentNo: first.shipmentNo,
-      packageNo: first.packageNo,
-      arrivalDate: first.arrivalDate,
-      supplier: first.supplier,
-      origin: first.origin,
-      island: first.island,
-      system: first.system,
-      subSystem: first.subSystem,
-      unit: first.unit,
-      storageLocation: first.storageLocation,
-      receiver: first.receiver,
-      items: parsed.rows.map((r) => {
-        const inferred = !r.itemCategory ? inferItemClassification(r.description, r.notes, r.generalDescription) : { itemCategory: r.itemCategory, chemicalType: "" };
-        const finalCategory = r.itemCategory || inferred.itemCategory;
-        return {
-          itemNo: r.itemNo,
-          description: r.description,
-          generalDescription: r.generalDescription || inferGeneralDescription(r.description),
-          itemCode: r.itemCode,
-          size: r.size,
-          packingQty: r.packingQty,
-          countingUnit: normalizeCountingUnitToFa(r.countingUnit) || "\u0639\u062F\u062F",
-          itemCategory: finalCategory,
-          chemicalType: r.chemicalType || (finalCategory === "chemicals" ? inferred.chemicalType : ""),
-          productionDate: r.productionDate || "",
-          expirationDate: r.expirationDate || "",
-          notes: r.notes
-        };
-      }),
-      engine: "local",
-      route: "spreadsheet_standard",
-      offlineFallback: true
-    };
-  }
-  const localMap = inferSpreadsheetColumnMappingLocally(matrix, "detailed");
-  if (Object.keys(localMap.columnMap).length >= 2) {
-    return applyColumnMappingToMatrix(matrix, localMap, "detailed", {
-      calendar,
-      engine: "local",
-      route: "spreadsheet_hybrid"
-    });
-  }
-  return null;
-}
-function extractEquipmentOffline(params) {
-  const calendar = params.calendar || "jalali";
-  const combinedRaw = [
-    params.textData || "",
-    params.base64Data ? decodeBase64ToText(params.base64Data, params.mimeType) : ""
-  ].filter(Boolean).join("\n");
-  const tabular = tryTabularParse(combinedRaw, params.target, calendar);
-  if (tabular) return tabular;
-  const text = cleanText(combinedRaw);
-  const stopLookahead = "(?=\\s*(?:\u062A\u0627\u0645\u06CC\u0646|\u062A\u0623\u0645\u06CC\u0646|\u0645\u062D\u0644 \u0627\u0631\u0633\u0627\u0644|\u0645\u0628\u062F\u0627|\u0645\u0628\u062F\u0623|\u062A\u0627\u0631\u06CC\u062E|\u0646\u06AF\u0644\u0647|\u067E\u06A9\u06CC\u062C|\u0646\u0648\u0639 \u0628\u0633\u062A\u0647|\u062A\u0639\u062F\u0627\u062F \u0627\u0642\u0644\u0627\u0645|\u062A\u0639\u062F\u0627\u062F|\u0645\u0642\u062F\u0627\u0631|\u0634\u0631\u062D \u06A9\u0644\u06CC|\u0634\u0631\u062D|\u062C\u0632\u06CC\u0631\u0647|\u0633\u06CC\u0633\u062A\u0645|\u0633\u0627\u0628 \u0633\u06CC\u0633\u062A\u0645|\u0648\u0627\u062D\u062F|\u0628\u0627\u0631\u0646\u0627\u0645\u0647|\u067E\u0644\u0627\u06A9|\u062E\u0648\u062F\u0631\u0648|\u0631\u0627\u0646\u0646\u062F\u0647|\u06A9\u0631\u0627\u06CC\u0647|\u0648\u0632\u0646|\u0637\u0648\u0644|\u0639\u0631\u0636|\u0627\u0631\u062A\u0641\u0627\u0639|\u06A9\u062F \u06A9\u0627\u0644\u0627|\u0633\u0627\u06CC\u0632|\u0635\u0648\u0631\u062A\u062C\u0644\u0633\u0647|\u0645\u0648\u0627\u062F|\u0627\u0646\u0642\u0636\u0627|\u062A\u0648\u0644\u06CC\u062F|supplier|origin|dispatch|package|packing|item|qty|quantity|island|system|unit|weight|$|\\n|\u060C|,))";
-  const packingListNo = extractRegexGroup(text, [
-    new RegExp(
-      `(?:\u0634\u0645\u0627\u0631\u0647\\s*)?(?:\u067E\u06A9\u06CC\u0646\u06AF\\s*\u0644\u06CC\u0633\u062A|\u067E\u06A9\u06CC\u0646\u06AF|\u0645\u062D\u0645\u0648\u0644\u0647|packing\\s*list(?:\\s*no)?|shipment(?:\\s*no)?|pl)\\s*[:\uFF1A=#]?\\s*([A-Za-z0-9_/-]+)`,
-      "i"
-    )
-  ]);
-  const packageNo = extractRegexGroup(text, [
-    new RegExp(`(?:\u0634\u0645\u0627\u0631\u0647\\s*)?(?:\u0646\u06AF\u0644\u0647|\u0628\u0633\u062A\u0647|package\\s*(?:no|#)?|pkg)\\s*[:\uFF1A=#]?\\s*([A-Za-z0-9_/-]+)`, "i")
-  ]);
-  const supplier = extractRegexGroup(text, [
-    new RegExp(`(?:\u062A\u0627\u0645\u06CC\u0646\\s*\u06A9\u0646\u0646\u062F\u0647|\u062A\u0623\u0645\u06CC\u0646\\s*\u06A9\u0646\u0646\u062F\u0647|\u0641\u0631\u0648\u0634\u0646\u062F\u0647|supplier|vendor)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const dispatchLocation = extractRegexGroup(text, [
-    new RegExp(`(?:\u0645\u062D\u0644\\s*\u0627\u0631\u0633\u0627\u0644|\u0645\u0628\u062F\u0627|\u0645\u0628\u062F\u0623|\u0634\u0647\u0631\\s*\u0627\u0631\u0633\u0627\u0644|dispatch(?:\\s*location)?|origin|from)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const arrivalDate = detectDateInText(text, calendar);
-  const island = extractRegexGroup(text, [
-    new RegExp(`(?:\u062C\u0632\u06CC\u0631\u0647|island)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const subSystem = extractRegexGroup(text, [
-    new RegExp(`(?:\u0633\u0627\u0628\\s*\u0633\u06CC\u0633\u062A\u0645|sub\\s*-?\\s*system)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const system = extractRegexGroup(text, [
-    new RegExp(`(?:\u0633\u06CC\u0633\u062A\u0645|system)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const unit = extractRegexGroup(text, [
-    new RegExp(`(?:\u0648\u0627\u062D\u062F\\s*\u0646\u06CC\u0631\u0648\u06AF\u0627\u0647\u06CC|\u0648\u0627\u062D\u062F|unit)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  if (params.target === "general") {
-    const packageType = extractRegexGroup(text, [
-      new RegExp(`(?:\u0646\u0648\u0639\\s*\u0628\u0633\u062A\u0647\\s*\u0628\u0646\u062F\u06CC|\u0628\u0633\u062A\u0647\\s*\u0628\u0646\u062F\u06CC|package\\s*type)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-    ]);
-    const itemCount = extractNumberGroup(text, [
-      /(?:تعداد\s*اقلام\s*نگله|تعداد\s*اقلام|item\s*count)\s*[:：=]?\s*([\d,،.]+)/i
-    ]);
-    const itemDescription = extractRegexGroup(text, [
-      new RegExp(`(?:\u0634\u0631\u062D\\s*\u06A9\u0627\u0644\u0627|\u062A\u0648\u0636\u06CC\u062D\\s*\u06A9\u0627\u0644\u0627|\u06A9\u0627\u0644\u0627|description)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-    ]);
-    const grossWeight = extractNumberGroup(text, [
-      /(?:وزن\s*(?:پکینگ\s*)?ناخالص|gross(?:\s*weight)?)\s*[:：=]?\s*([\d,،.]+)/i
-    ]);
-    const netWeight = extractNumberGroup(text, [
-      /(?:وزن\s*(?:پکینگ\s*)?خالص|net(?:\s*weight)?)\s*[:：=]?\s*([\d,،.]+)/i
-    ]);
-    const lengthCm = extractNumberGroup(text, [/(?:طول|length)\s*[:：=]?\s*([\d.]+)/i]);
-    const widthCm = extractNumberGroup(text, [/(?:عرض|width)\s*[:：=]?\s*([\d.]+)/i]);
-    const heightCm = extractNumberGroup(text, [/(?:ارتفاع|height)\s*[:：=]?\s*([\d.]+)/i]);
-    const employerEntryMinutesNo = extractRegexGroup(text, [
-      /(?:صورتجلسه(?:\s*ورود)?\s*کارفرما|employer\s*minutes(?:\s*no)?)\s*[:：=]?\s*(\d+)/i
-    ]);
-    const mapnaEntryMinutesNo = extractRegexGroup(text, [
-      /(?:صورتجلسه(?:\s*ورود)?\s*مپنا|mapna\s*minutes(?:\s*no)?)\s*[:：=]?\s*(\d+)/i
-    ]);
-    const billOfLadingNo = extractRegexGroup(text, [
-      /(?:شماره\s*بارنامه|بارنامه|waybill|bl)\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
-    ]);
-    const vehicleNo = extractVehiclePlate(text);
-    const freightCost = extractNumberGroup(text, [
-      /(?:مبلغ\s*کرایه\s*حمل|کرایه\s*حمل|freight(?:\s*cost)?)\s*[:：=]?\s*([\d,،٬]+)/i
-    ]);
-    const driverName = extractRegexGroup(text, [
-      new RegExp(`(?:\u0646\u0627\u0645\\s*\u0631\u0627\u0646\u0646\u062F\u0647|\u0631\u0627\u0646\u0646\u062F\u0647|driver)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-    ]);
-    const header = {
-      packingListNo,
-      arrivalDate,
-      supplier,
-      dispatchLocation,
-      employerEntryMinutesNo,
-      mapnaEntryMinutesNo,
-      billOfLadingNo,
-      vehicleNo,
-      freightCost,
-      driverName,
-      island,
-      system,
-      subSystem,
-      unit
-    };
-    const pkgLine = {
-      packageNo: packageNo || (packingListNo ? "1" : ""),
-      packageType,
-      itemCount,
-      itemDescription: itemDescription || (!packingListNo && text.length < 180 ? text : ""),
-      island,
-      system,
-      subSystem,
-      unit,
-      grossWeight,
-      netWeight,
-      lengthCm,
-      widthCm,
-      heightCm,
-      confidence: {
-        packageNo: packageNo ? "high" : "medium",
-        itemDescription: itemDescription ? "high" : "low",
-        packageType: packageType ? "high" : "low"
-      }
-    };
-    return {
-      summary: "\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0622\u0641\u0644\u0627\u06CC\u0646 \u0645\u0634\u062E\u0635\u0627\u062A \u067E\u06A9\u06CC\u0646\u06AF \u0644\u06CC\u0633\u062A (\u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0641\u06CC\u0644\u062F\u0647\u0627 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u0648 \u062A\u06A9\u0645\u06CC\u0644 \u06A9\u0646\u06CC\u062F)",
-      transcript: params.mode === "voice" ? text : void 0,
-      ...header,
-      header,
-      packages: [pkgLine],
-      engine: "local",
-      route: "local",
-      offlineFallback: true
-    };
-  }
-  const itemNo = extractRegexGroup(text, [
-    /(?:شماره\s*آیتم|آیتم|ردیف\s*آیتم|item\s*(?:no|#))\s*[:：=#]?\s*([A-Za-z0-9_/-]+)/i
-  ]) || "1";
-  const description = extractRegexGroup(text, [
-    new RegExp(`(?:\u0634\u0631\u062D\\s*\u06A9\u0627\u0644\u0627|\u0634\u0631\u062D\\s*\u062F\u0642\u06CC\u0642|\u0634\u0631\u062D|description)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const generalDescription = extractRegexGroup(text, [
-    new RegExp(`(?:\u0634\u0631\u062D\\s*\u06A9\u0644\u06CC|general\\s*description)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]) || inferGeneralDescription(description);
-  const itemCode = extractRegexGroup(text, [
-    /(?:کد\s*کالا|item\s*code|tag(?:\s*no)?)\s*[:：=#]?\s*([A-Za-z0-9_./-]+)/i
-  ]);
-  const size = extractRegexGroup(text, [
-    new RegExp(`(?:\u0633\u0627\u06CC\u0632|\u0627\u0628\u0639\u0627\u062F|size)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const packingQty = extractNumberGroup(text, [
-    /(?:مقدار\s*پکینگ|تعداد|مقدار|qty|quantity)\s*[:：=]?\s*([\d,،.]+)/i
-  ]);
-  const countingUnit = normalizeCountingUnitToFa(
-    extractRegexGroup(text, [
-      /(?:واحد\s*شمارش|uom|counting\s*unit)\s*[:：=]?\s*([A-Za-z\u0600-\u06FF]+)/i
-    ])
-  ) || "\u0639\u062F\u062F";
-  let itemCategory = "";
-  if (/ماده\s*شیمیایی|مواد\s*شیمیایی|chemical/i.test(text)) itemCategory = "chemicals";
-  else if (/ابزار\s*(?:های\s*)?مخصوص|special\s*tool/i.test(text)) itemCategory = "special_tools";
-  else if (/لوازم\s*یدکی|قطعه\s*یدکی|spare\s*part/i.test(text)) itemCategory = "spare_parts";
-  const rawChemicalType = extractRegexGroup(text, [
-    new RegExp(`(?:\u0646\u0648\u0639\\s*\u0645\u0627\u062F\u0647\\s*\u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC|\u0645\u0627\u062F\u0647\\s*\u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC|chemical\\s*type)\\s*[:\uFF1A=]?\\s*([^\\n]+?)${stopLookahead}`, "i")
-  ]);
-  const inferredCls = !itemCategory ? inferItemClassification(description || text, "", generalDescription) : { itemCategory, chemicalType: "" };
-  itemCategory = itemCategory || (rawChemicalType ? "chemicals" : inferredCls.itemCategory);
-  const chemicalType = rawChemicalType || (itemCategory === "chemicals" ? inferredCls.chemicalType : "");
-  const prodRaw = extractRegexGroup(text, [
-    /(?:تاریخ\s*تولید|production\s*date|mfg)\s*[:：=]?\s*([0-9\u06F0-\u06F9]{2,4}[./-][0-9\u06F0-\u06F9]{1,2}[./-][0-9\u06F0-\u06F9]{1,2})/i
-  ]);
-  const expRaw = extractRegexGroup(text, [
-    /(?:تاریخ\s*انقضا(?:ء)?|انقضا(?:ء)?|exp(?:iration)?(?:\s*date)?)\s*[:：=]?\s*([0-9\u06F0-\u06F9]{2,4}[./-][0-9\u06F0-\u06F9]{1,2}[./-][0-9\u06F0-\u06F9]{1,2})/i
-  ]);
-  return {
-    summary: "\u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0622\u0641\u0644\u0627\u06CC\u0646 \u0627\u0642\u0644\u0627\u0645 \u062A\u062C\u0647\u06CC\u0632 (\u067E\u06CC\u0634 \u0627\u0632 \u062B\u0628\u062A \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0646\u0627\u0642\u0635 \u0631\u0627 \u062A\u06A9\u0645\u06CC\u0644 \u06A9\u0646\u06CC\u062F)",
-    transcript: params.mode === "voice" ? text : void 0,
-    shipmentNo: packingListNo,
-    packageNo,
-    arrivalDate,
-    supplier,
-    origin: dispatchLocation,
-    island,
-    system,
-    subSystem,
-    unit,
-    items: [
-      {
-        itemNo,
-        description: description || (!packingListNo && text.length < 180 ? text : ""),
-        generalDescription,
-        itemCode,
-        size,
-        packingQty,
-        countingUnit,
-        itemCategory,
-        chemicalType,
-        productionDate: prodRaw ? parseFlexibleDateToIso(prodRaw, calendar) : "",
-        expirationDate: expRaw ? parseFlexibleDateToIso(expRaw, calendar) : "",
-        confidence: {
-          description: description ? "high" : "low",
-          packingQty: packingQty !== null ? "high" : "low"
-        }
-      }
-    ],
-    engine: "local",
-    route: "local",
-    offlineFallback: true
-  };
-}
-
 // src/shared/appVersion.ts
-var APP_VERSION = "2.28.0";
-var APP_BUILD_ID = "2026.06.18-1";
-var APP_RELEASED_AT = "2026-06-18";
+var APP_VERSION = "2.28.2";
+var APP_BUILD_ID = "2026.06.20-1";
+var APP_RELEASED_AT = "2026-06-20";
 var APP_CHANGELOG = [
+  {
+    version: "2.28.2",
+    buildId: "2026.06.20-1",
+    releasedAt: "2026-06-20",
+    titleFa: "\u0627\u0641\u0632\u0648\u062F\u0646 \u062C\u0633\u062A\u062C\u0648\u06CC \u062A\u0635\u0648\u06CC\u0631\u06CC \u0647\u0648\u0634\u0645\u0646\u062F (\u062A\u06A9\u200C\u062A\u0635\u0648\u06CC\u0631 \u0648 \u062F\u0633\u062A\u0647\u200C\u0627\u06CC \u062A\u0627 \u06F5 \u0639\u06A9\u0633) \u0628\u0627 \u0645\u062F\u0644 \u0631\u0627\u06CC\u06AF\u0627\u0646 Z.AI Vision \u0648 \u0641\u06CC\u0644\u062A\u0631 \u0641\u0648\u0631\u06CC \u0622\u0641\u0644\u0627\u06CC\u0646",
+    titleEn: "Visual / Image Search (Single & Batch up to 5 Photos) via Free Z.AI Vision with Bounded Verification & Offline Fallback",
+    changesFa: [
+      "\u0627\u0641\u0632\u0648\u062F\u0646 \u062A\u0628 \xAB\u062C\u0633\u062A\u062C\u0648\u06CC \u062A\u0635\u0648\u06CC\u0631\u06CC (\u062A\u06A9 / \u062F\u0633\u062A\u0647\u200C\u0627\u06CC)\xBB \u062F\u0631 \u0635\u0641\u062D\u0647 \u062C\u0633\u062A\u062C\u0648\u06CC \u0633\u0631\u0627\u0633\u0631\u06CC \u0628\u0627 \u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u0627\u0632 \u0628\u0627\u0631\u06AF\u0630\u0627\u0631\u06CC \u062A\u0635\u0648\u06CC\u0631 \u0627\u0632 \u062F\u0633\u06A9\u062A\u0627\u067E\u060C \u0627\u0646\u062A\u062E\u0627\u0628 \u0627\u0632 \u06AF\u0627\u0644\u0631\u06CC \u0648 \u0639\u06A9\u0633\u200C\u0628\u0631\u062F\u0627\u0631\u06CC \u0645\u0633\u062A\u0642\u06CC\u0645 \u0628\u0627 \u062F\u0648\u0631\u0628\u06CC\u0646 \u0622\u06CC\u0641\u0648\u0646 (Safari/PWA) \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u0641\u0634\u0631\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u062E\u0648\u062F\u06A9\u0627\u0631 \u0633\u0645\u062A \u06A9\u0644\u0627\u06CC\u0646\u062A (\u062D\u062F\u0627\u06A9\u062B\u0631 \u06F1\u06F0\u06F2\u06F4 \u067E\u06CC\u06A9\u0633\u0644 \u0648 \u06A9\u06CC\u0641\u06CC\u062A JPEG 0.75)",
+      "\u067E\u06CC\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u0645\u0639\u0645\u0627\u0631\u06CC \u062F\u0648\u0645\u0631\u062D\u0644\u0647\u200C\u0627\u06CC \u0627\u06CC\u0645\u0646 \u0648 \u0633\u0631\u06CC\u0639 \u062F\u0631 \u0645\u0633\u06CC\u0631 \u0627\u062D\u0631\u0627\u0632 \u0647\u0648\u06CC\u062A\u200C\u0634\u062F\u0647 POST /api/ai/visual-search: \u0627\u0633\u062A\u062E\u0631\u0627\u062C JSON \u0633\u0627\u062E\u062A\u0627\u0631\u06CC\u0627\u0641\u062A\u0647 (\u06A9\u062F \u0642\u0637\u0639\u0647\u060C \u0633\u0631\u06CC\u0627\u0644\u060C \u0645\u062A\u0646 \u0686\u0627\u067E\u06CC\u060C \u062F\u0633\u062A\u0647 \u062A\u062C\u0647\u06CC\u0632\u060C \u062C\u0646\u0633\u060C \u0631\u0646\u06AF \u0648 \u06A9\u0644\u06CC\u062F\u0648\u0627\u0698\u0647 \u062F\u0648\u0632\u0628\u0627\u0646\u0647) \u0628\u0627 \u0645\u062F\u0644 \u0631\u0627\u06CC\u06AF\u0627\u0646 Z.AI Vision (glm-4.6v-flash) \u0648 \u062A\u0637\u0628\u06CC\u0642 \u062F\u0642\u06CC\u0642 \u062F\u0631 \u067E\u0631\u0648\u0698\u0647 \u0641\u0639\u0627\u0644 \u0628\u0627 \u0627\u0648\u0644\u0648\u06CC\u062A \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u062F\u0627\u0631\u0627\u06CC \u062A\u0635\u0648\u06CC\u0631 \u0648 \u062A\u0623\u06CC\u06CC\u062F \u0628\u0635\u0631\u06CC \u0627\u062E\u062A\u06CC\u0627\u0631\u06CC \u0631\u0648\u06CC \u06F2 \u062A\u0627 \u06F3 \u06AF\u0632\u06CC\u0646\u0647 \u0628\u0631\u062A\u0631",
+      "\u0627\u062C\u0631\u0627\u06CC \u062C\u0633\u062A\u062C\u0648\u06CC \u062F\u0633\u062A\u0647\u200C\u0627\u06CC (\u062A\u0627 \u06F5 \u062A\u0635\u0648\u06CC\u0631) \u0628\u0627 \u0635\u0641 \u062A\u0631\u062A\u06CC\u0628\u06CC \u0627\u06CC\u0645\u0646 (Concurrency = 1)\u060C \u0641\u0627\u0635\u0644\u0647 \u0632\u0645\u0627\u0646\u06CC \u0645\u06CC\u0627\u0646 \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627 \u0648 \u062A\u0644\u0627\u0634 \u0645\u062C\u062F\u062F \u062E\u0648\u062F\u06A9\u0627\u0631 \u062F\u0631 \u062E\u0637\u0627\u06CC \u06F4\u06F2\u06F9/\u06F1\u06F3\u06F0\u06F5 \u062C\u0647\u062A \u062C\u0644\u0648\u06AF\u06CC\u0631\u06CC \u0627\u0632 \u0645\u062D\u062F\u0648\u062F\u06CC\u062A \u0647\u0645\u0632\u0645\u0627\u0646\u06CC \u0633\u0631\u0648\u06CC\u0633 \u0631\u0627\u06CC\u06AF\u0627\u0646 Z.AI",
+      "\u0646\u0645\u0627\u06CC\u0634 \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u0645\u0646\u0637\u0628\u0642 \u0628\u0627 \u062F\u0631\u0635\u062F \u0627\u0637\u0645\u06CC\u0646\u0627\u0646\u060C \u062A\u0648\u0636\u06CC\u062D \u0641\u0627\u0631\u0633\u06CC \u062F\u0644\u06CC\u0644 \u062A\u0637\u0627\u0628\u0642\u060C \u067E\u06CC\u0634\u200C\u0646\u0645\u0627\u06CC\u0634 \u062A\u0635\u0648\u06CC\u0631 \u0628\u0646\u062F\u0627\u0646\u06AF\u0634\u062A\u06CC \u0648 \u062F\u06A9\u0645\u0647 \u067E\u0631\u0634 \u062A\u06A9\u200C\u06A9\u0644\u06CC\u06A9\u06CC \u0628\u0647 \u0631\u062F\u06CC\u0641 \u0645\u0648\u0631\u062F \u0646\u0638\u0631 \u062F\u0631 \u062A\u062C\u0647\u06CC\u0632\u0627\u062A \u06A9\u0644\u06CC \u06CC\u0627 \u062C\u0632\u0626\u06CC\u0627\u062A \u062A\u062C\u0647\u06CC\u0632\u0627\u062A",
+      "\u067E\u0634\u062A\u06CC\u0628\u0627\u0646\u06CC \u06A9\u0627\u0645\u0644 \u0627\u0632 \u062D\u0627\u0644\u062A \u0622\u0641\u0644\u0627\u06CC\u0646 \u06CC\u0627 \u0646\u0628\u0648\u062F \u06A9\u0644\u06CC\u062F ZAI_API_KEY \u062F\u0631 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC (browserEngine) \u0628\u0627 \u0646\u0645\u0627\u06CC\u0634 \u0627\u0639\u0644\u0627\u0646 \u0634\u0641\u0627\u0641 \u0641\u0627\u0631\u0633\u06CC \u0648 \u0627\u0645\u06A9\u0627\u0646 \u0641\u06CC\u0644\u062A\u0631 \u0641\u0648\u0631\u06CC \u06A9\u0644\u06CC\u062F\u0648\u0627\u0698\u0647/\u062A\u06AF \u0631\u0648\u06CC \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u062F\u0627\u0631\u0627\u06CC \u062A\u0635\u0648\u06CC\u0631 \u0628\u062F\u0648\u0646 \u0647\u06CC\u0686 \u062A\u063A\u06CC\u06CC\u0631 \u062F\u0631 \u062C\u062F\u0627\u0648\u0644 PostgreSQL"
+    ],
+    changesEn: [
+      "Added a Visual / Image Search tab (Single & Batch modes) inside Global Search supporting desktop drag-and-drop, photo library selection, and iPhone Safari/PWA camera capture with client-side compression (max 1024px longest edge, JPEG quality 0.75)",
+      "Implemented the 2-step authenticated RBAC endpoint POST /api/ai/visual-search: extracts structured equipment metadata (part/tag numbers, serials, printed text, category, material, color, bilingual keywords) via free Z.AI Vision (glm-4.6v-flash), ranks active-project records prioritizing image-bearing rows, and supports optional bounded visual verification on top 2\u20133 close candidates",
+      "Enforced strict concurrency = 1 serial batch processing (up to 5 photos) with inter-request spacing and HTTP 429/1305 backoff retry to respect Z.AI free-tier concurrency limits",
+      "Rendered ranked matches with confidence badges, Persian match explanations, stored thumbnail previews, and one-click navigation directly to the matched General or Detailed item",
+      "Added resilient offline/unconfigured fallback in browserEngine with a clear Persian notice and instant local keyword/tag filtering across image-bearing rows with zero PostgreSQL schema changes"
+    ]
+  },
+  {
+    version: "2.28.1",
+    buildId: "2026.06.19-1",
+    releasedAt: "2026-06-19",
+    titleFa: "\u0645\u0647\u0627\u062C\u0631\u062A \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC \u0628\u0647 \u0645\u062F\u0644\u200C\u0647\u0627\u06CC \u0631\u0627\u06CC\u06AF\u0627\u0646 Z.AI\u060C \u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u0628\u062E\u0634 \u0635\u0648\u062A\u06CC\u060C \u062E\u0648\u0627\u0646\u0634 PDF \u0627\u0633\u06A9\u0646\u200C\u0634\u062F\u0647 \u0628\u0627 Vision \u0631\u0627\u06CC\u06AF\u0627\u0646 \u0648 \u0645\u0642\u0627\u0648\u0645\u200C\u0633\u0627\u0632\u06CC \u0634\u0628\u06A9\u0647 \u062F\u0627\u06A9\u0631",
+    titleEn: "Z.AI Free-Tier AI Migration, Complete Voice/Audio Removal, Client-Rendered Scanned PDF Vision Flow & Docker IPv4 Networking Hardening",
+    changesFa: [
+      "\u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646\u06CC \u06A9\u0627\u0645\u0644 \u0633\u0631\u0648\u06CC\u0633 \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC \u0633\u0645\u062A \u0633\u0631\u0648\u0631 \u0628\u0627 \u0645\u062F\u0644\u200C\u0647\u0627\u06CC \u0631\u0627\u06CC\u06AF\u0627\u0646 Z.AI (\u0633\u0627\u0632\u06AF\u0627\u0631 \u0628\u0627 OpenAI: glm-4.6v-flash \u0648 \u0686\u0631\u062E\u0634 \u062E\u0648\u062F\u06A9\u0627\u0631 \u0631\u0648\u06CC \u0645\u062F\u0644\u200C\u0647\u0627\u06CC \u067E\u0634\u062A\u06CC\u0628\u0627\u0646 glm-4.7-flash \u0648 glm-4.5-flash) \u0628\u0627 \u063A\u06CC\u0631\u0641\u0639\u0627\u0644\u200C\u0633\u0627\u0632\u06CC \u0647\u0645\u06CC\u0634\u06AF\u06CC \u062D\u0627\u0644\u062A thinking \u0628\u0631\u0627\u06CC \u062F\u0631\u06CC\u0627\u0641\u062A \u067E\u0627\u0633\u062E \u0645\u0633\u062A\u0642\u06CC\u0645\u060C \u067E\u0627\u06A9\u200C\u0633\u0627\u0632\u06CC \u0627\u06CC\u0645\u0646 \u062E\u0631\u0648\u062C\u06CC JSON \u0627\u0632 \u06A9\u0627\u062F\u0631\u0647\u0627\u06CC Markdown\u060C \u062A\u0644\u0627\u0634 \u0645\u062C\u062F\u062F \u062E\u0648\u062F\u06A9\u0627\u0631 \u062F\u0631 \u062E\u0637\u0627\u06CC 429/1305 \u0648 \u0628\u0627\u0632\u06AF\u0634\u062A \u0628\u06CC\u200C\u062F\u0631\u062F\u0633\u0631 \u0628\u0647 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0622\u0641\u0644\u0627\u06CC\u0646 \u062F\u0631 \u0635\u0648\u0631\u062A \u062E\u0637\u0627 \u06CC\u0627 \u0646\u0628\u0648\u062F \u06A9\u0644\u06CC\u062F",
+      "\u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u062A\u0645\u0627\u0645 \u0642\u0627\u0628\u0644\u06CC\u062A\u200C\u0647\u0627 \u0648 \u0645\u0633\u06CC\u0631\u0647\u0627\u06CC \u0635\u0648\u062A\u06CC/\u06AF\u0641\u062A\u0627\u0631\u06CC (POST /api/ai/voice-to-fields\u060C \u0636\u0628\u0637 \u0635\u062F\u0627 \u0648 \u062F\u06CC\u06A9\u062A\u0647 \u0645\u0631\u0648\u0631\u06AF\u0631) \u0628\u0627 \u062D\u0641\u0638 \u06A9\u0627\u0645\u0644 \u0648 \u067E\u0627\u06CC\u062F\u0627\u0631 \u0641\u0631\u0645\u0627\u0646 \u0645\u062A\u0646\u06CC \u0637\u0628\u06CC\u0639\u06CC \u0641\u0627\u0631\u0633\u06CC (Text-to-Fields) \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u0647\u0627\u06CC\u0644\u0627\u06CC\u062A \u0641\u06CC\u0644\u062F\u0647\u0627 \u0648 \u062F\u06A9\u0645\u0647 \u0628\u0627\u0632\u06AF\u0631\u062F\u0627\u0646\u06CC (Undo) \u062F\u0631 \u0641\u0631\u0645 \u067E\u06A9\u06CC\u0646\u06AF \u0648 \u067E\u0646\u062C\u0631\u0647 \u0648\u0631\u0648\u062F \u0647\u0648\u0634\u0645\u0646\u062F",
+      "\u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 OCR \u067E\u0648\u0644\u06CC \u0648 \u067E\u06CC\u0627\u062F\u0647\u200C\u0633\u0627\u0632\u06CC \u062A\u0628\u062F\u06CC\u0644 \u0633\u0645\u062A \u06A9\u0644\u0627\u06CC\u0646\u062A \u0635\u0641\u062D\u0627\u062A PDF \u0627\u0633\u06A9\u0646\u200C\u0634\u062F\u0647 \u0628\u0647 \u062A\u0635\u0627\u0648\u06CC\u0631 JPEG \u0641\u0634\u0631\u062F\u0647 (\u062D\u062F\u0627\u06A9\u062B\u0631 \u06F5 \u0635\u0641\u062D\u0647\u060C \u0633\u0642\u0641 \u06F1\u06F4\u06F0\u06F0 \u067E\u06CC\u06A9\u0633\u0644 \u0648 \u06F8 \u0645\u06AF\u0627\u0628\u0627\u06CC\u062A) \u062C\u0647\u062A \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0645\u0633\u062A\u0642\u06CC\u0645 \u0628\u0627 \u0645\u062F\u0644 \u0631\u0627\u06CC\u06AF\u0627\u0646 Z.AI Vision \u062F\u0631 \u0647\u0645\u0627\u0646 \u062C\u062F\u0648\u0644 \u067E\u06CC\u0634\u200C\u0646\u0645\u0627\u06CC\u0634 \u0648 \u0648\u06CC\u0631\u0627\u06CC\u0634 \u0627\u062C\u0628\u0627\u0631\u06CC RTL",
+      "\u0627\u0631\u062A\u0642\u0627\u06CC \u06A9\u0627\u0631\u062A \u0648\u0636\u0639\u06CC\u062A \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC \u0648\u06CC\u0698\u0647 \u0645\u062F\u06CC\u0631 \u0627\u0631\u0634\u062F (Superuser) \u0628\u0647 \u0645\u0634\u062E\u0635\u0627\u062A Z.AI (\u0646\u0634\u0627\u0646\u06CC \u0633\u0631\u0648\u0631\u060C \u0645\u062F\u0644 \u06AF\u0641\u062A\u06AF\u0648\u060C \u0645\u062F\u0644 \u0628\u06CC\u0646\u0627\u06CC\u06CC \u0648 \u0645\u062F\u0644\u200C\u0647\u0627\u06CC \u067E\u0634\u062A\u06CC\u0628\u0627\u0646) \u0647\u0645\u0631\u0627\u0647 \u0628\u0627 \u0622\u0632\u0645\u0648\u0646 \u0648\u0627\u0642\u0639\u06CC POST /chat/completions \u0628\u0627 max_tokens: 15 \u0648 \u0646\u0645\u0627\u06CC\u0634 \u062F\u0642\u06CC\u0642 \u062A\u0627\u062E\u06CC\u0631 (ms) \u0648 \u062E\u0637\u0627\u0647\u0627\u06CC \u0634\u0641\u0627\u0641 \u0641\u0627\u0631\u0633\u06CC",
+      "\u0627\u0641\u0632\u0648\u062F\u0646 \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0645\u0642\u0627\u0648\u0645\u200C\u0633\u0627\u0632\u06CC DNS/IPv4 \u062F\u0631 docker-compose.yml (NODE_OPTIONS \u0628\u0627 ipv4first \u0648 no-network-family-autoselection) \u0628\u0631\u0627\u06CC \u062C\u0644\u0648\u06AF\u06CC\u0631\u06CC \u0627\u0632 \u062A\u0627\u06CC\u0645\u200C\u0627\u0648\u062A \u0627\u062A\u0635\u0627\u0644 Node.js 20 \u0628\u0647 api.z.ai \u0628\u062F\u0648\u0646 \u0647\u06CC\u0686\u200C\u06AF\u0648\u0646\u0647 \u062A\u063A\u06CC\u06CC\u0631 \u062F\u0631 \u062C\u062F\u0627\u0648\u0644 PostgreSQL"
+    ],
+    changesEn: [
+      'Migrated server-side AI completely to Z.AI free-tier OpenAI-compatible models (glm-4.6v-flash with automatic fallback rotation across glm-4.7-flash and glm-4.5-flash), enforcing thinking: { type: "disabled" }, resilient markdown-fence JSON parsing, HTTP 429/1305 retry backoff, and seamless local offline engine fallback',
+      "Completely removed all Voice/Audio endpoints, MediaRecorder capture, browser speech dictation, and audio tabs while keeping Persian natural-language Text-to-Fields (highlight rings + one-click Undo) working cleanly with Z.AI and local fallback",
+      "Removed paid OCR calls and implemented client-side scanned PDF-to-JPEG conversion via bundled pdfjs-dist (strict max 5 pages, 1400px longest side, 8 MB total cap) routed to free Z.AI Vision into the mandatory editable RTL preview table",
+      "Updated the Superuser AI diagnostics card to Z.AI configuration (Base URL, Chat Model, Vision Model, Fallback Models; Audio row removed) and upgraded the live connection test to a real POST /chat/completions probe (max_tokens: 15) reporting latency and sanitized Persian errors",
+      "Hardened Docker Node.js 20 networking via NODE_OPTIONS (--dns-result-order=ipv4first --no-network-family-autoselection) in docker-compose.yml and updated .env.example to ZAI_* variables with zero PostgreSQL schema changes"
+    ]
+  },
   {
     version: "2.28.0",
     buildId: "2026.06.18-1",
@@ -14387,18 +15012,18 @@ var DEFAULT_DELTA_IGNORED_KEYS = /* @__PURE__ */ new Set([
   "duplicateRowIndexes",
   "rowIndex"
 ]);
-var PERSIAN_DIGITS = "\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9";
-var ARABIC_DIGITS = "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669";
+var PERSIAN_DIGITS2 = "\u06F0\u06F1\u06F2\u06F3\u06F4\u06F5\u06F6\u06F7\u06F8\u06F9";
+var ARABIC_DIGITS2 = "\u0660\u0661\u0662\u0663\u0664\u0665\u0666\u0667\u0668\u0669";
 function normalizeDeltaText(input) {
   let out = "";
   for (let i = 0; i < input.length; i += 1) {
     const ch = input[i];
-    const pIdx = PERSIAN_DIGITS.indexOf(ch);
+    const pIdx = PERSIAN_DIGITS2.indexOf(ch);
     if (pIdx >= 0) {
       out += String(pIdx);
       continue;
     }
-    const aIdx = ARABIC_DIGITS.indexOf(ch);
+    const aIdx = ARABIC_DIGITS2.indexOf(ch);
     if (aIdx >= 0) {
       out += String(aIdx);
       continue;
@@ -19870,14 +20495,14 @@ var SYNONYM_GROUPS = [
 var SYNONYM_LOOKUP = /* @__PURE__ */ new Map();
 for (const group of SYNONYM_GROUPS) {
   for (const term of group) {
-    const key = normalizeSearchText(term);
-    SYNONYM_LOOKUP.set(key, group.map((g) => normalizeSearchText(g)));
+    const key = normalizeSearchText2(term);
+    SYNONYM_LOOKUP.set(key, group.map((g) => normalizeSearchText2(g)));
   }
 }
 function normKey4(s) {
   return String(s ?? "").replace(/\s+/g, " ").trim();
 }
-function normalizeSearchText(raw) {
+function normalizeSearchText2(raw) {
   return normalizeDigits(String(raw ?? "")).replace(/[\u200c\u200b\u0640]/g, " ").replace(/[ي]/g, "\u06CC").replace(/[ك]/g, "\u06A9").replace(/[أإآ]/g, "\u0627").replace(/[“”″״]|''|′′/g, '"').replace(/[‘’′]/g, "'").toLowerCase().replace(/\s+/g, " ").trim();
 }
 function escapeRegExp(s) {
@@ -19890,7 +20515,7 @@ function getDetailedComputedList(db) {
   return db.detailed.map(computeDetailedEntry);
 }
 function parseSearchTerms(query) {
-  let text = normalizeSearchText(query);
+  let text = normalizeSearchText2(query);
   if (!text) return [];
   const groups = [];
   text = text.replace(
@@ -20021,11 +20646,11 @@ function matchesTermGroup(group, fullHaystack, sizeFieldNorm) {
   return false;
 }
 function buildDetailedHaystack(d) {
-  const sizeNorm = normalizeSearchText(d.size);
-  const descAndSize = normalizeSearchText(
+  const sizeNorm = normalizeSearchText2(d.size);
+  const descAndSize = normalizeSearchText2(
     `${d.description} ${d.generalDescription} ${d.size} ${d.itemCode} ${d.chemicalType || ""}`
   );
-  const full = normalizeSearchText(
+  const full = normalizeSearchText2(
     [
       d.shipmentNo,
       d.packageNo,
@@ -20211,25 +20836,25 @@ function searchWarehouseItems(db, params, lang = "fa") {
   const queryRaw = normKey4(params.query);
   const queryGroups = parseSearchTerms(queryRaw);
   const sizeGroups = params.size ? parseSearchTerms(params.size) : [];
-  const itemCodeNorm = normalizeSearchText(params.itemCode);
-  const packingNorm = normalizeSearchText(params.packingListNo);
-  const supplierNorm = normalizeSearchText(params.supplier);
-  const islandNorm = normalizeSearchText(params.island);
-  const systemNorm = normalizeSearchText(params.system);
-  const locationNorm = normalizeSearchText(params.storageLocation);
+  const itemCodeNorm = normalizeSearchText2(params.itemCode);
+  const packingNorm = normalizeSearchText2(params.packingListNo);
+  const supplierNorm = normalizeSearchText2(params.supplier);
+  const islandNorm = normalizeSearchText2(params.island);
+  const systemNorm = normalizeSearchText2(params.system);
+  const locationNorm = normalizeSearchText2(params.storageLocation);
   const categoryFilter = params.itemCategory || "";
   const statusFilter = params.statusFilter || "all";
   const exactDetailedScored = [];
   const partialDetailedScored = [];
-  const phraseNorm = normalizeSearchText(queryRaw);
+  const phraseNorm = normalizeSearchText2(queryRaw);
   if (scope === "all" || scope === "detailed") {
     for (const d of detailedComputed) {
-      if (packingNorm && !normalizeSearchText(d.shipmentNo).includes(packingNorm)) continue;
-      if (supplierNorm && !normalizeSearchText(d.supplier).includes(supplierNorm)) continue;
-      if (islandNorm && !normalizeSearchText(d.island).includes(islandNorm)) continue;
-      if (systemNorm && !normalizeSearchText(`${d.system} ${d.subSystem}`).includes(systemNorm)) continue;
-      if (locationNorm && !normalizeSearchText(d.storageLocation).includes(locationNorm)) continue;
-      if (itemCodeNorm && !normalizeSearchText(d.itemCode).includes(itemCodeNorm)) continue;
+      if (packingNorm && !normalizeSearchText2(d.shipmentNo).includes(packingNorm)) continue;
+      if (supplierNorm && !normalizeSearchText2(d.supplier).includes(supplierNorm)) continue;
+      if (islandNorm && !normalizeSearchText2(d.island).includes(islandNorm)) continue;
+      if (systemNorm && !normalizeSearchText2(`${d.system} ${d.subSystem}`).includes(systemNorm)) continue;
+      if (locationNorm && !normalizeSearchText2(d.storageLocation).includes(locationNorm)) continue;
+      if (itemCodeNorm && !normalizeSearchText2(d.itemCode).includes(itemCodeNorm)) continue;
       if (categoryFilter && d.itemCategory !== categoryFilter) continue;
       if (statusFilter === "in_stock" && d.mapnaInventory <= 0 && d.contractorInventory <= 0) continue;
       if (statusFilter === "main_stock" && d.mapnaInventory <= 0) continue;
@@ -20304,11 +20929,11 @@ function searchWarehouseItems(db, params, lang = "fa") {
   const matchedGeneral = [];
   if (scope === "all" || scope === "general") {
     for (const g of db.general) {
-      if (packingNorm && !normalizeSearchText(g.packingListNo).includes(packingNorm)) continue;
-      if (supplierNorm && !normalizeSearchText(g.supplier).includes(supplierNorm)) continue;
-      if (islandNorm && !normalizeSearchText(g.island).includes(islandNorm)) continue;
-      if (systemNorm && !normalizeSearchText(`${g.system} ${g.subSystem}`).includes(systemNorm)) continue;
-      const hay = normalizeSearchText(
+      if (packingNorm && !normalizeSearchText2(g.packingListNo).includes(packingNorm)) continue;
+      if (supplierNorm && !normalizeSearchText2(g.supplier).includes(supplierNorm)) continue;
+      if (islandNorm && !normalizeSearchText2(g.island).includes(islandNorm)) continue;
+      if (systemNorm && !normalizeSearchText2(`${g.system} ${g.subSystem}`).includes(systemNorm)) continue;
+      const hay = normalizeSearchText2(
         `${g.packingListNo} ${g.packageNo} ${g.itemDescription} ${g.supplier} ${g.island} ${g.system} ${g.subSystem} ${g.unit} ${g.billOfLadingNo} ${g.releaseNo} ${g.mapnaEntryMinutesNo}`
       );
       if (sizeGroups.length > 0 && !sizeGroups.every((sg) => matchesTermGroup(sg, hay, ""))) continue;
@@ -20319,10 +20944,10 @@ function searchWarehouseItems(db, params, lang = "fa") {
   const matchedTransit = [];
   if (scope === "all" || scope === "transit") {
     for (const t of db.transit) {
-      if (packingNorm && !normalizeSearchText(t.packingListNo).includes(packingNorm)) continue;
-      if (supplierNorm && !normalizeSearchText(t.supplier).includes(supplierNorm)) continue;
-      if (systemNorm && !normalizeSearchText(`${t.system} ${t.subSystem}`).includes(systemNorm)) continue;
-      const hay = normalizeSearchText(
+      if (packingNorm && !normalizeSearchText2(t.packingListNo).includes(packingNorm)) continue;
+      if (supplierNorm && !normalizeSearchText2(t.supplier).includes(supplierNorm)) continue;
+      if (systemNorm && !normalizeSearchText2(`${t.system} ${t.subSystem}`).includes(systemNorm)) continue;
+      const hay = normalizeSearchText2(
         `${t.packingListNo} ${t.packageNo} ${t.itemDescription} ${t.supplier} ${t.overallStatus} ${t.system} ${t.subSystem} ${t.billOfLadingNo} ${t.carrierContractor} ${t.mapnaShippingNotice}`
       );
       if (sizeGroups.length > 0 && !sizeGroups.every((sg) => matchesTermGroup(sg, hay, ""))) continue;
@@ -20379,16 +21004,16 @@ function searchWarehouseItems(db, params, lang = "fa") {
   };
 }
 function getPackingListDetails(db, packingListNo, lang = "fa") {
-  const target = normalizeSearchText(packingListNo);
+  const target = normalizeSearchText2(packingListNo);
   const detailedComputed = getDetailedComputedList(db);
   const matchPacking = (val) => {
-    const n = normalizeSearchText(val);
+    const n = normalizeSearchText2(val);
     if (!n || !target) return false;
     return n === target || n.includes(target);
   };
-  let genRows = db.general.filter((g) => normalizeSearchText(g.packingListNo) === target);
-  let detRows = detailedComputed.filter((d) => normalizeSearchText(d.shipmentNo) === target);
-  let trRows = db.transit.filter((t) => normalizeSearchText(t.packingListNo) === target);
+  let genRows = db.general.filter((g) => normalizeSearchText2(g.packingListNo) === target);
+  let detRows = detailedComputed.filter((d) => normalizeSearchText2(d.shipmentNo) === target);
+  let trRows = db.transit.filter((t) => normalizeSearchText2(t.packingListNo) === target);
   if (genRows.length === 0 && detRows.length === 0 && trRows.length === 0) {
     genRows = db.general.filter((g) => matchPacking(g.packingListNo));
     detRows = detailedComputed.filter((d) => matchPacking(d.shipmentNo));
@@ -20460,9 +21085,9 @@ function aggregateWarehouseByField(db, params, lang = "fa") {
   const scope = params.scope || (params.groupBy === "overallStatus" ? "transit" : "detailed");
   const limit = Math.min(30, Math.max(1, Number(params.limit) || 15));
   const unknownLabel = lang === "en" ? "Unspecified" : "\u0646\u0627\u0645\u0634\u062E\u0635";
-  const islandFilter = normalizeSearchText(params.island);
-  const supplierFilter = normalizeSearchText(params.supplier);
-  const systemFilter = normalizeSearchText(params.system);
+  const islandFilter = normalizeSearchText2(params.island);
+  const supplierFilter = normalizeSearchText2(params.supplier);
+  const systemFilter = normalizeSearchText2(params.system);
   const yearFilter = normalizeDigits(String(params.year || "")).trim();
   const extractDateBucket = (iso, mode) => {
     const mk = getMonthKeyFromIso(iso || "", lang === "fa" ? "jalali" : "gregorian");
@@ -20472,9 +21097,9 @@ function aggregateWarehouseByField(db, params, lang = "fa") {
   if (scope === "general") {
     const groups2 = /* @__PURE__ */ new Map();
     for (const g of db.general) {
-      if (islandFilter && !normalizeSearchText(g.island).includes(islandFilter)) continue;
-      if (supplierFilter && !normalizeSearchText(g.supplier).includes(supplierFilter)) continue;
-      if (systemFilter && !normalizeSearchText(g.system).includes(systemFilter)) continue;
+      if (islandFilter && !normalizeSearchText2(g.island).includes(islandFilter)) continue;
+      if (supplierFilter && !normalizeSearchText2(g.supplier).includes(supplierFilter)) continue;
+      if (systemFilter && !normalizeSearchText2(g.system).includes(systemFilter)) continue;
       if (yearFilter && !extractDateBucket(g.arrivalDate, "year").startsWith(yearFilter)) continue;
       let key = unknownLabel;
       if (params.groupBy === "island") key = normKey4(g.island) || unknownLabel;
@@ -20520,8 +21145,8 @@ function aggregateWarehouseByField(db, params, lang = "fa") {
   if (scope === "transit") {
     const groups2 = /* @__PURE__ */ new Map();
     for (const t of db.transit) {
-      if (supplierFilter && !normalizeSearchText(t.supplier).includes(supplierFilter)) continue;
-      if (systemFilter && !normalizeSearchText(t.system).includes(systemFilter)) continue;
+      if (supplierFilter && !normalizeSearchText2(t.supplier).includes(supplierFilter)) continue;
+      if (systemFilter && !normalizeSearchText2(t.system).includes(systemFilter)) continue;
       if (yearFilter && !extractDateBucket(t.arrivalDate, "year").startsWith(yearFilter)) continue;
       let key = unknownLabel;
       if (params.groupBy === "overallStatus") key = normalizeTransitStatus(t.overallStatus) || normKey4(t.overallStatus) || unknownLabel;
@@ -20557,9 +21182,9 @@ function aggregateWarehouseByField(db, params, lang = "fa") {
   const categoryLabels = lang === "en" ? { special_tools: "Special Tools", chemicals: "Chemicals", spare_parts: "Spare Parts", "": "Standard Equipment" } : { special_tools: "\u0627\u0628\u0632\u0627\u0631\u0647\u0627\u06CC \u0645\u062E\u0635\u0648\u0635", chemicals: "\u0645\u0648\u0627\u062F \u0634\u06CC\u0645\u06CC\u0627\u06CC\u06CC", spare_parts: "\u0644\u0648\u0627\u0632\u0645 \u06CC\u062F\u06A9\u06CC", "": "\u062A\u062C\u0647\u06CC\u0632 \u0639\u0627\u062F\u06CC / \u0627\u0633\u062A\u0627\u0646\u062F\u0627\u0631\u062F" };
   const groups = /* @__PURE__ */ new Map();
   for (const d of detailedComputed) {
-    if (islandFilter && !normalizeSearchText(d.island).includes(islandFilter)) continue;
-    if (supplierFilter && !normalizeSearchText(d.supplier).includes(supplierFilter)) continue;
-    if (systemFilter && !normalizeSearchText(d.system).includes(systemFilter)) continue;
+    if (islandFilter && !normalizeSearchText2(d.island).includes(islandFilter)) continue;
+    if (supplierFilter && !normalizeSearchText2(d.supplier).includes(supplierFilter)) continue;
+    if (systemFilter && !normalizeSearchText2(d.system).includes(systemFilter)) continue;
     if (yearFilter && !extractDateBucket(d.arrivalDate, "year").startsWith(yearFilter)) continue;
     let key = unknownLabel;
     if (params.groupBy === "island") key = normKey4(d.island) || unknownLabel;
@@ -20627,12 +21252,12 @@ function aggregateWarehouseByField(db, params, lang = "fa") {
 }
 function queryOperationalAlerts(db, params, lang = "fa") {
   const limit = Math.min(40, Math.max(1, Number(params.limit) || 20));
-  const islandFilter = normalizeSearchText(params.island);
-  const supplierFilter = normalizeSearchText(params.supplier);
+  const islandFilter = normalizeSearchText2(params.island);
+  const supplierFilter = normalizeSearchText2(params.supplier);
   const detailedComputed = getDetailedComputedList(db);
   const filterDetailed = (list) => list.filter((d) => {
-    if (islandFilter && !normalizeSearchText(d.island).includes(islandFilter)) return false;
-    if (supplierFilter && !normalizeSearchText(d.supplier).includes(supplierFilter)) return false;
+    if (islandFilter && !normalizeSearchText2(d.island).includes(islandFilter)) return false;
+    if (supplierFilter && !normalizeSearchText2(d.supplier).includes(supplierFilter)) return false;
     return true;
   });
   if (params.alertType === "expiring_chemicals") {
@@ -20649,7 +21274,7 @@ function queryOperationalAlerts(db, params, lang = "fa") {
     const targetStatus = params.alertType === "transit_shipping" ? "\u062F\u0631 \u062F\u0633\u062A \u0627\u0631\u0633\u0627\u0644" : params.alertType === "transit_inspection" ? "\u062F\u0631 \u062F\u0633\u062A \u0628\u0627\u0632\u0631\u0633\u06CC" : "\u0631\u0633\u06CC\u062F\u0647";
     const matched2 = db.transit.filter((t) => {
       if (normalizeTransitStatus(t.overallStatus) !== targetStatus) return false;
-      if (supplierFilter && !normalizeSearchText(t.supplier).includes(supplierFilter)) return false;
+      if (supplierFilter && !normalizeSearchText2(t.supplier).includes(supplierFilter)) return false;
       return true;
     });
     const uniquePackings = new Set(matched2.map((t) => normKey4(t.packingListNo)).filter(Boolean));
@@ -20702,7 +21327,7 @@ function searchWarehouseDocuments(db, params) {
   const groups = parseSearchTerms(params.query || "");
   const matchesDoc = (fields) => {
     if (groups.length === 0) return true;
-    const hay = normalizeSearchText(fields.filter(Boolean).join(" "));
+    const hay = normalizeSearchText2(fields.filter(Boolean).join(" "));
     return groups.every((g) => matchesTermGroup(g, hay, ""));
   };
   const results = [];
@@ -21379,14 +22004,14 @@ var SUBJECT_STOP_WORDS = /* @__PURE__ */ new Set([
   "alerts"
 ]);
 function extractEntitySubjectFromQuestion(prompt) {
-  let text = normalizeSearchText(prompt);
+  let text = normalizeSearchText2(prompt);
   if (!text) return "";
   text = text.replace(/[؟?!،,;؛()[\]{}:«»]/g, " ");
   text = text.replace(/(?<=[a-z\u0600-\u06ff])\/(?=[a-z\u0600-\u06ff])/gi, " ");
   text = text.replace(/(?<!\d)\.(?!\d)/g, " ");
   const sortedPhrases = [...SUBJECT_STOP_PHRASES_FA].sort((a, b) => b.length - a.length);
   for (const phrase of sortedPhrases) {
-    const normPhrase = normalizeSearchText(phrase);
+    const normPhrase = normalizeSearchText2(phrase);
     if (normPhrase) {
       text = text.split(normPhrase).join(" ");
     }
@@ -21422,7 +22047,7 @@ function extractEntitySubjectFromQuestion(prompt) {
   return kept.join(" ").trim();
 }
 function extractExplicitPackingNo(prompt) {
-  const norm = normalizeSearchText(prompt);
+  const norm = normalizeSearchText2(prompt);
   const m = /(?:پکینگ(?:\s*لیست)?|محموله|packing(?:\s*list)?|shipment|pl)\s*(?:شماره|no\.?|#|:)?\s*([a-z0-9][a-z0-9._/-]{2,})/i.exec(
     norm
   );
@@ -21494,7 +22119,7 @@ function answerLocalWarehouseQuestion(db, prompt, lang = "fa") {
   const m = toCompactMetrics(ov);
   const isFa = lang !== "en";
   const f = (n) => formatDisplayNumber(n, lang);
-  const q = normalizeSearchText(prompt);
+  const q = normalizeSearchText2(prompt);
   const explicitPacking = extractExplicitPackingNo(prompt);
   if (explicitPacking) {
     const pl = getPackingListDetails(db, explicitPacking, lang);
@@ -24661,23 +25286,23 @@ ${record.description}` : ""
     }
   });
   app.get("/api/admin/ai/status", requireSuperuser, (_req, res) => {
-    res.json(getMistralPublicStatus());
+    res.json(getZaiPublicStatus());
   });
   app.post("/api/admin/ai/test", requireSuperuser, otpIpLimiter, async (req, res) => {
     try {
-      const result = await testMistralConnection({ timeoutMs: 12e3 });
+      const result = await testZaiConnection({ timeoutMs: 15e3 });
       store2.addAudit({
         user: sanitizeUser(req.currentUser),
         action: "ADMIN_AI_CONNECTION_TEST",
         scope: "auth",
         targetId: req.user.id,
-        summary: result.ok ? `\u0622\u0632\u0645\u0648\u0646 \u0645\u0648\u0641\u0642 \u0627\u062A\u0635\u0627\u0644 Mistral AI (${result.latencyMs}ms \xB7 \u0645\u062F\u0644 \u0686\u062A: ${result.chatModel})` : `\u0622\u0632\u0645\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 Mistral AI \u0646\u0627\u0645\u0648\u0641\u0642 (${result.code || "ERROR"})`
+        summary: result.ok ? `\u0622\u0632\u0645\u0648\u0646 \u0645\u0648\u0641\u0642 \u0627\u062A\u0635\u0627\u0644 Z.AI (${result.latencyMs}ms \xB7 \u0645\u062F\u0644 \u0686\u062A: ${result.testedModel || result.chatModel})` : `\u0622\u0632\u0645\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 Z.AI \u0646\u0627\u0645\u0648\u0641\u0642 (${result.code || "ERROR"})`
       });
       store2.saveImmediate();
       res.json(result);
     } catch (err) {
-      const statusInfo = getMistralPublicStatus();
-      const mapped = err instanceof MistralServiceError ? err : null;
+      const statusInfo = getZaiPublicStatus();
+      const mapped = err instanceof ZaiServiceError ? err : null;
       res.json({
         ok: false,
         configured: statusInfo.configured,
@@ -24686,10 +25311,10 @@ ${record.description}` : ""
         baseUrl: statusInfo.baseUrl,
         chatModel: statusInfo.chatModel,
         visionModel: statusInfo.visionModel,
-        audioModel: statusInfo.audioModel,
-        code: mapped?.code || "MISTRAL_TEST_FAILED",
-        messageFa: mapped?.messageFa || "\u0622\u0632\u0645\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0633\u0631\u0648\u0631 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
-        messageEn: mapped?.messageEn || "Mistral AI connectivity test failed. Please verify server environment settings."
+        fallbackChatModels: statusInfo.fallbackChatModels,
+        code: mapped?.code || "ZAI_TEST_FAILED",
+        messageFa: mapped?.messageFa || "\u0622\u0632\u0645\u0648\u0646 \u0627\u062A\u0635\u0627\u0644 \u0628\u0647 \u0633\u0631\u0648\u06CC\u0633 Z.AI \u0628\u0627 \u062E\u0637\u0627 \u0645\u0648\u0627\u062C\u0647 \u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u062A\u0646\u0638\u06CC\u0645\u0627\u062A \u0633\u0631\u0648\u0631 \u0631\u0627 \u0628\u0631\u0631\u0633\u06CC \u06A9\u0646\u06CC\u062F.",
+        messageEn: mapped?.messageEn || "Z.AI connectivity test failed. Please verify server environment settings."
       });
     }
   });
@@ -31332,11 +31957,11 @@ ${record.description}` : ""
     store2.saveImmediate();
     res.json(summary);
   });
-  async function mapTranscriptToFieldsServer(params) {
+  async function mapTextCommandToFieldsServer(params) {
     const cleanTranscript = String(params.transcript || "").trim().slice(0, 8e3);
     const boundedSchema = (Array.isArray(params.fieldSchema) ? params.fieldSchema : []).slice(0, 60);
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       return mapTextToFormFieldsLocally(cleanTranscript, boundedSchema, params.target, params.calendar);
     }
     try {
@@ -31348,7 +31973,7 @@ ${record.description}` : ""
         options: Array.isArray(f.options) && f.options.length > 0 ? f.options.slice(0, 50) : void 0
       }));
       const systemInstruction = `You are a precision Persian/English industrial power-plant warehouse form filler (SAMAAN).
-Given a spoken or typed Persian/English warehouse command and the active form's fieldSchema, map mentioned values into exact JSON keys from fieldSchema.
+Given a Persian/English warehouse command and the active form's fieldSchema, map mentioned values into exact JSON keys from fieldSchema.
 Rules:
 1. Return ONLY a valid JSON object: { "fields": { "<key>": "<value or number>" }, "fieldConfidence": { "<key>": "high" | "medium" | "low" }, "warnings": ["..."] }.
 2. ONLY include keys that are explicitly mentioned or clearly implied in the command AND exist in fieldSchema. Never invent values.
@@ -31357,7 +31982,7 @@ Rules:
 5. For type "number" or "integer", return clean ASCII numbers without units or commas (e.g. 45000000).
 6. When "options" are provided for a field, prefer the closest canonical option from that list.
 7. For packageType in Persian mode, prefer Persian terms (\u0635\u0646\u062F\u0648\u0642 \u0686\u0648\u0628\u06CC\u060C \u062C\u0639\u0628\u0647 \u0645\u0634\u0628\u06A9\u060C \u067E\u0627\u0644\u062A\u060C \u0628\u0627\u0646\u062F\u0644\u060C \u06A9\u0627\u0631\u062A\u0646\u060C \u0628\u0634\u06A9\u0647\u060C \u06A9\u06CC\u0633\u0647\u060C \u0642\u0631\u0642\u0631\u0647\u060C \u0641\u0644\u0647\u060C \u0627\u0633\u06A9\u06CC\u062F \u0641\u0644\u0632\u06CC).`;
-      const chatRes = await callMistralChat({
+      const chatRes = await callZaiChat({
         messages: [
           { role: "system", content: systemInstruction },
           {
@@ -31374,8 +31999,8 @@ Rules:
         temperature: 0.1,
         timeoutMs: 35e3
       });
-      const parsed = extractJsonFromMistralText(chatRes.content);
-      const normalized = validateAndNormalizeVoiceFieldValues(
+      const parsed = extractJsonFromZaiText(chatRes.content);
+      const normalized = validateAndNormalizeTextFieldValues(
         parsed.fields && typeof parsed.fields === "object" ? parsed.fields : {},
         boundedSchema,
         params.calendar
@@ -31396,16 +32021,16 @@ Rules:
         fieldConfidence: mergedConfidence,
         updatedKeys: normalized.updatedKeys,
         warnings: [...aiWarnings, ...normalized.warnings],
-        engine: "mistral",
-        route: params.route
+        engine: "zai",
+        route: "text"
       };
     } catch (err) {
-      const normalizedErr = normalizeThrownMistralError(err);
+      const normalizedErr = normalizeThrownZaiError(err);
       const localRes = mapTextToFormFieldsLocally(cleanTranscript, boundedSchema, params.target, params.calendar);
       return {
         ...localRes,
         warnings: [
-          params.lang === "en" ? `Mistral AI unavailable (${normalizedErr.messageEn}); applied deterministic local mapper.` : `\u0639\u062F\u0645 \u062F\u0633\u062A\u0631\u0633\u06CC \u0645\u0648\u0642\u062A \u0628\u0647 Mistral AI (${normalizedErr.messageFa})\u061B \u0646\u06AF\u0627\u0634\u062A \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.`,
+          params.lang === "en" ? `Z.AI unavailable (${normalizedErr.messageEn}); applied deterministic local mapper.` : `\u0639\u062F\u0645 \u062F\u0633\u062A\u0631\u0633\u06CC \u0645\u0648\u0642\u062A \u0628\u0647 Z.AI (${normalizedErr.messageFa})\u061B \u0646\u06AF\u0627\u0634\u062A \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.`,
           ...localRes.warnings
         ]
       };
@@ -31425,116 +32050,24 @@ Rules:
     const safeTarget = target === "detailed" ? "detailed" : "general";
     const outLang = lang === "en" ? "en" : "fa";
     const outCalendar = calendar === "gregorian" ? "gregorian" : "jalali";
-    const result = await mapTranscriptToFieldsServer({
+    const result = await mapTextCommandToFieldsServer({
       transcript: trimmed,
       target: safeTarget,
       fieldSchema: Array.isArray(fieldSchema) ? fieldSchema : [],
       lang: outLang,
-      calendar: outCalendar,
-      route: "text"
+      calendar: outCalendar
     });
     res.json(result);
   });
-  app.post("/api/ai/voice-to-fields", requireRole(["admin", "operator"]), async (req, res) => {
-    const { audioBase64, mimeType, filename, target, fieldSchema, lang, calendar, fallbackTranscript } = req.body;
-    const audioCheck = validateAudioPayload({ base64Data: audioBase64, mimeType });
-    if (!audioCheck.ok) {
-      res.status(audioCheck.status).json({
-        error: errMsg(req, audioCheck.errorFa, audioCheck.errorEn),
-        code: audioCheck.code
-      });
-      return;
-    }
-    const safeTarget = target === "detailed" ? "detailed" : "general";
-    const outLang = lang === "en" ? "en" : "fa";
-    const outCalendar = calendar === "gregorian" ? "gregorian" : "jalali";
-    const safeSchema = Array.isArray(fieldSchema) ? fieldSchema : [];
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
-      const fb = String(fallbackTranscript || "").trim();
-      if (fb) {
-        const localRes = mapTextToFormFieldsLocally(fb, safeSchema, safeTarget, outCalendar);
-        res.json(localRes);
-        return;
-      }
-      res.json({
-        transcript: "",
-        fields: {},
-        fieldConfidence: {},
-        updatedKeys: [],
-        warnings: [
-          outLang === "en" ? "MISTRAL_API_KEY is not configured on the server. Use the text command box or browser dictation (Layer B), or configure MISTRAL_API_KEY for server-side voice transcription." : "\u06A9\u0644\u06CC\u062F MISTRAL_API_KEY \u062F\u0631 \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A. \u0628\u0631\u0627\u06CC \u062A\u0628\u062F\u06CC\u0644 \u06AF\u0641\u062A\u0627\u0631 \u0636\u0628\u0637\u200C\u0634\u062F\u0647 \u0628\u0647 \u0641\u06CC\u0644\u062F\u0647\u0627\u06CC \u0641\u0631\u0645\u060C \u06A9\u0644\u06CC\u062F Mistral \u0631\u0627 \u062F\u0631 \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u06A9\u0646\u06CC\u062F \u06CC\u0627 \u0627\u0632 \u062F\u0633\u062A\u0648\u0631 \u0645\u062A\u0646\u06CC / \u062F\u06CC\u06A9\u062A\u0647 \u0633\u0631\u06CC\u0639 \u0645\u0631\u0648\u0631\u06AF\u0631 (\u0644\u0627\u06CC\u0647 \u062F\u0648\u0645) \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0646\u0645\u0627\u06CC\u06CC\u062F."
-        ],
-        engine: "local",
-        route: "local"
-      });
-      return;
-    }
-    try {
-      const audioBuffer = Buffer.from(audioCheck.cleanBase64, "base64");
-      const transcription = await transcribeAudioWithMistral({
-        audioBuffer,
-        mimeType: audioCheck.normalizedMime,
-        filename: typeof filename === "string" ? filename : void 0,
-        language: outLang
-      });
-      const recognizedText = String(transcription.text || "").trim();
-      if (!recognizedText) {
-        res.json({
-          transcript: "",
-          fields: {},
-          fieldConfidence: {},
-          updatedKeys: [],
-          warnings: [
-            outLang === "en" ? "No clear speech was detected in the recording. Please speak closer to the microphone and retry." : "\u06AF\u0641\u062A\u0627\u0631 \u0648\u0627\u0636\u062D\u06CC \u062F\u0631 \u0641\u0627\u06CC\u0644 \u0635\u0648\u062A\u06CC \u062A\u0634\u062E\u06CC\u0635 \u062F\u0627\u062F\u0647 \u0646\u0634\u062F. \u0644\u0637\u0641\u0627\u064B \u0646\u0632\u062F\u06CC\u06A9\u200C\u062A\u0631 \u0628\u0647 \u0645\u06CC\u06A9\u0631\u0648\u0641\u0646 \u0635\u062D\u0628\u062A \u06A9\u0631\u062F\u0647 \u0648 \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F."
-          ],
-          engine: "mistral",
-          route: "voice"
-        });
-        return;
-      }
-      const mapped = await mapTranscriptToFieldsServer({
-        transcript: recognizedText,
-        target: safeTarget,
-        fieldSchema: safeSchema,
-        lang: outLang,
-        calendar: outCalendar,
-        route: "voice"
-      });
-      res.json({
-        ...mapped,
-        transcript: recognizedText,
-        route: "voice"
-      });
-    } catch (err) {
-      const normalizedErr = normalizeThrownMistralError(err);
-      const fb = String(fallbackTranscript || "").trim();
-      if (fb) {
-        const localRes = mapTextToFormFieldsLocally(fb, safeSchema, safeTarget, outCalendar);
-        res.json({
-          ...localRes,
-          warnings: [
-            outLang === "en" ? `Voice transcription fallback (${normalizedErr.messageEn}).` : `\u062E\u0637\u0627 \u062F\u0631 \u0633\u0631\u0648\u06CC\u0633 \u0635\u0648\u062A\u06CC Mistral (${normalizedErr.messageFa})\u061B \u0627\u0632 \u0645\u062A\u0646 \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0627\u0633\u062A\u0641\u0627\u062F\u0647 \u0634\u062F.`,
-            ...localRes.warnings
-          ]
-        });
-        return;
-      }
-      res.status(normalizedErr.status >= 400 && normalizedErr.status < 600 ? normalizedErr.status : 502).json({
-        error: errMsg(req, normalizedErr.messageFa, normalizedErr.messageEn),
-        code: normalizedErr.code
-      });
-    }
-  });
   app.post("/api/ai/extract-equipment", requireRole(["admin", "operator"]), async (req, res) => {
-    const { target, mode, lang, calendar, mimeType, base64Data, textData, sampleMatrix, sheetName } = req.body;
+    const { target, mode, lang, calendar, mimeType, base64Data, textData, sampleMatrix, sheetName, images, sourceType } = req.body;
     if (!target || target !== "general" && target !== "detailed") {
       res.status(400).json({ error: errMsg(req, "\u0628\u062E\u0634 \u0647\u062F\u0641 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A", "Invalid target scope") });
       return;
     }
     const outLang = lang === "en" ? "en" : "fa";
     const outCalendar = calendar === "gregorian" ? "gregorian" : "jalali";
-    const mistralCfg = getMistralConfig();
+    const zaiCfg = getZaiConfig();
     if (mode === "spreadsheet_map") {
       if (!Array.isArray(sampleMatrix) || sampleMatrix.length === 0) {
         res.status(400).json({
@@ -31544,7 +32077,7 @@ Rules:
       }
       const boundedSample = prepareSpreadsheetSample(sampleMatrix, 18, 35);
       const localFallbackMap = inferSpreadsheetColumnMappingLocally(boundedSample, target);
-      if (!mistralCfg.configured) {
+      if (!zaiCfg.configured) {
         res.json({
           columnMapping: localFallbackMap,
           engine: "local",
@@ -31601,7 +32134,7 @@ Given the first rows of an arbitrary supplier Excel/CSV sheet (indexed 0..N-1), 
 4. "confidenceByField": object mapping each mapped key to "high" | "medium" | "low".
 5. "warnings": array of concise ${outLang === "en" ? "English" : "Persian"} warnings for ambiguous/missing columns.
 Return ONLY valid JSON.`;
-        const chatRes = await callMistralChat({
+        const chatRes = await callZaiChat({
           messages: [
             { role: "system", content: mapPrompt },
             {
@@ -31617,7 +32150,7 @@ Return ONLY valid JSON.`;
           temperature: 0.05,
           timeoutMs: 35e3
         });
-        const parsed = extractJsonFromMistralText(chatRes.content);
+        const parsed = extractJsonFromZaiText(chatRes.content);
         const maxCols = Math.max(...boundedSample.map((r) => r.length), 1);
         const safeHeaderIdx = typeof parsed.headerRowIndex === "number" && Number.isInteger(parsed.headerRowIndex) && parsed.headerRowIndex >= 0 && parsed.headerRowIndex < boundedSample.length ? parsed.headerRowIndex : localFallbackMap.headerRowIndex;
         const safeColMap = {};
@@ -31653,17 +32186,17 @@ Return ONLY valid JSON.`;
         };
         res.json({
           columnMapping,
-          engine: "mistral",
+          engine: "zai",
           route: "spreadsheet_hybrid"
         });
         return;
       } catch (err) {
-        const normalizedErr = normalizeThrownMistralError(err);
+        const normalizedErr = normalizeThrownZaiError(err);
         res.json({
           columnMapping: {
             ...localFallbackMap,
             warnings: [
-              outLang === "en" ? `Mistral column mapping unavailable (${normalizedErr.messageEn}); used local heuristic mapper.` : `\u062E\u0637\u0627 \u062F\u0631 \u0646\u06AF\u0627\u0634\u062A \u0647\u0648\u0634\u0645\u0646\u062F Mistral (${normalizedErr.messageFa})\u061B \u0646\u06AF\u0627\u0634\u062A \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.`,
+              outLang === "en" ? `Z.AI column mapping unavailable (${normalizedErr.messageEn}); used local heuristic mapper.` : `\u062E\u0637\u0627 \u062F\u0631 \u0646\u06AF\u0627\u0634\u062A \u0647\u0648\u0634\u0645\u0646\u062F Z.AI (${normalizedErr.messageFa})\u061B \u0646\u06AF\u0627\u0634\u062A \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.`,
               ...localFallbackMap.warnings || []
             ]
           },
@@ -31673,7 +32206,14 @@ Return ONLY valid JSON.`;
         return;
       }
     }
-    const decision = decideDocumentExtractionRoute({ mimeType, base64Data, textData, mode });
+    const decision = decideDocumentExtractionRoute({
+      mimeType,
+      base64Data,
+      textData,
+      mode,
+      images,
+      sourceType
+    });
     if (!decision.ok) {
       res.status(decision.status).json({
         error: errMsg(req, decision.errorFa, decision.errorEn),
@@ -31681,7 +32221,7 @@ Return ONLY valid JSON.`;
       });
       return;
     }
-    if (!mistralCfg.configured) {
+    if (!zaiCfg.configured) {
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
@@ -31690,6 +32230,12 @@ Return ONLY valid JSON.`;
         mimeType: decision.normalizedMime,
         calendar: outCalendar
       });
+      if ((decision.route === "vision" || decision.route === "pdf_vision") && !decision.extractedText) {
+        offlineResult.warnings = [
+          outLang === "en" ? "ZAI_API_KEY is not configured on the server; image/scanned-PDF Vision extraction requires ZAI_API_KEY. You can edit rows manually below." : "\u06A9\u0644\u06CC\u062F ZAI_API_KEY \u062F\u0631 \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A\u061B \u062A\u062D\u0644\u06CC\u0644 \u062A\u0635\u0627\u0648\u06CC\u0631 \u0648 PDF \u0627\u0633\u06A9\u0646\u200C\u0634\u062F\u0647 \u0627\u0632 \u0637\u0631\u06CC\u0642 Z.AI Vision \u0646\u06CC\u0627\u0632\u0645\u0646\u062F \u062A\u0646\u0638\u06CC\u0645 \u0627\u06CC\u0646 \u06A9\u0644\u06CC\u062F \u0627\u0633\u062A. \u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u06CC\u062F \u0645\u0642\u0627\u062F\u06CC\u0631 \u0631\u0627 \u0628\u0647\u200C\u0635\u0648\u0631\u062A \u062F\u0633\u062A\u06CC \u062A\u06A9\u0645\u06CC\u0644 \u06A9\u0646\u06CC\u062F.",
+          ...offlineResult.warnings || []
+        ];
+      }
       res.json({
         result: { ...offlineResult, engine: "local", route: "local" },
         engine: "local",
@@ -31703,71 +32249,32 @@ Return ONLY valid JSON.`;
   "header": { "packingListNo", "arrivalDate", "supplier", "dispatchLocation", "employerEntryMinutesNo", "mapnaEntryMinutesNo", "releaseNo", "releaseDate", "billOfLadingNo", "vehicleNo", "weighbridgeWeight", "freightCost", "driverName", "opiInvitationNo", "opiInvitationDate", "island", "system", "subSystem", "unit" },
   "packages": [{ "packageNo", "packageType", "itemCount", "itemDescription", "grossWeight", "netWeight", "lengthCm", "widthCm", "heightCm", "confidence": { "<field>": "high"|"medium"|"low" }, "warnings": ["..."] }],
   "confidenceByField": { "<headerField>": "high"|"medium"|"low" },
-  "warnings": ["..."],
-  "transcript": ""
+  "warnings": ["..."]
 }
 Rules: Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions (lengthCm, widthCm, heightCm) must be numeric in METERS (convert cm/mm to meters and note in warnings). Vehicle license plate should follow Iranian format like "60 \u0627\u06CC\u0631\u0627\u0646 985 \u0639 14" when recognizable. For packageType, use ${outLang === "fa" ? "strictly Persian terms (\u0635\u0646\u062F\u0648\u0642 \u0686\u0648\u0628\u06CC, \u062C\u0639\u0628\u0647 \u0645\u0634\u0628\u06A9, \u067E\u0627\u0644\u062A, \u0628\u0627\u0646\u062F\u0644, \u06A9\u0627\u0631\u062A\u0646, \u0628\u0634\u06A9\u0647, \u06A9\u06CC\u0633\u0647, \u0642\u0631\u0642\u0631\u0647, \u0641\u0644\u0647, \u0627\u0633\u06A9\u06CC\u062F \u0641\u0644\u0632\u06CC)" : "strictly English terms (Wooden Box, Crate, Pallet, Bundle, Carton, Drum, Bag, Reel, Loose, Steel Skid)"}. Mark any inferred or unclear cells with confidence "low" or "medium" and add concise ${outLang === "fa" ? "Persian" : "English"} warnings.` : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Return ONLY a valid JSON object matching:
 {
-  "shipmentNo": "", "packageNo": "", "transcript": "",
+  "shipmentNo": "", "packageNo": "",
   "confidenceByField": { "shipmentNo": "high"|"medium"|"low", "packageNo": "high"|"medium"|"low" },
   "warnings": ["..."],
   "items": [{ "itemNo", "generalDescription", "description", "size", "itemCode", "mtoRef", "packingQty", "actualQty", "damagedQty", "countingUnit", "notes", "confidence": { "<field>": "high"|"medium"|"low" }, "warnings": ["..."] }]
 }
 Omit or leave empty fields not present rather than guessing fake IDs. Mark inferred or unclear values with confidence "medium" or "low".`;
       let rawModelText = "";
-      let transcriptText = "";
-      if (decision.route === "voice" && base64Data) {
-        const audioBuffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ""), "base64");
-        const transcription = await transcribeAudioWithMistral({
-          audioBuffer,
-          mimeType: decision.normalizedMime,
-          language: outLang
-        });
-        transcriptText = transcription.text;
-        const chatRes = await callMistralChat({
-          messages: [
-            { role: "system", content: systemInstruction },
-            {
-              role: "user",
-              content: `Extract structured ${target} warehouse equipment data in JSON from this transcribed voice command:
-${transcriptText}`
-            }
-          ],
-          responseFormat: "json_object",
-          temperature: 0.1
-        });
-        rawModelText = chatRes.content;
-      } else if (decision.route === "vision" && base64Data) {
-        const visionRes = await callMistralVision({
+      if ((decision.route === "vision" || decision.route === "pdf_vision") && decision.images && decision.images.length > 0) {
+        const pageCount = decision.images.length;
+        const visionPrompt = decision.route === "pdf_vision" ? `Analyze the attached ${pageCount} page(s) rendered from a scanned industrial power-plant packing list PDF and combine all header metadata and table rows into one clean structured ${target} JSON object.` : `Analyze the attached industrial power-plant packing list / equipment document photo and return structured ${target} fields strictly as JSON.`;
+        const visionRes = await callZaiVision({
           systemInstruction,
-          images: [{ mimeType: decision.normalizedMime, base64Data }],
-          prompt: `Analyze the attached industrial power-plant packing list / equipment document photo and return structured ${target} fields strictly as JSON.`,
+          images: decision.images,
+          prompt: visionPrompt,
           responseFormat: "json_object",
-          temperature: 0.1
+          temperature: 0.1,
+          timeoutMs: 6e4
         });
         rawModelText = visionRes.content;
-      } else if (decision.route === "pdf_ocr" && base64Data) {
-        const ocrRes = await callMistralOcr({
-          mimeType: "application/pdf",
-          base64Data
-        });
-        const extractedDocText = (ocrRes.fullMarkdown || textData || "").slice(0, 48e3);
-        const chatRes = await callMistralChat({
-          messages: [
-            { role: "system", content: systemInstruction },
-            {
-              role: "user",
-              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this Mistral OCR markdown/table output of a scanned PDF:
-${extractedDocText}`
-            }
-          ],
-          responseFormat: "json_object",
-          temperature: 0.1
-        });
-        rawModelText = chatRes.content;
       } else {
         const boundedText = String(decision.extractedText || textData || "").slice(0, 48e3);
-        const chatRes = await callMistralChat({
+        const chatRes = await callZaiChat({
           messages: [
             { role: "system", content: systemInstruction },
             {
@@ -31781,10 +32288,7 @@ ${boundedText}`
         });
         rawModelText = chatRes.content;
       }
-      const parsed = extractJsonFromMistralText(rawModelText);
-      if (transcriptText && !parsed.transcript) {
-        parsed.transcript = transcriptText;
-      }
+      const parsed = extractJsonFromZaiText(rawModelText);
       if (target === "detailed" && Array.isArray(parsed.items)) {
         parsed.items = parsed.items.map((it) => {
           const inferred = !it.itemCategory ? inferItemClassification(it.description, it.notes, it.generalDescription) : { itemCategory: it.itemCategory, chemicalType: "" };
@@ -31800,14 +32304,14 @@ ${boundedText}`
       res.json({
         result: {
           ...parsed,
-          engine: "mistral",
+          engine: "zai",
           route: decision.route
         },
-        engine: "mistral",
+        engine: "zai",
         route: decision.route
       });
     } catch (err) {
-      const normalizedErr = normalizeThrownMistralError(err);
+      const normalizedErr = normalizeThrownZaiError(err);
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
@@ -31816,7 +32320,7 @@ ${boundedText}`
         mimeType: decision.normalizedMime,
         calendar: outCalendar
       });
-      const fallbackWarn = outLang === "en" ? `Mistral AI unavailable (${normalizedErr.messageEn}); fell back to deterministic local extractor.` : `\u0633\u0631\u0648\u06CC\u0633 Mistral AI \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u0628\u0648\u062F (${normalizedErr.messageFa})\u061B \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.`;
+      const fallbackWarn = outLang === "en" ? `Z.AI unavailable (${normalizedErr.messageEn}); fell back to deterministic local extractor.` : `\u0633\u0631\u0648\u06CC\u0633 Z.AI \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u0628\u0648\u062F (${normalizedErr.messageFa})\u061B \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.`;
       res.json({
         result: {
           ...offlineResult,
@@ -32145,8 +32649,8 @@ ${boundedText}`
     const activeLang = lang === "en" ? "en" : "fa";
     const dbSlice = getLiveWarehouseQueryDb();
     const metrics = buildCompactWarehouseMetrics(dbSlice);
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       const localResult = answerLocalWarehouseQuestion(dbSlice, question, activeLang);
       res.json({
         answer: localResult.answer,
@@ -32159,7 +32663,7 @@ ${boundedText}`
     }
     try {
       const outLang = activeLang === "en" ? "English" : "Persian (Farsi)";
-      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant powered by Mistral AI.
+      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant powered by Z.AI.
 You are directly connected to the live warehouse database through function-calling tools.
 
 CRITICAL OPERATING RULES:
@@ -32224,7 +32728,7 @@ ${question}
 LIVE_PREFETCH_DATA:
 ${JSON.stringify(prefetch)}`
       });
-      const loopResult = await runMistralToolLoop({
+      const loopResult = await runZaiToolLoop({
         messages,
         tools: WAREHOUSE_AI_TOOLS,
         executeTool: (toolName, args) => executeWarehouseAiTool(dbSlice, toolName, args, activeLang),
@@ -32233,21 +32737,25 @@ ${JSON.stringify(prefetch)}`
       res.json({
         answer: loopResult.answer,
         metrics,
-        engine: "mistral",
+        engine: "zai",
         model: loopResult.model,
         toolsUsed: loopResult.toolsUsed
       });
     } catch (err) {
-      const mapped = err instanceof MistralServiceError ? err : null;
-      res.status(mapped?.status || 502).json({
-        code: mapped?.code || "MISTRAL_ASSISTANT_ERROR",
-        retryable: mapped ? mapped.transient : true,
-        error: errMsg(
-          req,
-          mapped?.messageFa || "\u062E\u0637\u0627 \u062F\u0631 \u0627\u0631\u062A\u0628\u0627\u0637 \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC Mistral AI. \u0644\u0637\u0641\u0627\u064B \u0645\u062C\u062F\u062F\u0627\u064B \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
-          mapped?.messageEn || "Error communicating with Mistral AI service. Please retry."
-        ),
-        metrics
+      const mapped = normalizeThrownZaiError(err);
+      const localResult = answerLocalWarehouseQuestion(dbSlice, question, activeLang);
+      const fallbackNote = activeLang === "en" ? `> **Note:** Z.AI was temporarily unavailable (${mapped.messageEn}). Answered via Local Deterministic Engine.
+
+` : `> **\u062A\u0648\u062C\u0647:** \u0633\u0631\u0648\u06CC\u0633 Z.AI \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u0628\u0648\u062F (${mapped.messageFa}). \u067E\u0627\u0633\u062E \u0632\u06CC\u0631 \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u0627\u0633\u062A\u062E\u0631\u0627\u062C \u0634\u062F\u0647 \u0627\u0633\u062A.
+
+`;
+      res.json({
+        answer: `${fallbackNote}${localResult.answer}`,
+        metrics: localResult.metrics,
+        engine: "local",
+        model: "local-deterministic",
+        toolsUsed: [],
+        fallbackCode: mapped.code
       });
     }
   });
@@ -32257,8 +32765,8 @@ ${JSON.stringify(prefetch)}`
     const dbSlice = getLiveWarehouseQueryDb();
     const overview = getWarehouseOverview(dbSlice);
     const metrics = buildCompactWarehouseMetrics(dbSlice);
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       const localResult = runLocalWarehouseAnalysis(dbSlice, activeLang);
       res.json({
         analysis: localResult.analysis,
@@ -32278,7 +32786,7 @@ ${JSON.stringify(prefetch)}`
         islandBreakdown: aggregateWarehouseByField(dbSlice, { groupBy: "island", scope: "detailed", limit: 10 }, activeLang).groups,
         topSuppliers: aggregateWarehouseByField(dbSlice, { groupBy: "supplier", scope: "general", sortBy: "grossWeight", limit: 8 }, activeLang).groups
       };
-      const chatRes = await callMistralChat({
+      const chatRes = await callZaiChat({
         messages: [
           {
             role: "system",
@@ -32293,7 +32801,7 @@ ${JSON.stringify(analysisContext)}`
         responseFormat: "json_object",
         temperature: 0.15
       });
-      const parsed = extractJsonFromMistralText(chatRes.content);
+      const parsed = extractJsonFromZaiText(chatRes.content);
       const normalizedRisk = parsed.riskLevel === "high" || parsed.riskLevel === "medium" || parsed.riskLevel === "low" ? parsed.riskLevel : "medium";
       res.json({
         analysis: {
@@ -32303,20 +32811,18 @@ ${JSON.stringify(analysisContext)}`
           followUpSuggestions: Array.isArray(parsed.followUpSuggestions) ? parsed.followUpSuggestions.map((x) => String(x || "").trim()).filter(Boolean) : []
         },
         metrics,
-        engine: "mistral",
+        engine: "zai",
         model: chatRes.model
       });
     } catch (err) {
-      const mapped = err instanceof MistralServiceError ? err : null;
-      res.status(mapped?.status || 502).json({
-        code: mapped?.code || "MISTRAL_ANALYSIS_ERROR",
-        retryable: mapped ? mapped.transient : true,
-        error: errMsg(
-          req,
-          mapped?.messageFa || "\u062E\u0637\u0627 \u062F\u0631 \u0627\u062C\u0631\u0627\u06CC \u062A\u062D\u0644\u06CC\u0644 \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0646\u0628\u0627\u0631 \u0628\u0627 Mistral AI. \u0644\u0637\u0641\u0627\u064B \u062F\u0648\u0628\u0627\u0631\u0647 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F.",
-          mapped?.messageEn || "Mistral AI warehouse analysis error. Please retry."
-        ),
-        metrics
+      const mapped = normalizeThrownZaiError(err);
+      const localResult = runLocalWarehouseAnalysis(dbSlice, activeLang);
+      res.json({
+        analysis: localResult.analysis,
+        metrics: localResult.metrics,
+        engine: "local",
+        model: "local-deterministic",
+        fallbackCode: mapped.code
       });
     }
   });
@@ -32328,15 +32834,15 @@ ${JSON.stringify(analysisContext)}`
       return;
     }
     const activeLang = lang === "en" ? "en" : "fa";
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       const classification = classifyItemLocally(desc, size || "", itemCode || "", activeLang);
       res.json({ classification, engine: "local", model: "local-deterministic" });
       return;
     }
     try {
       const outLang = activeLang === "en" ? "English" : "Persian";
-      const chatRes = await callMistralChat({
+      const chatRes = await callZaiChat({
         messages: [
           {
             role: "system",
@@ -32353,27 +32859,278 @@ Item Code: ${itemCode || "-"}`
         responseFormat: "json_object",
         temperature: 0.1
       });
-      const parsed = extractJsonFromMistralText(chatRes.content);
+      const parsed = extractJsonFromZaiText(chatRes.content);
       if (parsed && parsed.itemCategory === "none") {
         parsed.itemCategory = "";
       }
       if (parsed && typeof parsed.countingUnit === "string") {
         parsed.countingUnit = normalizeCountingUnitToFa(parsed.countingUnit);
       }
-      res.json({ classification: parsed, engine: "mistral", model: chatRes.model });
-    } catch (err) {
-      const mapped = err instanceof MistralServiceError ? err : null;
-      res.status(mapped?.status || 502).json({
-        code: mapped?.code || "MISTRAL_CLASSIFY_ERROR",
-        retryable: mapped ? mapped.transient : true,
-        error: errMsg(
-          req,
-          mapped?.messageFa || "\u062E\u0637\u0627 \u062F\u0631 \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u06A9\u0627\u0644\u0627 \u0628\u0627 Mistral AI.",
-          mapped?.messageEn || "Mistral AI item classification failed."
-        )
-      });
+      res.json({ classification: parsed, engine: "zai", model: chatRes.model });
+    } catch {
+      const classification = classifyItemLocally(desc, size || "", itemCode || "", activeLang);
+      res.json({ classification, engine: "local", model: "local-deterministic" });
     }
   });
+  const resolveProjectCandidateImageForVerify = (projectId, imageRef, remainingBytes) => {
+    const ref = String(imageRef || "").trim();
+    if (!ref || remainingBytes <= 4096) return null;
+    if (ref.startsWith("data:image/")) {
+      const match = ref.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([\s\S]+)$/i);
+      if (!match) return null;
+      const mime = match[1].toLowerCase() === "image/jpg" ? "image/jpeg" : match[1].toLowerCase();
+      const b64 = match[2].replace(/\s+/g, "");
+      const byteSize = Math.floor(b64.length * 3 / 4);
+      if (byteSize <= 0 || byteSize > remainingBytes) return null;
+      return { mimeType: mime, base64Data: b64, byteSize };
+    }
+    const fileMatch = ref.match(/^\/api\/files\/([^/]+)\/([^/?#]+)$/);
+    if (fileMatch) {
+      const refProjectId = decodeURIComponent(fileMatch[1]);
+      const filename = decodeURIComponent(fileMatch[2]);
+      if (refProjectId !== projectId) return null;
+      const resolved = resolveSafeUploadFilePath(projectId, filename);
+      if (!resolved.ok) return null;
+      if (!["image/jpeg", "image/png", "image/webp"].includes(resolved.mimeType)) return null;
+      try {
+        const stat = fs6.statSync(resolved.diskPath);
+        if (stat.size <= 0 || stat.size > remainingBytes) return null;
+        const buf = fs6.readFileSync(resolved.diskPath);
+        return {
+          mimeType: resolved.mimeType,
+          base64Data: buf.toString("base64"),
+          byteSize: buf.length
+        };
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  };
+  app.post(
+    "/api/ai/visual-search",
+    requireRole(["admin", "operator", "viewer"]),
+    async (req, res) => {
+      const validation = validateVisualSearchRequest(req.body || {});
+      if (!validation.ok) {
+        res.status(validation.status).json({
+          code: validation.code,
+          error: errMsg(req, validation.errorFa, validation.errorEn)
+        });
+        return;
+      }
+      const activeProjectId = req.activeProjectId || store2.projectId;
+      const { candidates, totalImageRowsInProject } = buildVisualSearchCandidates(
+        store2.db.general,
+        store2.db.detailed
+      );
+      const totalScannedRows = candidates.length;
+      const zaiCfg = getZaiConfig();
+      if (!zaiCfg.configured || validation.images.length === 0) {
+        const isUnconfigured = !zaiCfg.configured && validation.images.length > 0;
+        const itemsToProcess = validation.images.length > 0 ? validation.images : [{ id: "local-kw-1", fileName: "keyword-filter", mimeType: "image/jpeg", base64Data: "", byteSize: 0 }];
+        const results2 = itemsToProcess.map((img) => {
+          const localRes = filterImageRowsLocally({
+            manualKeywords: validation.manualKeywords,
+            fileName: img.fileName === "keyword-filter" ? "" : img.fileName,
+            candidates,
+            onlyWithImages: validation.onlyWithImages,
+            maxResults: validation.maxResults
+          });
+          return {
+            queryId: img.id,
+            fileName: img.fileName,
+            engine: "local",
+            features: localRes.features,
+            matches: localRes.matches,
+            visualVerificationUsed: false
+          };
+        });
+        const responsePayload2 = {
+          mode: validation.mode,
+          engine: "local",
+          totalImageRowsInProject,
+          totalScannedRows,
+          results: results2,
+          noticeFa: isUnconfigured ? "\u06A9\u0644\u06CC\u062F ZAI_API_KEY \u062F\u0631 \u0633\u0631\u0648\u0631 \u062A\u0646\u0638\u06CC\u0645 \u0646\u0634\u062F\u0647 \u0627\u0633\u062A\u061B \u062C\u0633\u062A\u062C\u0648\u06CC \u0645\u062D\u0644\u06CC \u0628\u0631 \u0627\u0633\u0627\u0633 \u06A9\u0644\u06CC\u062F\u0648\u0627\u0698\u0647 \u0648 \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u062F\u0627\u0631\u0627\u06CC \u062A\u0635\u0648\u06CC\u0631 \u0627\u0646\u062C\u0627\u0645 \u0634\u062F. \u0628\u0631\u0627\u06CC \u062A\u062D\u0644\u06CC\u0644 \u062A\u0635\u0648\u06CC\u0631\u06CC \u0647\u0648\u0634\u0645\u0646\u062F\u060C ZAI_API_KEY \u0631\u0627 \u062A\u0646\u0638\u06CC\u0645 \u06A9\u0646\u06CC\u062F." : "\u062C\u0633\u062A\u062C\u0648\u06CC \u0645\u062D\u0644\u06CC \u0631\u0648\u06CC \u0631\u062F\u06CC\u0641\u200C\u0647\u0627\u06CC \u062F\u0627\u0631\u0627\u06CC \u062A\u0635\u0648\u06CC\u0631 \u062F\u0631 \u067E\u0631\u0648\u0698\u0647 \u0641\u0639\u0627\u0644 \u0627\u0646\u062C\u0627\u0645 \u0634\u062F.",
+          noticeEn: isUnconfigured ? "ZAI_API_KEY is not configured on the server; ran local keyword/tag filtering across image-bearing rows." : "Ran local keyword/tag filtering across image-bearing rows in the active project."
+        };
+        res.json(responsePayload2);
+        return;
+      }
+      const candidateByKey = new Map(candidates.map((c) => [`${c.scope}:${c.id}`, c]));
+      let anyZaiSuccess = false;
+      let anyZaiFallbackWarningFa = "";
+      let anyZaiFallbackWarningEn = "";
+      const results = await runSerialBatchQueue(
+        validation.images,
+        async (queryImg) => {
+          try {
+            const visionPrompt = `Inspect this industrial / power-plant warehouse equipment or package photo carefully.
+Extract identifying details and return ONLY a valid JSON object (no extra commentary) with exact keys:
+{
+  "partNumbers": string[],      // exact part numbers, tag numbers, drawing codes, item codes, model numbers, packing numbers visible
+  "serialNumbers": string[],    // serial numbers if visible
+  "printedText": string[],      // notable English or Persian text printed on nameplates, stickers, labels, crates, or body
+  "category": string,           // primary equipment category (e.g. "Control Valve", "Pipe", "Cable", "Pump", "Flange", "Gasket", "Motor", "Transmitter", "Electrical Panel", "Wooden Crate", "Chemical")
+  "material": string,           // apparent material (e.g. "Carbon Steel", "Stainless Steel", "Copper", "PVC", "Rubber", "Wood")
+  "color": string,              // dominant visual color(s)
+  "keywords": string[],         // 5 to 12 concise English and Persian search keywords (e.g. ["valve", "\u0634\u06CC\u0631", "DN200", "flange", "\u0641\u0644\u0646\u062C"])
+  "summaryFa": string,          // one concise Persian sentence describing the item in the photo
+  "summaryEn": string           // one concise English sentence describing the item in the photo
+}`;
+            const visionRes = await callZaiVision({
+              prompt: visionPrompt,
+              systemInstruction: "You are a power-plant warehouse visual inspection specialist. Return ONLY strict JSON with the requested keys. Never invent part numbers that are not visible.",
+              images: [{ mimeType: queryImg.mimeType, base64Data: queryImg.base64Data }],
+              responseFormat: "json_object",
+              temperature: 0.1,
+              maxTokens: 900,
+              timeoutMs: DEFAULT_ZAI_TIMEOUT_MS
+            });
+            const rawParsed = extractJsonFromZaiText(visionRes.content);
+            const features = normalizeVisualFeatures(rawParsed, validation.manualKeywords);
+            anyZaiSuccess = true;
+            let matches = rankVisualSearchCandidates(features, candidates, {
+              onlyWithImages: validation.onlyWithImages,
+              maxResults: validation.maxResults,
+              manualKeywords: validation.manualKeywords
+            });
+            let visualVerificationUsed = false;
+            if (validation.enableVisualVerify && matches.length >= 2) {
+              const closeImageCandidates = matches.filter((m) => m.hasImage).slice(0, VISUAL_SEARCH_VERIFY_TOP_K);
+              if (closeImageCandidates.length >= 2) {
+                let remainingBytes = VISUAL_SEARCH_MAX_VERIFY_BYTES;
+                const verifyPayloadImages = [
+                  { mimeType: queryImg.mimeType, base64Data: queryImg.base64Data }
+                ];
+                const verifyRefs = [];
+                for (const m of closeImageCandidates) {
+                  const fullCand = candidateByKey.get(`${m.scope}:${m.id}`);
+                  const refUrl = fullCand?.thumbnailUrl || fullCand?.fullImageRef || "";
+                  const resolvedImg = resolveProjectCandidateImageForVerify(
+                    activeProjectId,
+                    refUrl,
+                    remainingBytes
+                  );
+                  if (resolvedImg) {
+                    remainingBytes -= resolvedImg.byteSize;
+                    verifyPayloadImages.push({
+                      mimeType: resolvedImg.mimeType,
+                      base64Data: resolvedImg.base64Data
+                    });
+                    verifyRefs.push({ idx: verifyRefs.length + 1, match: m });
+                  }
+                }
+                if (verifyRefs.length >= 2) {
+                  try {
+                    const candidateListText = verifyRefs.map(
+                      (r) => `Candidate ${r.idx}: [${r.match.scope.toUpperCase()} id=${r.match.id}] Packing=${r.match.packingNo}, Pkg=${r.match.packageNo}, Code=${r.match.itemCode || "-"}, Title=${r.match.title}`
+                    ).join("\n");
+                    const verifyPrompt = `Image 1 is the QUERY equipment photo. Images 2..${verifyPayloadImages.length} are warehouse database CANDIDATE photos in order (Candidate 1..${verifyRefs.length}):
+${candidateListText}
+
+Compare visual similarity (shape, component type, color, markings, packaging) between Image 1 and each Candidate image.
+Return ONLY strict JSON:
+{
+  "rankings": [
+    { "candidateIndex": 1, "visualScore": 0..100, "matchNoteFa": "\u062A\u0648\u0636\u06CC\u062D \u06A9\u0648\u062A\u0627\u0647 \u0641\u0627\u0631\u0633\u06CC", "matchNoteEn": "Short English note" }
+  ]
+}`;
+                    const verifyRes = await callZaiVision({
+                      prompt: verifyPrompt,
+                      systemInstruction: "You are verifying visual similarity between a query warehouse photo and up to 3 candidate warehouse thumbnails. Return ONLY strict JSON.",
+                      images: verifyPayloadImages,
+                      responseFormat: "json_object",
+                      temperature: 0.1,
+                      maxTokens: 500,
+                      timeoutMs: DEFAULT_ZAI_TIMEOUT_MS
+                    });
+                    const verifyParsed = extractJsonFromZaiText(verifyRes.content);
+                    if (Array.isArray(verifyParsed?.rankings) && verifyParsed.rankings.length > 0) {
+                      visualVerificationUsed = true;
+                      const byCandidateIdx = /* @__PURE__ */ new Map();
+                      for (const r of verifyParsed.rankings) {
+                        const cIdx = Number(r.candidateIndex);
+                        const vScore = Number(r.visualScore);
+                        if (Number.isFinite(cIdx) && Number.isFinite(vScore)) {
+                          byCandidateIdx.set(cIdx, {
+                            visualScore: Math.max(0, Math.min(100, Math.round(vScore))),
+                            matchNoteFa: String(r.matchNoteFa || "").trim().slice(0, 140),
+                            matchNoteEn: String(r.matchNoteEn || "").trim().slice(0, 140)
+                          });
+                        }
+                      }
+                      const updatedKeyScores = /* @__PURE__ */ new Map();
+                      for (const ref of verifyRefs) {
+                        const v = byCandidateIdx.get(ref.idx);
+                        if (!v) continue;
+                        const blended = Math.max(
+                          10,
+                          Math.min(99, Math.round(ref.match.confidence * 0.55 + v.visualScore * 0.45))
+                        );
+                        updatedKeyScores.set(`${ref.match.scope}:${ref.match.id}`, {
+                          ...ref.match,
+                          confidence: blended,
+                          visuallyVerified: true,
+                          reasonFa: v.matchNoteFa ? `${ref.match.reasonFa} \xB7 \u062A\u0623\u06CC\u06CC\u062F \u0628\u0635\u0631\u06CC: ${v.matchNoteFa}` : `${ref.match.reasonFa} \xB7 \u062A\u0623\u06CC\u06CC\u062F \u0628\u0635\u0631\u06CC \u0627\u0646\u062C\u0627\u0645 \u0634\u062F`,
+                          reasonEn: v.matchNoteEn ? `${ref.match.reasonEn} \xB7 Visual check: ${v.matchNoteEn}` : `${ref.match.reasonEn} \xB7 Visually verified`
+                        });
+                      }
+                      matches = matches.map((m) => updatedKeyScores.get(`${m.scope}:${m.id}`) || m).sort((a, b) => b.confidence - a.confidence);
+                    }
+                  } catch {
+                  }
+                }
+              }
+            }
+            return {
+              queryId: queryImg.id,
+              fileName: queryImg.fileName,
+              engine: "zai",
+              features,
+              matches,
+              visualVerificationUsed
+            };
+          } catch (err) {
+            const mapped = normalizeThrownZaiError(err, DEFAULT_ZAI_TIMEOUT_MS);
+            anyZaiFallbackWarningFa = mapped.messageFa;
+            anyZaiFallbackWarningEn = mapped.messageEn;
+            const localRes = filterImageRowsLocally({
+              manualKeywords: validation.manualKeywords,
+              fileName: queryImg.fileName,
+              candidates,
+              onlyWithImages: validation.onlyWithImages,
+              maxResults: validation.maxResults
+            });
+            return {
+              queryId: queryImg.id,
+              fileName: queryImg.fileName,
+              engine: "local",
+              features: localRes.features,
+              matches: localRes.matches,
+              visualVerificationUsed: false,
+              warningFa: mapped.messageFa,
+              warningEn: mapped.messageEn
+            };
+          }
+        },
+        { delayMs: VISUAL_SEARCH_BATCH_DELAY_MS }
+      );
+      const responsePayload = {
+        mode: validation.mode,
+        engine: anyZaiSuccess ? "zai" : "local",
+        totalImageRowsInProject,
+        totalScannedRows,
+        results,
+        ...anyZaiFallbackWarningFa ? {
+          noticeFa: anyZaiSuccess ? `\u0628\u0631\u062E\u06CC \u062A\u0635\u0627\u0648\u06CC\u0631 \u0628\u0627 \u0645\u0648\u062A\u0648\u0631 \u0645\u062D\u0644\u06CC \u067E\u0631\u062F\u0627\u0632\u0634 \u0634\u062F\u0646\u062F: ${anyZaiFallbackWarningFa}` : `\u0633\u0631\u0648\u06CC\u0633 Z.AI Vision \u0645\u0648\u0642\u062A\u0627\u064B \u062F\u0631 \u062F\u0633\u062A\u0631\u0633 \u0646\u0628\u0648\u062F\u061B \u062C\u0633\u062A\u062C\u0648\u06CC \u0645\u062D\u0644\u06CC \u062C\u0627\u06CC\u06AF\u0632\u06CC\u0646 \u0627\u062C\u0631\u0627 \u0634\u062F (${anyZaiFallbackWarningFa})`,
+          noticeEn: anyZaiSuccess ? `Some photos fell back to local matching: ${anyZaiFallbackWarningEn}` : `Z.AI Vision was temporarily unavailable; fell back to local matching (${anyZaiFallbackWarningEn})`
+        } : {}
+      };
+      res.json(responsePayload);
+    }
+  );
   app.get("/api/audit", requireRole(["admin", "operator", "viewer"]), (req, res) => {
     const q = String(req.query.q || "");
     const scope = String(req.query.scope || "");

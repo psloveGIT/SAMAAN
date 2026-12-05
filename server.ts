@@ -11,21 +11,34 @@ import type { Request, Response } from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import {
-  callMistralChat,
-  callMistralOcr,
-  callMistralVision,
-  extractJsonFromMistralText,
-  getMistralConfig,
-  getMistralPublicStatus,
+  buildVisualSearchCandidates,
+  filterImageRowsLocally,
+  normalizeVisualFeatures,
+  rankVisualSearchCandidates,
+  runSerialBatchQueue,
+  validateVisualSearchRequest,
+  VISUAL_SEARCH_BATCH_DELAY_MS,
+  VISUAL_SEARCH_MAX_VERIFY_BYTES,
+  VISUAL_SEARCH_VERIFY_TOP_K,
+  type VisualSearchItemResult,
+  type VisualSearchMatch,
+  type VisualSearchResponse,
+} from './src/shared/visualSearch.ts';
+import {
+  callZaiChat,
+  callZaiVision,
+  DEFAULT_ZAI_TIMEOUT_MS,
+  extractJsonFromZaiText,
+  getZaiConfig,
+  getZaiPublicStatus,
   MAX_TOOL_CALL_ITERATIONS,
-  MistralServiceError,
-  normalizeThrownMistralError,
-  runMistralToolLoop,
-  testMistralConnection,
-  transcribeAudioWithMistral,
-  type MistralChatMessage,
-  type MistralToolDefinition,
-} from './src/server/mistralService.ts';
+  normalizeThrownZaiError,
+  runZaiToolLoop,
+  testZaiConnection,
+  ZaiServiceError,
+  type ZaiChatMessage,
+  type ZaiToolDefinition,
+} from './src/server/zaiService.ts';
 import {
   appUserToAuthenticatedUser,
   appUserToStoredUser,
@@ -133,8 +146,7 @@ import {
   inferSpreadsheetColumnMappingLocally,
   mapTextToFormFieldsLocally,
   prepareSpreadsheetSample,
-  validateAndNormalizeVoiceFieldValues,
-  validateAudioPayload,
+  validateAndNormalizeTextFieldValues,
   type CellConfidenceLevel,
   type FieldSchemaDescriptor,
   type SpreadsheetColumnMapping,
@@ -3112,28 +3124,28 @@ async function startServer() {
     }
   });
 
-  // ---------------- SUPERUSER MISTRAL AI STATUS & CONNECTION TEST ----------------
+  // ---------------- SUPERUSER Z.AI STATUS & LIVE CONNECTION TEST ----------------
   app.get('/api/admin/ai/status', requireSuperuser, (_req: AuthedRequest, res: Response) => {
-    res.json(getMistralPublicStatus());
+    res.json(getZaiPublicStatus());
   });
 
   app.post('/api/admin/ai/test', requireSuperuser, otpIpLimiter, async (req: AuthedRequest, res: Response) => {
     try {
-      const result = await testMistralConnection({ timeoutMs: 12000 });
+      const result = await testZaiConnection({ timeoutMs: 15000 });
       store.addAudit({
         user: sanitizeUser(req.currentUser!),
         action: 'ADMIN_AI_CONNECTION_TEST',
         scope: 'auth',
         targetId: req.user!.id,
         summary: result.ok
-          ? `آزمون موفق اتصال Mistral AI (${result.latencyMs}ms · مدل چت: ${result.chatModel})`
-          : `آزمون اتصال Mistral AI ناموفق (${result.code || 'ERROR'})`,
+          ? `آزمون موفق اتصال Z.AI (${result.latencyMs}ms · مدل چت: ${result.testedModel || result.chatModel})`
+          : `آزمون اتصال Z.AI ناموفق (${result.code || 'ERROR'})`,
       });
       store.saveImmediate();
       res.json(result);
     } catch (err) {
-      const statusInfo = getMistralPublicStatus();
-      const mapped = err instanceof MistralServiceError ? err : null;
+      const statusInfo = getZaiPublicStatus();
+      const mapped = err instanceof ZaiServiceError ? err : null;
       res.json({
         ok: false,
         configured: statusInfo.configured,
@@ -3142,14 +3154,14 @@ async function startServer() {
         baseUrl: statusInfo.baseUrl,
         chatModel: statusInfo.chatModel,
         visionModel: statusInfo.visionModel,
-        audioModel: statusInfo.audioModel,
-        code: mapped?.code || 'MISTRAL_TEST_FAILED',
+        fallbackChatModels: statusInfo.fallbackChatModels,
+        code: mapped?.code || 'ZAI_TEST_FAILED',
         messageFa:
           mapped?.messageFa ||
-          'آزمون اتصال به سرویس Mistral AI با خطا مواجه شد. لطفاً تنظیمات سرور را بررسی کنید.',
+          'آزمون اتصال به سرویس Z.AI با خطا مواجه شد. لطفاً تنظیمات سرور را بررسی کنید.',
         messageEn:
           mapped?.messageEn ||
-          'Mistral AI connectivity test failed. Please verify server environment settings.',
+          'Z.AI connectivity test failed. Please verify server environment settings.',
       });
     }
   });
@@ -10817,18 +10829,17 @@ async function startServer() {
   });
 
   // ---------------- AI SMART INTAKE (HYBRID SPREADSHEET / DOCUMENT OCR & VISION / DUAL-LAYER VOICE) ----------------
-  async function mapTranscriptToFieldsServer(params: {
+  async function mapTextCommandToFieldsServer(params: {
     transcript: string;
     target: 'general' | 'detailed';
     fieldSchema: FieldSchemaDescriptor[];
     lang: Language;
     calendar: CalendarMode;
-    route: 'voice' | 'text';
   }) {
     const cleanTranscript = String(params.transcript || '').trim().slice(0, 8000);
     const boundedSchema = (Array.isArray(params.fieldSchema) ? params.fieldSchema : []).slice(0, 60);
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       return mapTextToFormFieldsLocally(cleanTranscript, boundedSchema, params.target, params.calendar);
     }
 
@@ -10841,7 +10852,7 @@ async function startServer() {
         options: Array.isArray(f.options) && f.options.length > 0 ? f.options.slice(0, 50) : undefined,
       }));
       const systemInstruction = `You are a precision Persian/English industrial power-plant warehouse form filler (SAMAAN).
-Given a spoken or typed Persian/English warehouse command and the active form's fieldSchema, map mentioned values into exact JSON keys from fieldSchema.
+Given a Persian/English warehouse command and the active form's fieldSchema, map mentioned values into exact JSON keys from fieldSchema.
 Rules:
 1. Return ONLY a valid JSON object: { "fields": { "<key>": "<value or number>" }, "fieldConfidence": { "<key>": "high" | "medium" | "low" }, "warnings": ["..."] }.
 2. ONLY include keys that are explicitly mentioned or clearly implied in the command AND exist in fieldSchema. Never invent values.
@@ -10851,7 +10862,7 @@ Rules:
 6. When "options" are provided for a field, prefer the closest canonical option from that list.
 7. For packageType in Persian mode, prefer Persian terms (صندوق چوبی، جعبه مشبک، پالت، باندل، کارتن، بشکه، کیسه، قرقره، فله، اسکید فلزی).`;
 
-      const chatRes = await callMistralChat({
+      const chatRes = await callZaiChat({
         messages: [
           { role: 'system', content: systemInstruction },
           {
@@ -10869,13 +10880,13 @@ Rules:
         timeoutMs: 35000,
       });
 
-      const parsed = extractJsonFromMistralText<{
+      const parsed = extractJsonFromZaiText<{
         fields?: Record<string, unknown>;
         fieldConfidence?: Record<string, CellConfidenceLevel>;
         warnings?: string[];
       }>(chatRes.content);
 
-      const normalized = validateAndNormalizeVoiceFieldValues(
+      const normalized = validateAndNormalizeTextFieldValues(
         parsed.fields && typeof parsed.fields === 'object' ? parsed.fields : {},
         boundedSchema,
         params.calendar,
@@ -10901,18 +10912,18 @@ Rules:
         fieldConfidence: mergedConfidence,
         updatedKeys: normalized.updatedKeys,
         warnings: [...aiWarnings, ...normalized.warnings],
-        engine: 'mistral' as const,
-        route: params.route,
+        engine: 'zai' as const,
+        route: 'text' as const,
       };
     } catch (err) {
-      const normalizedErr = normalizeThrownMistralError(err);
+      const normalizedErr = normalizeThrownZaiError(err);
       const localRes = mapTextToFormFieldsLocally(cleanTranscript, boundedSchema, params.target, params.calendar);
       return {
         ...localRes,
         warnings: [
           params.lang === 'en'
-            ? `Mistral AI unavailable (${normalizedErr.messageEn}); applied deterministic local mapper.`
-            : `عدم دسترسی موقت به Mistral AI (${normalizedErr.messageFa})؛ نگاشت با موتور محلی انجام شد.`,
+            ? `Z.AI unavailable (${normalizedErr.messageEn}); applied deterministic local mapper.`
+            : `عدم دسترسی موقت به Z.AI (${normalizedErr.messageFa})؛ نگاشت با موتور محلی انجام شد.`,
           ...localRes.warnings,
         ],
       };
@@ -10940,141 +10951,31 @@ Rules:
     const outLang: Language = lang === 'en' ? 'en' : 'fa';
     const outCalendar: CalendarMode = calendar === 'gregorian' ? 'gregorian' : 'jalali';
 
-    const result = await mapTranscriptToFieldsServer({
+    const result = await mapTextCommandToFieldsServer({
       transcript: trimmed,
       target: safeTarget,
       fieldSchema: Array.isArray(fieldSchema) ? fieldSchema : [],
       lang: outLang,
       calendar: outCalendar,
-      route: 'text',
     });
     res.json(result);
   });
 
-  app.post('/api/ai/voice-to-fields', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
-    const { audioBase64, mimeType, filename, target, fieldSchema, lang, calendar, fallbackTranscript } = req.body as {
-      audioBase64?: string;
-      mimeType?: string;
-      filename?: string;
-      target?: 'general' | 'detailed';
-      fieldSchema?: FieldSchemaDescriptor[];
-      lang?: Language;
-      calendar?: CalendarMode;
-      fallbackTranscript?: string;
-    };
-
-    const audioCheck = validateAudioPayload({ base64Data: audioBase64, mimeType });
-    if (!audioCheck.ok) {
-      res.status(audioCheck.status).json({
-        error: errMsg(req, audioCheck.errorFa, audioCheck.errorEn),
-        code: audioCheck.code,
-      });
-      return;
-    }
-
-    const safeTarget = target === 'detailed' ? 'detailed' : 'general';
-    const outLang: Language = lang === 'en' ? 'en' : 'fa';
-    const outCalendar: CalendarMode = calendar === 'gregorian' ? 'gregorian' : 'jalali';
-    const safeSchema = Array.isArray(fieldSchema) ? fieldSchema : [];
-    const mistralCfg = getMistralConfig();
-
-    if (!mistralCfg.configured) {
-      const fb = String(fallbackTranscript || '').trim();
-      if (fb) {
-        const localRes = mapTextToFormFieldsLocally(fb, safeSchema, safeTarget, outCalendar);
-        res.json(localRes);
-        return;
-      }
-      res.json({
-        transcript: '',
-        fields: {},
-        fieldConfidence: {},
-        updatedKeys: [],
-        warnings: [
-          outLang === 'en'
-            ? 'MISTRAL_API_KEY is not configured on the server. Use the text command box or browser dictation (Layer B), or configure MISTRAL_API_KEY for server-side voice transcription.'
-            : 'کلید MISTRAL_API_KEY در سرور تنظیم نشده است. برای تبدیل گفتار ضبط‌شده به فیلدهای فرم، کلید Mistral را در سرور تنظیم کنید یا از دستور متنی / دیکته سریع مرورگر (لایه دوم) استفاده نمایید.',
-        ],
-        engine: 'local',
-        route: 'local',
-      });
-      return;
-    }
-
-    try {
-      const audioBuffer = Buffer.from(audioCheck.cleanBase64, 'base64');
-      const transcription = await transcribeAudioWithMistral({
-        audioBuffer,
-        mimeType: audioCheck.normalizedMime,
-        filename: typeof filename === 'string' ? filename : undefined,
-        language: outLang,
-      });
-      const recognizedText = String(transcription.text || '').trim();
-      if (!recognizedText) {
-        res.json({
-          transcript: '',
-          fields: {},
-          fieldConfidence: {},
-          updatedKeys: [],
-          warnings: [
-            outLang === 'en'
-              ? 'No clear speech was detected in the recording. Please speak closer to the microphone and retry.'
-              : 'گفتار واضحی در فایل صوتی تشخیص داده نشد. لطفاً نزدیک‌تر به میکروفن صحبت کرده و دوباره تلاش کنید.',
-          ],
-          engine: 'mistral',
-          route: 'voice',
-        });
-        return;
-      }
-
-      const mapped = await mapTranscriptToFieldsServer({
-        transcript: recognizedText,
-        target: safeTarget,
-        fieldSchema: safeSchema,
-        lang: outLang,
-        calendar: outCalendar,
-        route: 'voice',
-      });
-      res.json({
-        ...mapped,
-        transcript: recognizedText,
-        route: 'voice',
-      });
-    } catch (err) {
-      const normalizedErr = normalizeThrownMistralError(err);
-      const fb = String(fallbackTranscript || '').trim();
-      if (fb) {
-        const localRes = mapTextToFormFieldsLocally(fb, safeSchema, safeTarget, outCalendar);
-        res.json({
-          ...localRes,
-          warnings: [
-            outLang === 'en'
-              ? `Voice transcription fallback (${normalizedErr.messageEn}).`
-              : `خطا در سرویس صوتی Mistral (${normalizedErr.messageFa})؛ از متن جایگزین استفاده شد.`,
-            ...localRes.warnings,
-          ],
-        });
-        return;
-      }
-      res.status(normalizedErr.status >= 400 && normalizedErr.status < 600 ? normalizedErr.status : 502).json({
-        error: errMsg(req, normalizedErr.messageFa, normalizedErr.messageEn),
-        code: normalizedErr.code,
-      });
-    }
-  });
-
   app.post('/api/ai/extract-equipment', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
-    const { target, mode, lang, calendar, mimeType, base64Data, textData, sampleMatrix, sheetName } = req.body as {
-      target?: 'general' | 'detailed';
-      mode?: 'file' | 'scan' | 'voice' | 'spreadsheet_map';
-      lang?: Language;
-      calendar?: CalendarMode;
-      mimeType?: string;
-      base64Data?: string;
-      textData?: string;
-      sampleMatrix?: string[][];
-      sheetName?: string;
-    };
+    const { target, mode, lang, calendar, mimeType, base64Data, textData, sampleMatrix, sheetName, images, sourceType } =
+      req.body as {
+        target?: 'general' | 'detailed';
+        mode?: 'file' | 'scan' | 'text' | 'spreadsheet_map';
+        lang?: Language;
+        calendar?: CalendarMode;
+        mimeType?: string;
+        base64Data?: string;
+        textData?: string;
+        sampleMatrix?: string[][];
+        sheetName?: string;
+        images?: Array<{ mimeType?: string; base64Data?: string }>;
+        sourceType?: 'scanned_pdf' | 'image';
+      };
 
     if (!target || (target !== 'general' && target !== 'detailed')) {
       res.status(400).json({ error: errMsg(req, 'بخش هدف نامعتبر است', 'Invalid target scope') });
@@ -11083,7 +10984,7 @@ Rules:
 
     const outLang: Language = lang === 'en' ? 'en' : 'fa';
     const outCalendar: CalendarMode = calendar === 'gregorian' ? 'gregorian' : 'jalali';
-    const mistralCfg = getMistralConfig();
+    const zaiCfg = getZaiConfig();
 
     // ---- HYBRID SPREADSHEET COLUMN MAPPING MODE (handles arbitrary supplier headers across 100% of rows) ----
     if (mode === 'spreadsheet_map') {
@@ -11096,7 +10997,7 @@ Rules:
       const boundedSample = prepareSpreadsheetSample(sampleMatrix, 18, 35);
       const localFallbackMap = inferSpreadsheetColumnMappingLocally(boundedSample, target);
 
-      if (!mistralCfg.configured) {
+      if (!zaiCfg.configured) {
         res.json({
           columnMapping: localFallbackMap,
           engine: 'local',
@@ -11159,7 +11060,7 @@ Given the first rows of an arbitrary supplier Excel/CSV sheet (indexed 0..N-1), 
 5. "warnings": array of concise ${outLang === 'en' ? 'English' : 'Persian'} warnings for ambiguous/missing columns.
 Return ONLY valid JSON.`;
 
-        const chatRes = await callMistralChat({
+        const chatRes = await callZaiChat({
           messages: [
             { role: 'system', content: mapPrompt },
             {
@@ -11176,7 +11077,7 @@ Return ONLY valid JSON.`;
           timeoutMs: 35000,
         });
 
-        const parsed = extractJsonFromMistralText<Partial<SpreadsheetColumnMapping>>(chatRes.content);
+        const parsed = extractJsonFromZaiText<Partial<SpreadsheetColumnMapping>>(chatRes.content);
         const maxCols = Math.max(...boundedSample.map((r) => r.length), 1);
         const safeHeaderIdx =
           typeof parsed.headerRowIndex === 'number' &&
@@ -11225,19 +11126,19 @@ Return ONLY valid JSON.`;
 
         res.json({
           columnMapping,
-          engine: 'mistral',
+          engine: 'zai',
           route: 'spreadsheet_hybrid',
         });
         return;
       } catch (err) {
-        const normalizedErr = normalizeThrownMistralError(err);
+        const normalizedErr = normalizeThrownZaiError(err);
         res.json({
           columnMapping: {
             ...localFallbackMap,
             warnings: [
               outLang === 'en'
-                ? `Mistral column mapping unavailable (${normalizedErr.messageEn}); used local heuristic mapper.`
-                : `خطا در نگاشت هوشمند Mistral (${normalizedErr.messageFa})؛ نگاشت با موتور محلی انجام شد.`,
+                ? `Z.AI column mapping unavailable (${normalizedErr.messageEn}); used local heuristic mapper.`
+                : `خطا در نگاشت هوشمند Z.AI (${normalizedErr.messageFa})؛ نگاشت با موتور محلی انجام شد.`,
               ...(localFallbackMap.warnings || []),
             ],
           },
@@ -11248,8 +11149,15 @@ Return ONLY valid JSON.`;
       }
     }
 
-    // ---- STRICT MIME & PAYLOAD VALIDATION + SCANNED PDF vs. IMAGE ROUTING GUARDRAIL ----
-    const decision = decideDocumentExtractionRoute({ mimeType, base64Data, textData, mode });
+    // ---- STRICT MIME & PAYLOAD VALIDATION + SCANNED PDF (JPEG BATCH) vs. IMAGE ROUTING ----
+    const decision = decideDocumentExtractionRoute({
+      mimeType,
+      base64Data,
+      textData,
+      mode,
+      images,
+      sourceType,
+    });
     if (!decision.ok) {
       res.status(decision.status).json({
         error: errMsg(req, decision.errorFa, decision.errorEn),
@@ -11258,7 +11166,7 @@ Return ONLY valid JSON.`;
       return;
     }
 
-    if (!mistralCfg.configured) {
+    if (!zaiCfg.configured) {
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
@@ -11267,6 +11175,14 @@ Return ONLY valid JSON.`;
         mimeType: decision.normalizedMime,
         calendar: outCalendar,
       });
+      if ((decision.route === 'vision' || decision.route === 'pdf_vision') && !decision.extractedText) {
+        offlineResult.warnings = [
+          outLang === 'en'
+            ? 'ZAI_API_KEY is not configured on the server; image/scanned-PDF Vision extraction requires ZAI_API_KEY. You can edit rows manually below.'
+            : 'کلید ZAI_API_KEY در سرور تنظیم نشده است؛ تحلیل تصاویر و PDF اسکن‌شده از طریق Z.AI Vision نیازمند تنظیم این کلید است. می‌توانید مقادیر را به‌صورت دستی تکمیل کنید.',
+          ...(offlineResult.warnings || []),
+        ];
+      }
       res.json({
         result: { ...offlineResult, engine: 'local', route: 'local' },
         engine: 'local',
@@ -11283,13 +11199,12 @@ Return ONLY valid JSON.`;
   "header": { "packingListNo", "arrivalDate", "supplier", "dispatchLocation", "employerEntryMinutesNo", "mapnaEntryMinutesNo", "releaseNo", "releaseDate", "billOfLadingNo", "vehicleNo", "weighbridgeWeight", "freightCost", "driverName", "opiInvitationNo", "opiInvitationDate", "island", "system", "subSystem", "unit" },
   "packages": [{ "packageNo", "packageType", "itemCount", "itemDescription", "grossWeight", "netWeight", "lengthCm", "widthCm", "heightCm", "confidence": { "<field>": "high"|"medium"|"low" }, "warnings": ["..."] }],
   "confidenceByField": { "<headerField>": "high"|"medium"|"low" },
-  "warnings": ["..."],
-  "transcript": ""
+  "warnings": ["..."]
 }
 Rules: Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Employer Entry Minutes No. must contain digits only. Freight cost must be numeric (Rials). Dimensions (lengthCm, widthCm, heightCm) must be numeric in METERS (convert cm/mm to meters and note in warnings). Vehicle license plate should follow Iranian format like "60 ایران 985 ع 14" when recognizable. For packageType, use ${outLang === 'fa' ? 'strictly Persian terms (صندوق چوبی, جعبه مشبک, پالت, باندل, کارتن, بشکه, کیسه, قرقره, فله, اسکید فلزی)' : 'strictly English terms (Wooden Box, Crate, Pallet, Bundle, Carton, Drum, Bag, Reel, Loose, Steel Skid)'}. Mark any inferred or unclear cells with confidence "low" or "medium" and add concise ${outLang === 'fa' ? 'Persian' : 'English'} warnings.`
           : `You are a warehouse data-entry extraction assistant for detailed equipment inspection records (SAMAAN). Return ONLY a valid JSON object matching:
 {
-  "shipmentNo": "", "packageNo": "", "transcript": "",
+  "shipmentNo": "", "packageNo": "",
   "confidenceByField": { "shipmentNo": "high"|"medium"|"low", "packageNo": "high"|"medium"|"low" },
   "warnings": ["..."],
   "items": [{ "itemNo", "generalDescription", "description", "size", "itemCode", "mtoRef", "packingQty", "actualQty", "damagedQty", "countingUnit", "notes", "confidence": { "<field>": "high"|"medium"|"low" }, "warnings": ["..."] }]
@@ -11297,61 +11212,27 @@ Rules: Dates must be YYYY-MM-DD (Gregorian) if determinable or empty string. Emp
 Omit or leave empty fields not present rather than guessing fake IDs. Mark inferred or unclear values with confidence "medium" or "low".`;
 
       let rawModelText = '';
-      let transcriptText = '';
 
-      if (decision.route === 'voice' && base64Data) {
-        const audioBuffer = Buffer.from(base64Data.replace(/^data:[^;]+;base64,/, ''), 'base64');
-        const transcription = await transcribeAudioWithMistral({
-          audioBuffer,
-          mimeType: decision.normalizedMime,
-          language: outLang,
-        });
-        transcriptText = transcription.text;
-        const chatRes = await callMistralChat({
-          messages: [
-            { role: 'system', content: systemInstruction },
-            {
-              role: 'user',
-              content: `Extract structured ${target} warehouse equipment data in JSON from this transcribed voice command:\n${transcriptText}`,
-            },
-          ],
-          responseFormat: 'json_object',
-          temperature: 0.1,
-        });
-        rawModelText = chatRes.content;
-      } else if (decision.route === 'vision' && base64Data) {
-        // Strictly raster images (image/png, image/jpeg, image/webp) — NEVER PDFs!
-        const visionRes = await callMistralVision({
+      if ((decision.route === 'vision' || decision.route === 'pdf_vision') && decision.images && decision.images.length > 0) {
+        const pageCount = decision.images.length;
+        const visionPrompt =
+          decision.route === 'pdf_vision'
+            ? `Analyze the attached ${pageCount} page(s) rendered from a scanned industrial power-plant packing list PDF and combine all header metadata and table rows into one clean structured ${target} JSON object.`
+            : `Analyze the attached industrial power-plant packing list / equipment document photo and return structured ${target} fields strictly as JSON.`;
+
+        const visionRes = await callZaiVision({
           systemInstruction,
-          images: [{ mimeType: decision.normalizedMime, base64Data }],
-          prompt: `Analyze the attached industrial power-plant packing list / equipment document photo and return structured ${target} fields strictly as JSON.`,
+          images: decision.images,
+          prompt: visionPrompt,
           responseFormat: 'json_object',
           temperature: 0.1,
+          timeoutMs: 60000,
         });
         rawModelText = visionRes.content;
-      } else if (decision.route === 'pdf_ocr' && base64Data) {
-        // Scanned PDF guardrail: ALWAYS use Mistral OCR (/v1/ocr), NEVER image_url on Vision!
-        const ocrRes = await callMistralOcr({
-          mimeType: 'application/pdf',
-          base64Data,
-        });
-        const extractedDocText = (ocrRes.fullMarkdown || textData || '').slice(0, 48000);
-        const chatRes = await callMistralChat({
-          messages: [
-            { role: 'system', content: systemInstruction },
-            {
-              role: 'user',
-              content: `Extract structured ${target} warehouse equipment data strictly as JSON from this Mistral OCR markdown/table output of a scanned PDF:\n${extractedDocText}`,
-            },
-          ],
-          responseFormat: 'json_object',
-          temperature: 0.1,
-        });
-        rawModelText = chatRes.content;
       } else {
         // pdf_text or plain text/CSV
         const boundedText = String(decision.extractedText || textData || '').slice(0, 48000);
-        const chatRes = await callMistralChat({
+        const chatRes = await callZaiChat({
           messages: [
             { role: 'system', content: systemInstruction },
             {
@@ -11365,8 +11246,7 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
         rawModelText = chatRes.content;
       }
 
-      const parsed = extractJsonFromMistralText<{
-        transcript?: string;
+      const parsed = extractJsonFromZaiText<{
         header?: Record<string, unknown>;
         packages?: Array<Record<string, unknown>>;
         warnings?: string[];
@@ -11380,10 +11260,6 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
           notes?: string;
         }>;
       }>(rawModelText);
-
-      if (transcriptText && !parsed.transcript) {
-        parsed.transcript = transcriptText;
-      }
 
       if (target === 'detailed' && Array.isArray(parsed.items)) {
         parsed.items = parsed.items.map((it) => {
@@ -11403,14 +11279,14 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
       res.json({
         result: {
           ...parsed,
-          engine: 'mistral',
+          engine: 'zai',
           route: decision.route,
         },
-        engine: 'mistral',
+        engine: 'zai',
         route: decision.route,
       });
     } catch (err) {
-      const normalizedErr = normalizeThrownMistralError(err);
+      const normalizedErr = normalizeThrownZaiError(err);
       const offlineResult = extractEquipmentOffline({
         target,
         mode,
@@ -11421,8 +11297,8 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
       });
       const fallbackWarn =
         outLang === 'en'
-          ? `Mistral AI unavailable (${normalizedErr.messageEn}); fell back to deterministic local extractor.`
-          : `سرویس Mistral AI موقتاً در دسترس نبود (${normalizedErr.messageFa})؛ استخراج با موتور محلی انجام شد.`;
+          ? `Z.AI unavailable (${normalizedErr.messageEn}); fell back to deterministic local extractor.`
+          : `سرویس Z.AI موقتاً در دسترس نبود (${normalizedErr.messageFa})؛ استخراج با موتور محلی انجام شد.`;
       res.json({
         result: {
           ...offlineResult,
@@ -11476,7 +11352,7 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
     };
   }
 
-  const WAREHOUSE_AI_TOOLS: MistralToolDefinition[] = [
+  const WAREHOUSE_AI_TOOLS: ZaiToolDefinition[] = [
     {
       type: 'function',
       function: {
@@ -11786,8 +11662,8 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
     const dbSlice = getLiveWarehouseQueryDb();
     const metrics = buildCompactWarehouseMetrics(dbSlice);
 
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       const localResult = answerLocalWarehouseQuestion(dbSlice, question, activeLang);
       res.json({
         answer: localResult.answer,
@@ -11801,7 +11677,7 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
 
     try {
       const outLang = activeLang === 'en' ? 'English' : 'Persian (Farsi)';
-      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant powered by Mistral AI.
+      const systemInstruction = `You are SAMAAN's expert Power Plant Warehouse AI Analyst & Assistant powered by Z.AI.
 You are directly connected to the live warehouse database through function-calling tools.
 
 CRITICAL OPERATING RULES:
@@ -11849,7 +11725,7 @@ CRITICAL OPERATING RULES:
         };
       }
 
-      const messages: MistralChatMessage[] = [{ role: 'system', content: systemInstruction }];
+      const messages: ZaiChatMessage[] = [{ role: 'system', content: systemInstruction }];
       if (Array.isArray(history)) {
         for (const h of history.slice(-10)) {
           const cleanText = normKey(h?.text);
@@ -11865,7 +11741,7 @@ CRITICAL OPERATING RULES:
         content: `User Question:\n${question}\n\nLIVE_PREFETCH_DATA:\n${JSON.stringify(prefetch)}`,
       });
 
-      const loopResult = await runMistralToolLoop({
+      const loopResult = await runZaiToolLoop({
         messages,
         tools: WAREHOUSE_AI_TOOLS,
         executeTool: (toolName, args) => executeWarehouseAiTool(dbSlice, toolName, args, activeLang),
@@ -11875,21 +11751,25 @@ CRITICAL OPERATING RULES:
       res.json({
         answer: loopResult.answer,
         metrics,
-        engine: 'mistral',
+        engine: 'zai',
         model: loopResult.model,
         toolsUsed: loopResult.toolsUsed,
       });
     } catch (err) {
-      const mapped = err instanceof MistralServiceError ? err : null;
-      res.status(mapped?.status || 502).json({
-        code: mapped?.code || 'MISTRAL_ASSISTANT_ERROR',
-        retryable: mapped ? mapped.transient : true,
-        error: errMsg(
-          req,
-          mapped?.messageFa || 'خطا در ارتباط با سرویس هوش مصنوعی Mistral AI. لطفاً مجدداً تلاش کنید.',
-          mapped?.messageEn || 'Error communicating with Mistral AI service. Please retry.',
-        ),
-        metrics,
+      // Seamless local offline engine fallback when all remote Z.AI attempts fail
+      const mapped = normalizeThrownZaiError(err);
+      const localResult = answerLocalWarehouseQuestion(dbSlice, question, activeLang);
+      const fallbackNote =
+        activeLang === 'en'
+          ? `> **Note:** Z.AI was temporarily unavailable (${mapped.messageEn}). Answered via Local Deterministic Engine.\n\n`
+          : `> **توجه:** سرویس Z.AI موقتاً در دسترس نبود (${mapped.messageFa}). پاسخ زیر با موتور محلی استخراج شده است.\n\n`;
+      res.json({
+        answer: `${fallbackNote}${localResult.answer}`,
+        metrics: localResult.metrics,
+        engine: 'local',
+        model: 'local-deterministic',
+        toolsUsed: [],
+        fallbackCode: mapped.code,
       });
     }
   });
@@ -11901,8 +11781,8 @@ CRITICAL OPERATING RULES:
     const overview = getWarehouseOverview(dbSlice);
     const metrics = buildCompactWarehouseMetrics(dbSlice);
 
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       const localResult = runLocalWarehouseAnalysis(dbSlice, activeLang);
       res.json({
         analysis: localResult.analysis,
@@ -11924,7 +11804,7 @@ CRITICAL OPERATING RULES:
         topSuppliers: aggregateWarehouseByField(dbSlice, { groupBy: 'supplier', scope: 'general', sortBy: 'grossWeight', limit: 8 }, activeLang).groups,
       };
 
-      const chatRes = await callMistralChat({
+      const chatRes = await callZaiChat({
         messages: [
           {
             role: 'system',
@@ -11939,7 +11819,7 @@ CRITICAL OPERATING RULES:
         temperature: 0.15,
       });
 
-      const parsed = extractJsonFromMistralText<{
+      const parsed = extractJsonFromZaiText<{
         summary?: string;
         riskLevel?: string;
         priorityActions?: unknown;
@@ -11963,20 +11843,18 @@ CRITICAL OPERATING RULES:
             : [],
         },
         metrics,
-        engine: 'mistral',
+        engine: 'zai',
         model: chatRes.model,
       });
     } catch (err) {
-      const mapped = err instanceof MistralServiceError ? err : null;
-      res.status(mapped?.status || 502).json({
-        code: mapped?.code || 'MISTRAL_ANALYSIS_ERROR',
-        retryable: mapped ? mapped.transient : true,
-        error: errMsg(
-          req,
-          mapped?.messageFa || 'خطا در اجرای تحلیل هوشمند انبار با Mistral AI. لطفاً دوباره تلاش کنید.',
-          mapped?.messageEn || 'Mistral AI warehouse analysis error. Please retry.',
-        ),
-        metrics,
+      const mapped = normalizeThrownZaiError(err);
+      const localResult = runLocalWarehouseAnalysis(dbSlice, activeLang);
+      res.json({
+        analysis: localResult.analysis,
+        metrics: localResult.metrics,
+        engine: 'local',
+        model: 'local-deterministic',
+        fallbackCode: mapped.code,
       });
     }
   });
@@ -11995,8 +11873,8 @@ CRITICAL OPERATING RULES:
     }
 
     const activeLang: Language = lang === 'en' ? 'en' : 'fa';
-    const mistralCfg = getMistralConfig();
-    if (!mistralCfg.configured) {
+    const zaiCfg = getZaiConfig();
+    if (!zaiCfg.configured) {
       const classification = classifyItemLocally(desc, size || '', itemCode || '', activeLang);
       res.json({ classification, engine: 'local', model: 'local-deterministic' });
       return;
@@ -12004,7 +11882,7 @@ CRITICAL OPERATING RULES:
 
     try {
       const outLang = activeLang === 'en' ? 'English' : 'Persian';
-      const chatRes = await callMistralChat({
+      const chatRes = await callZaiChat({
         messages: [
           {
             role: 'system',
@@ -12019,7 +11897,7 @@ CRITICAL OPERATING RULES:
         temperature: 0.1,
       });
 
-      const parsed = extractJsonFromMistralText<{
+      const parsed = extractJsonFromZaiText<{
         generalDescription?: string;
         itemCategory?: string;
         chemicalType?: string;
@@ -12033,20 +11911,350 @@ CRITICAL OPERATING RULES:
       if (parsed && typeof parsed.countingUnit === 'string') {
         parsed.countingUnit = normalizeCountingUnitToFa(parsed.countingUnit);
       }
-      res.json({ classification: parsed, engine: 'mistral', model: chatRes.model });
-    } catch (err) {
-      const mapped = err instanceof MistralServiceError ? err : null;
-      res.status(mapped?.status || 502).json({
-        code: mapped?.code || 'MISTRAL_CLASSIFY_ERROR',
-        retryable: mapped ? mapped.transient : true,
-        error: errMsg(
-          req,
-          mapped?.messageFa || 'خطا در دسته‌بندی هوشمند کالا با Mistral AI.',
-          mapped?.messageEn || 'Mistral AI item classification failed.',
-        ),
-      });
+      res.json({ classification: parsed, engine: 'zai', model: chatRes.model });
+    } catch {
+      const classification = classifyItemLocally(desc, size || '', itemCode || '', activeLang);
+      res.json({ classification, engine: 'local', model: 'local-deterministic' });
     }
   });
+
+  /**
+   * Resolves a stored candidate image reference (data URL or /api/files/:projectId/:filename)
+   * into a compact base64 image payload strictly within the active project and size budget.
+   */
+  const resolveProjectCandidateImageForVerify = (
+    projectId: string,
+    imageRef: string,
+    remainingBytes: number,
+  ): { mimeType: string; base64Data: string; byteSize: number } | null => {
+    const ref = String(imageRef || '').trim();
+    if (!ref || remainingBytes <= 4096) return null;
+
+    if (ref.startsWith('data:image/')) {
+      const match = ref.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([\s\S]+)$/i);
+      if (!match) return null;
+      const mime = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+      const b64 = match[2].replace(/\s+/g, '');
+      const byteSize = Math.floor((b64.length * 3) / 4);
+      if (byteSize <= 0 || byteSize > remainingBytes) return null;
+      return { mimeType: mime, base64Data: b64, byteSize };
+    }
+
+    const fileMatch = ref.match(/^\/api\/files\/([^/]+)\/([^/?#]+)$/);
+    if (fileMatch) {
+      const refProjectId = decodeURIComponent(fileMatch[1]);
+      const filename = decodeURIComponent(fileMatch[2]);
+      // Strict cross-project isolation: never read files belonging to another project
+      if (refProjectId !== projectId) return null;
+      const resolved = resolveSafeUploadFilePath(projectId, filename);
+      if (!resolved.ok) return null;
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(resolved.mimeType)) return null;
+      try {
+        const stat = fs.statSync(resolved.diskPath);
+        if (stat.size <= 0 || stat.size > remainingBytes) return null;
+        const buf = fs.readFileSync(resolved.diskPath);
+        return {
+          mimeType: resolved.mimeType,
+          base64Data: buf.toString('base64'),
+          byteSize: buf.length,
+        };
+      } catch {
+        return null;
+      }
+    }
+
+    return null;
+  };
+
+  // ---------------- VISUAL / IMAGE SEARCH (STAGE 4B — TWO-STEP Z.AI VISION + LOCAL FALLBACK) ----------------
+  app.post(
+    '/api/ai/visual-search',
+    requireRole(['admin', 'operator', 'viewer']),
+    async (req: AuthedRequest, res: Response) => {
+      const validation = validateVisualSearchRequest(req.body || {});
+      if (!validation.ok) {
+        res.status(validation.status).json({
+          code: validation.code,
+          error: errMsg(req, validation.errorFa, validation.errorEn),
+        });
+        return;
+      }
+
+      const activeProjectId = req.activeProjectId || store.projectId;
+      const { candidates, totalImageRowsInProject } = buildVisualSearchCandidates(
+        store.db.general,
+        store.db.detailed,
+      );
+      const totalScannedRows = candidates.length;
+      const zaiCfg = getZaiConfig();
+
+      // Local / Unconfigured / Keyword-only mode
+      if (!zaiCfg.configured || validation.images.length === 0) {
+        const isUnconfigured = !zaiCfg.configured && validation.images.length > 0;
+        const itemsToProcess =
+          validation.images.length > 0
+            ? validation.images
+            : [{ id: 'local-kw-1', fileName: 'keyword-filter', mimeType: 'image/jpeg', base64Data: '', byteSize: 0 }];
+
+        const results: VisualSearchItemResult[] = itemsToProcess.map((img) => {
+          const localRes = filterImageRowsLocally({
+            manualKeywords: validation.manualKeywords,
+            fileName: img.fileName === 'keyword-filter' ? '' : img.fileName,
+            candidates,
+            onlyWithImages: validation.onlyWithImages,
+            maxResults: validation.maxResults,
+          });
+          return {
+            queryId: img.id,
+            fileName: img.fileName,
+            engine: 'local',
+            features: localRes.features,
+            matches: localRes.matches,
+            visualVerificationUsed: false,
+          };
+        });
+
+        const responsePayload: VisualSearchResponse = {
+          mode: validation.mode,
+          engine: 'local',
+          totalImageRowsInProject,
+          totalScannedRows,
+          results,
+          noticeFa: isUnconfigured
+            ? 'کلید ZAI_API_KEY در سرور تنظیم نشده است؛ جستجوی محلی بر اساس کلیدواژه و ردیف‌های دارای تصویر انجام شد. برای تحلیل تصویری هوشمند، ZAI_API_KEY را تنظیم کنید.'
+            : 'جستجوی محلی روی ردیف‌های دارای تصویر در پروژه فعال انجام شد.',
+          noticeEn: isUnconfigured
+            ? 'ZAI_API_KEY is not configured on the server; ran local keyword/tag filtering across image-bearing rows.'
+            : 'Ran local keyword/tag filtering across image-bearing rows in the active project.',
+        };
+        res.json(responsePayload);
+        return;
+      }
+
+      // Step A & B: Serial concurrency = 1 batch queue with inter-request spacing
+      const candidateByKey = new Map(candidates.map((c) => [`${c.scope}:${c.id}`, c]));
+      let anyZaiSuccess = false;
+      let anyZaiFallbackWarningFa = '';
+      let anyZaiFallbackWarningEn = '';
+
+      const results = await runSerialBatchQueue(
+        validation.images,
+        async (queryImg): Promise<VisualSearchItemResult> => {
+          try {
+            // Step A: Extract structured JSON features from the single query photo via Z.AI Vision
+            const visionPrompt = `Inspect this industrial / power-plant warehouse equipment or package photo carefully.
+Extract identifying details and return ONLY a valid JSON object (no extra commentary) with exact keys:
+{
+  "partNumbers": string[],      // exact part numbers, tag numbers, drawing codes, item codes, model numbers, packing numbers visible
+  "serialNumbers": string[],    // serial numbers if visible
+  "printedText": string[],      // notable English or Persian text printed on nameplates, stickers, labels, crates, or body
+  "category": string,           // primary equipment category (e.g. "Control Valve", "Pipe", "Cable", "Pump", "Flange", "Gasket", "Motor", "Transmitter", "Electrical Panel", "Wooden Crate", "Chemical")
+  "material": string,           // apparent material (e.g. "Carbon Steel", "Stainless Steel", "Copper", "PVC", "Rubber", "Wood")
+  "color": string,              // dominant visual color(s)
+  "keywords": string[],         // 5 to 12 concise English and Persian search keywords (e.g. ["valve", "شیر", "DN200", "flange", "فلنج"])
+  "summaryFa": string,          // one concise Persian sentence describing the item in the photo
+  "summaryEn": string           // one concise English sentence describing the item in the photo
+}`;
+
+            const visionRes = await callZaiVision({
+              prompt: visionPrompt,
+              systemInstruction:
+                'You are a power-plant warehouse visual inspection specialist. Return ONLY strict JSON with the requested keys. Never invent part numbers that are not visible.',
+              images: [{ mimeType: queryImg.mimeType, base64Data: queryImg.base64Data }],
+              responseFormat: 'json_object',
+              temperature: 0.1,
+              maxTokens: 900,
+              timeoutMs: DEFAULT_ZAI_TIMEOUT_MS,
+            });
+
+            const rawParsed = extractJsonFromZaiText<Record<string, unknown>>(visionRes.content);
+            const features = normalizeVisualFeatures(rawParsed, validation.manualKeywords);
+            anyZaiSuccess = true;
+
+            // Step B: Score & rank project-scoped candidates (prioritizing rows with stored images)
+            let matches: VisualSearchMatch[] = rankVisualSearchCandidates(features, candidates, {
+              onlyWithImages: validation.onlyWithImages,
+              maxResults: validation.maxResults,
+              manualKeywords: validation.manualKeywords,
+            });
+
+            // Optional bounded visual verification on top 2-3 close image-bearing candidates
+            let visualVerificationUsed = false;
+            if (validation.enableVisualVerify && matches.length >= 2) {
+              const closeImageCandidates = matches
+                .filter((m) => m.hasImage)
+                .slice(0, VISUAL_SEARCH_VERIFY_TOP_K);
+
+              if (closeImageCandidates.length >= 2) {
+                let remainingBytes = VISUAL_SEARCH_MAX_VERIFY_BYTES;
+                const verifyPayloadImages: Array<{ mimeType: string; base64Data: string }> = [
+                  { mimeType: queryImg.mimeType, base64Data: queryImg.base64Data },
+                ];
+                const verifyRefs: Array<{ idx: number; match: VisualSearchMatch }> = [];
+
+                for (const m of closeImageCandidates) {
+                  const fullCand = candidateByKey.get(`${m.scope}:${m.id}`);
+                  const refUrl = fullCand?.thumbnailUrl || fullCand?.fullImageRef || '';
+                  const resolvedImg = resolveProjectCandidateImageForVerify(
+                    activeProjectId,
+                    refUrl,
+                    remainingBytes,
+                  );
+                  if (resolvedImg) {
+                    remainingBytes -= resolvedImg.byteSize;
+                    verifyPayloadImages.push({
+                      mimeType: resolvedImg.mimeType,
+                      base64Data: resolvedImg.base64Data,
+                    });
+                    verifyRefs.push({ idx: verifyRefs.length + 1, match: m });
+                  }
+                }
+
+                if (verifyRefs.length >= 2) {
+                  try {
+                    const candidateListText = verifyRefs
+                      .map(
+                        (r) =>
+                          `Candidate ${r.idx}: [${r.match.scope.toUpperCase()} id=${r.match.id}] Packing=${r.match.packingNo}, Pkg=${r.match.packageNo}, Code=${r.match.itemCode || '-'}, Title=${r.match.title}`,
+                      )
+                      .join('\n');
+
+                    const verifyPrompt = `Image 1 is the QUERY equipment photo. Images 2..${verifyPayloadImages.length} are warehouse database CANDIDATE photos in order (Candidate 1..${verifyRefs.length}):
+${candidateListText}
+
+Compare visual similarity (shape, component type, color, markings, packaging) between Image 1 and each Candidate image.
+Return ONLY strict JSON:
+{
+  "rankings": [
+    { "candidateIndex": 1, "visualScore": 0..100, "matchNoteFa": "توضیح کوتاه فارسی", "matchNoteEn": "Short English note" }
+  ]
+}`;
+
+                    const verifyRes = await callZaiVision({
+                      prompt: verifyPrompt,
+                      systemInstruction:
+                        'You are verifying visual similarity between a query warehouse photo and up to 3 candidate warehouse thumbnails. Return ONLY strict JSON.',
+                      images: verifyPayloadImages,
+                      responseFormat: 'json_object',
+                      temperature: 0.1,
+                      maxTokens: 500,
+                      timeoutMs: DEFAULT_ZAI_TIMEOUT_MS,
+                    });
+
+                    const verifyParsed = extractJsonFromZaiText<{
+                      rankings?: Array<{
+                        candidateIndex?: number;
+                        visualScore?: number;
+                        matchNoteFa?: string;
+                        matchNoteEn?: string;
+                      }>;
+                    }>(verifyRes.content);
+
+                    if (Array.isArray(verifyParsed?.rankings) && verifyParsed.rankings.length > 0) {
+                      visualVerificationUsed = true;
+                      const byCandidateIdx = new Map<
+                        number,
+                        { visualScore: number; matchNoteFa: string; matchNoteEn: string }
+                      >();
+                      for (const r of verifyParsed.rankings) {
+                        const cIdx = Number(r.candidateIndex);
+                        const vScore = Number(r.visualScore);
+                        if (Number.isFinite(cIdx) && Number.isFinite(vScore)) {
+                          byCandidateIdx.set(cIdx, {
+                            visualScore: Math.max(0, Math.min(100, Math.round(vScore))),
+                            matchNoteFa: String(r.matchNoteFa || '').trim().slice(0, 140),
+                            matchNoteEn: String(r.matchNoteEn || '').trim().slice(0, 140),
+                          });
+                        }
+                      }
+
+                      const updatedKeyScores = new Map<string, VisualSearchMatch>();
+                      for (const ref of verifyRefs) {
+                        const v = byCandidateIdx.get(ref.idx);
+                        if (!v) continue;
+                        const blended = Math.max(
+                          10,
+                          Math.min(99, Math.round(ref.match.confidence * 0.55 + v.visualScore * 0.45)),
+                        );
+                        updatedKeyScores.set(`${ref.match.scope}:${ref.match.id}`, {
+                          ...ref.match,
+                          confidence: blended,
+                          visuallyVerified: true,
+                          reasonFa: v.matchNoteFa
+                            ? `${ref.match.reasonFa} · تأیید بصری: ${v.matchNoteFa}`
+                            : `${ref.match.reasonFa} · تأیید بصری انجام شد`,
+                          reasonEn: v.matchNoteEn
+                            ? `${ref.match.reasonEn} · Visual check: ${v.matchNoteEn}`
+                            : `${ref.match.reasonEn} · Visually verified`,
+                        });
+                      }
+
+                      matches = matches
+                        .map((m) => updatedKeyScores.get(`${m.scope}:${m.id}`) || m)
+                        .sort((a, b) => b.confidence - a.confidence);
+                    }
+                  } catch {
+                    // Optional verification never fails the search response
+                  }
+                }
+              }
+            }
+
+            return {
+              queryId: queryImg.id,
+              fileName: queryImg.fileName,
+              engine: 'zai',
+              features,
+              matches,
+              visualVerificationUsed,
+            };
+          } catch (err) {
+            const mapped = normalizeThrownZaiError(err, DEFAULT_ZAI_TIMEOUT_MS);
+            anyZaiFallbackWarningFa = mapped.messageFa;
+            anyZaiFallbackWarningEn = mapped.messageEn;
+            const localRes = filterImageRowsLocally({
+              manualKeywords: validation.manualKeywords,
+              fileName: queryImg.fileName,
+              candidates,
+              onlyWithImages: validation.onlyWithImages,
+              maxResults: validation.maxResults,
+            });
+            return {
+              queryId: queryImg.id,
+              fileName: queryImg.fileName,
+              engine: 'local',
+              features: localRes.features,
+              matches: localRes.matches,
+              visualVerificationUsed: false,
+              warningFa: mapped.messageFa,
+              warningEn: mapped.messageEn,
+            };
+          }
+        },
+        { delayMs: VISUAL_SEARCH_BATCH_DELAY_MS },
+      );
+
+      const responsePayload: VisualSearchResponse = {
+        mode: validation.mode,
+        engine: anyZaiSuccess ? 'zai' : 'local',
+        totalImageRowsInProject,
+        totalScannedRows,
+        results,
+        ...(anyZaiFallbackWarningFa
+          ? {
+              noticeFa: anyZaiSuccess
+                ? `برخی تصاویر با موتور محلی پردازش شدند: ${anyZaiFallbackWarningFa}`
+                : `سرویس Z.AI Vision موقتاً در دسترس نبود؛ جستجوی محلی جایگزین اجرا شد (${anyZaiFallbackWarningFa})`,
+              noticeEn: anyZaiSuccess
+                ? `Some photos fell back to local matching: ${anyZaiFallbackWarningEn}`
+                : `Z.AI Vision was temporarily unavailable; fell back to local matching (${anyZaiFallbackWarningEn})`,
+            }
+          : {}),
+      };
+
+      res.json(responsePayload);
+    },
+  );
 
   // ---------------- AUDIT LOG & BACKUP ----------------
   app.get('/api/audit', requireRole(['admin', 'operator', 'viewer']), (req: AuthedRequest, res: Response) => {
