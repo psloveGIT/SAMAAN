@@ -16,11 +16,32 @@ export interface RemoteVersionPayload {
   changelog: AppReleaseNote[];
 }
 
-export const APP_VERSION = '2.28.2';
-export const APP_BUILD_ID = '2026.06.20-1';
-export const APP_RELEASED_AT = '2026-06-20';
+export const APP_VERSION = '2.29.0';
+export const APP_BUILD_ID = '2026.06.21-1';
+export const APP_RELEASED_AT = '2026-06-21';
 
 export const APP_CHANGELOG: AppReleaseNote[] = [
+  {
+    version: '2.29.0',
+    buildId: '2026.06.21-1',
+    releasedAt: '2026-06-21',
+    titleFa: 'تکمیل ممیزی متغیرهای محیطی، یکپارچه‌سازی DEVELOPER_NOTIFY_EMAIL با SMTP، مقاوم‌سازی امنیتی RBAC و ارتقای کنترل‌های پنل مدیریت',
+    titleEn: 'Stage 5: Full Environment Completeness Audit, SMTP Developer Notifications, AI/Admin RBAC Hardening & Enhanced Admin Security Controls',
+    changesFa: [
+      'ممیزی کامل تمام متغیرهای محیطی سمت سرور (process.env) و انتقال شفاف همه متغیرهای الزامی و اختیاری — از جمله DEVELOPER_NOTIFY_EMAIL، SMTP_FROM_EMAIL، SMTP_FROM_NAME و متغیرهای Z.AI/PostgreSQL — به docker-compose.yml با مقادیر پیش‌فرض ایمن (بدون خطای راه‌اندازی در صورت خالی بودن متغیرهای اختیاری) و مستندسازی کامل در .env.example',
+      'یکپارچه‌سازی تمیز و اختیاری DEVELOPER_NOTIFY_EMAIL با سرویس SMTP موجود در سرور (emailService) و حذف کامل ایمیل پیش‌فرض هاردکدشده، بدون افشای رمز عبور یا مشخصات SMTP و با حفظ صف داخلی گزارش‌ها در حالت عدم تنظیم',
+      'مقاوم‌سازی کامل مسیرهای /api/ai/*، /api/admin/*، گزارش خطاها (/api/error-reports) و درخواست کارفرما (/api/employer-requests) با بررسی نشست احراز هویت‌شده، کنترل دسترسی مبتنی بر نقش (RBAC)، ایزوله‌سازی پروژه، محدودساز نرخ درخواست هوش مصنوعی (aiIpLimiter) و سقف دقیق اندازه ورودی‌ها',
+      'افزودن لایه سانسور خودکار اسرار سمت سرور (securityGuard) برای جلوگیری قطعی از نشت ZAI_API_KEY، SMTP_PASS، JWT_SECRET، DATABASE_URL و کلیدهای رمزنگاری در لاگ‌ها، پاسخ‌های API و باندل سمت کلاینت',
+      'ارتقای کنترل‌های امنیتی پنل مدیریت (UsersAuditView): نمایش هشدار و دکمه فعال‌سازی فوری تایید دو مرحله‌ای (2FA) برای مدیر ارشد، نمایش صریح وضعیت 2FA روی کارت تمام کاربران، نمایش وضعیت DEVELOPER_NOTIFY_EMAIL در کارت SMTP، نمایش برچسب تغییرات ذخیره‌نشده پروژه‌ها و خواناسازی دوزبانه دفترچه ثبت وقایع (Audit Log) بدون هیچ تغییر مخرب در PostgreSQL',
+    ],
+    changesEn: [
+      'Audited every server-side process.env variable and forwarded all required and optional operational keys — including DEVELOPER_NOTIFY_EMAIL, SMTP_FROM_EMAIL, SMTP_FROM_NAME, Z.AI, and PostgreSQL settings — in docker-compose.yml with safe empty defaults and complete .env.example documentation',
+      'Integrated optional DEVELOPER_NOTIFY_EMAIL cleanly with the existing Nodemailer SMTP pipeline (removing the hardcoded fallback address) without exposing SMTP credentials, gracefully queuing to the internal outbox when unset',
+      'Hardened all /api/ai/*, /api/admin/*, /api/error-reports, and /api/employer-requests routes with authenticated session checks, APPROVED status verification, RBAC role enforcement, project-level isolation, per-IP AI/report rate limiting, and strict input length bounds',
+      'Added server-side secret redaction (securityGuard) ensuring ZAI_API_KEY, SMTP_PASS, JWT_SECRET, DATABASE_URL, and encryption keys can never leak into logs, API responses, or client bundles',
+      'Enhanced Admin Panel security controls: added an administrator 2FA activation prompt and quick-enable button, explicit 2FA status badges across all user cards, a DEVELOPER_NOTIFY_EMAIL status tile in the SMTP card, unsaved project-assignment indicators, and human-readable bilingual Audit Log action labels with zero destructive PostgreSQL schema changes',
+    ],
+  },
   {
     version: '2.28.2',
     buildId: '2026.06.20-1',

@@ -67,9 +67,11 @@ import { captchaService } from './src/server/captcha.ts';
 import {
   getEmailServiceStatus,
   sendAdminTestEmail,
+  sendDeveloperNotificationEmail,
   sendOtpEmail,
   verifyEmailDomainMx,
 } from './src/server/emailService.ts';
+import { redactServerSecrets } from './src/server/securityGuard.ts';
 import { validateEmailAddress } from './src/shared/emailValidation.ts';
 import { NEKA_PROJECT_ID } from './src/shared/nekaProject.ts';
 import {
@@ -546,23 +548,52 @@ async function dispatchInternalDeveloperEmail(payload: {
 
   await saveDeveloperOutboxEntry(entry);
 
-  const notifyTo = String(process.env.DEVELOPER_NOTIFY_EMAIL || 'Mohammad.Reza.Zoghi@gmail.com').trim();
-  const resendKey = String(process.env.RESEND_API_KEY || '').trim();
-  const mailFrom = String(process.env.MAIL_FROM || 'SAMAAN System <onboarding@resend.dev>').trim();
-
-  if (!notifyTo || !resendKey) {
+  const rawNotifyTo = String(process.env.DEVELOPER_NOTIFY_EMAIL || '').trim();
+  const notifyCheck = validateEmailAddress(rawNotifyTo);
+  if (!rawNotifyTo || !notifyCheck.valid) {
+    // Optional DEVELOPER_NOTIFY_EMAIL is unset or invalid — keep safely queued in internal outbox without failing.
     return;
   }
 
+  // Primary path: deliver via existing Nodemailer SMTP pipeline without exposing SMTP credentials
+  try {
+    const smtpDelivery = await sendDeveloperNotificationEmail({
+      subject: entry.subject,
+      text: entry.text,
+      attachments: payload.attachments,
+    });
+    if (smtpDelivery.sent) {
+      const updatedEntry: DeveloperOutboxEntry = {
+        ...entry,
+        deliveryStatus: 'sent',
+        ...(smtpDelivery.messageId ? { providerMessageId: smtpDelivery.messageId } : {}),
+      };
+      await saveDeveloperOutboxEntry(updatedEntry);
+      return;
+    }
+  } catch (err) {
+    console.warn('[email] Optional developer SMTP notification deferred to outbox:', redactServerSecrets(err));
+  }
+
+  // Optional secondary fallback: Resend API if SMTP is not configured and RESEND_API_KEY is explicitly set
+  const resendKey = String(process.env.RESEND_API_KEY || '').trim();
+  if (!resendKey) {
+    return;
+  }
+  const mailFrom = String(process.env.MAIL_FROM || 'SAMAAN System <onboarding@resend.dev>').trim();
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15_000);
   void fetch('https://api.resend.com/emails', {
     method: 'POST',
+    signal: controller.signal,
     headers: {
       Authorization: `Bearer ${resendKey}`,
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
       from: mailFrom,
-      to: [notifyTo],
+      to: [notifyCheck.normalized],
       subject: entry.subject,
       text: entry.text,
       attachments: (payload.attachments || []).slice(0, 5).map((att) => ({
@@ -583,6 +614,9 @@ async function dispatchInternalDeveloperEmail(payload: {
     })
     .catch(() => {
       // Kept safely queued in server outbox
+    })
+    .finally(() => {
+      clearTimeout(timer);
     });
 }
 
@@ -809,6 +843,26 @@ async function startServer() {
     legacyHeaders: false,
     message: {
       error: 'تعداد درخواست‌های کد امنیتی بیش از حد مجاز است.',
+    },
+  });
+
+  const aiIpLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    limit: 60,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      error: 'تعداد درخواست‌های هوش مصنوعی در دقیقه بیش از حد مجاز است. لطفاً چند لحظه صبر کنید.',
+    },
+  });
+
+  const reportIpLimiter = rateLimit({
+    windowMs: 15 * 60 * 1000,
+    limit: 30,
+    standardHeaders: 'draft-7',
+    legacyHeaders: false,
+    message: {
+      error: 'تعداد ارسال گزارش‌ها بیش از حد مجاز است. لطفاً دقایقی دیگر تلاش کنید.',
     },
   });
 
@@ -1403,17 +1457,17 @@ async function startServer() {
   });
 
   // ---------------- ERROR REPORTS & CRASH DIAGNOSTICS ----------------
-  app.get('/api/error-reports', async (_req: AuthedRequest, res: Response) => {
+  app.get('/api/error-reports', requireSuperuser, async (_req: AuthedRequest, res: Response) => {
     try {
       const reports = await loadErrorReports();
       res.json({ reports });
     } catch (err) {
-      console.error('Failed to load error reports:', err);
+      console.error('Failed to load error reports:', redactServerSecrets(err));
       res.status(500).json({ error: 'Failed to load error reports' });
     }
   });
 
-  app.post('/api/error-reports', async (req: AuthedRequest, res: Response) => {
+  app.post('/api/error-reports', reportIpLimiter, async (req: AuthedRequest, res: Response) => {
     const raw = (req.body || {}) as Partial<ErrorReportRecord>;
     const desc = preserveMultilineText(raw.description);
     if (!desc) {
@@ -1480,7 +1534,7 @@ async function startServer() {
     }
   });
 
-  app.post('/api/employer-requests', async (req: AuthedRequest, res: Response) => {
+  app.post('/api/employer-requests', requireRole(['admin', 'operator', 'viewer']), reportIpLimiter, async (req: AuthedRequest, res: Response) => {
     const raw = (req.body || {}) as Partial<DeveloperEmployerRequest>;
     const requesterName = normKey(raw.requesterName).slice(0, 120);
     const requesterPhone = normKey(raw.requesterPhone).slice(0, 40);
@@ -3112,7 +3166,7 @@ async function startServer() {
         messageEn: `Test email sent successfully to ${emailCheck.normalized}.`,
       });
     } catch (err) {
-      console.error('[email] Admin SMTP test delivery error:', err);
+      console.error('[email] Admin SMTP test delivery error:', redactServerSecrets(err));
       res.status(502).json({
         ok: false,
         error: errMsg(
@@ -10930,7 +10984,7 @@ Rules:
     }
   }
 
-  app.post('/api/ai/text-to-fields', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
+  app.post('/api/ai/text-to-fields', requireRole(['admin', 'operator']), aiIpLimiter, async (req: AuthedRequest, res: Response) => {
     const { text, target, fieldSchema, lang, calendar } = req.body as {
       text?: string;
       target?: 'general' | 'detailed';
@@ -10950,18 +11004,19 @@ Rules:
     const safeTarget = target === 'detailed' ? 'detailed' : 'general';
     const outLang: Language = lang === 'en' ? 'en' : 'fa';
     const outCalendar: CalendarMode = calendar === 'gregorian' ? 'gregorian' : 'jalali';
+    const boundedSchema = Array.isArray(fieldSchema) ? fieldSchema.slice(0, 80) : [];
 
     const result = await mapTextCommandToFieldsServer({
       transcript: trimmed,
       target: safeTarget,
-      fieldSchema: Array.isArray(fieldSchema) ? fieldSchema : [],
+      fieldSchema: boundedSchema,
       lang: outLang,
       calendar: outCalendar,
     });
     res.json(result);
   });
 
-  app.post('/api/ai/extract-equipment', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
+  app.post('/api/ai/extract-equipment', requireRole(['admin', 'operator']), aiIpLimiter, async (req: AuthedRequest, res: Response) => {
     const { target, mode, lang, calendar, mimeType, base64Data, textData, sampleMatrix, sheetName, images, sourceType } =
       req.body as {
         target?: 'general' | 'detailed';
@@ -11646,7 +11701,7 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
     return { error: `Unknown tool: ${toolName}` };
   }
 
-  app.post('/api/ai/assistant', requireRole(['admin', 'operator', 'viewer']), async (req: AuthedRequest, res: Response) => {
+  app.post('/api/ai/assistant', requireRole(['admin', 'operator', 'viewer']), aiIpLimiter, async (req: AuthedRequest, res: Response) => {
     const { prompt, lang, history } = req.body as {
       prompt?: string;
       lang?: Language;
@@ -11655,6 +11710,12 @@ Omit or leave empty fields not present rather than guessing fake IDs. Mark infer
     const question = normKey(prompt);
     if (!question) {
       res.status(400).json({ error: errMsg(req, 'پرسش نمی‌تواند خالی باشد', 'Prompt cannot be empty') });
+      return;
+    }
+    if (question.length > 4000) {
+      res.status(413).json({
+        error: errMsg(req, 'طول پرسش بیش از سقف مجاز (۴۰۰۰ کاراکتر) است.', 'Prompt exceeds maximum length (4000 characters).'),
+      });
       return;
     }
 
@@ -11728,7 +11789,7 @@ CRITICAL OPERATING RULES:
       const messages: ZaiChatMessage[] = [{ role: 'system', content: systemInstruction }];
       if (Array.isArray(history)) {
         for (const h of history.slice(-10)) {
-          const cleanText = normKey(h?.text);
+          const cleanText = normKey(h?.text).slice(0, 4000);
           if (!cleanText) continue;
           messages.push({
             role: h.role === 'assistant' ? 'assistant' : 'user',
@@ -11774,7 +11835,7 @@ CRITICAL OPERATING RULES:
     }
   });
 
-  app.post('/api/ai/analyze-warehouse', requireRole(['admin', 'operator', 'viewer']), async (req: AuthedRequest, res: Response) => {
+  app.post('/api/ai/analyze-warehouse', requireRole(['admin', 'operator', 'viewer']), aiIpLimiter, async (req: AuthedRequest, res: Response) => {
     const { lang } = req.body as { lang?: Language };
     const activeLang: Language = lang === 'en' ? 'en' : 'fa';
     const dbSlice = getLiveWarehouseQueryDb();
@@ -11859,7 +11920,7 @@ CRITICAL OPERATING RULES:
     }
   });
 
-  app.post('/api/ai/classify-item', requireRole(['admin', 'operator']), async (req: AuthedRequest, res: Response) => {
+  app.post('/api/ai/classify-item', requireRole(['admin', 'operator']), aiIpLimiter, async (req: AuthedRequest, res: Response) => {
     const { description, size, itemCode, lang } = req.body as {
       description?: string;
       size?: string;
@@ -11871,11 +11932,19 @@ CRITICAL OPERATING RULES:
       res.status(400).json({ error: errMsg(req, 'شرح کالا برای دسته‌بندی هوشمند الزامی است', 'Item description is required for AI classification') });
       return;
     }
+    if (desc.length > 2000) {
+      res.status(413).json({
+        error: errMsg(req, 'طول شرح کالا بیش از سقف مجاز است.', 'Item description exceeds maximum length.'),
+      });
+      return;
+    }
+    const safeSize = normKey(size).slice(0, 300);
+    const safeItemCode = normKey(itemCode).slice(0, 200);
 
     const activeLang: Language = lang === 'en' ? 'en' : 'fa';
     const zaiCfg = getZaiConfig();
     if (!zaiCfg.configured) {
-      const classification = classifyItemLocally(desc, size || '', itemCode || '', activeLang);
+      const classification = classifyItemLocally(desc, safeSize, safeItemCode, activeLang);
       res.json({ classification, engine: 'local', model: 'local-deterministic' });
       return;
     }
@@ -11890,7 +11959,7 @@ CRITICAL OPERATING RULES:
           },
           {
             role: 'user',
-            content: `Classify this power-plant warehouse item:\nDescription: ${desc}\nSize: ${size || '-'}\nItem Code: ${itemCode || '-'}`,
+            content: `Classify this power-plant warehouse item:\nDescription: ${desc}\nSize: ${safeSize || '-'}\nItem Code: ${safeItemCode || '-'}`,
           },
         ],
         responseFormat: 'json_object',
@@ -11913,7 +11982,7 @@ CRITICAL OPERATING RULES:
       }
       res.json({ classification: parsed, engine: 'zai', model: chatRes.model });
     } catch {
-      const classification = classifyItemLocally(desc, size || '', itemCode || '', activeLang);
+      const classification = classifyItemLocally(desc, safeSize, safeItemCode, activeLang);
       res.json({ classification, engine: 'local', model: 'local-deterministic' });
     }
   });
@@ -11970,6 +12039,7 @@ CRITICAL OPERATING RULES:
   app.post(
     '/api/ai/visual-search',
     requireRole(['admin', 'operator', 'viewer']),
+    aiIpLimiter,
     async (req: AuthedRequest, res: Response) => {
       const validation = validateVisualSearchRequest(req.body || {});
       if (!validation.ok) {

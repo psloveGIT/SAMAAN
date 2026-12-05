@@ -497,7 +497,7 @@ export function requireAuth(req: AuthedRequest, res: Response, next: NextFunctio
 
 export function requireSuperuser(req: AuthedRequest, res: Response, next: NextFunction): void {
   const isEn = isEnRequest(req);
-  if (!req.user || !req.currentUser) {
+  if (!req.user || !req.currentUser || req.user.status !== 'APPROVED') {
     res.status(401).json({
       error: isEn ? 'Authentication required' : 'احراز هویت الزامی است',
     });

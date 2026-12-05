@@ -79,7 +79,40 @@ interface SmtpStatusResponse {
   from: string;
   userConfigured: boolean;
   passConfigured: boolean;
+  developerNotifyConfigured?: boolean;
   isProduction: boolean;
+}
+
+const AUDIT_ACTION_LABELS: Record<string, { fa: string; en: string }> = {
+  LOGIN: { fa: 'ورود به سامانه', en: 'Sign In' },
+  LOGOUT: { fa: 'خروج از سامانه', en: 'Sign Out' },
+  REGISTER: { fa: 'ثبت‌نام کاربر جدید', en: 'User Registration' },
+  CHANGE_PASSWORD: { fa: 'تغییر رمز عبور', en: 'Password Changed' },
+  RESET_PASSWORD: { fa: 'بازیابی رمز عبور', en: 'Password Reset' },
+  ENABLE_2FA: { fa: 'فعال‌سازی تایید دو مرحله‌ای', en: '2FA Enabled' },
+  DISABLE_2FA: { fa: 'غیرفعال‌سازی تایید دو مرحله‌ای', en: '2FA Disabled' },
+  UPDATE_USER_ACCESS: { fa: 'به‌روزرسانی وضعیت و دسترسی کاربر', en: 'User Access Updated' },
+  DELETE_USER: { fa: 'حذف حساب کاربری', en: 'User Deleted' },
+  CREATE_USER: { fa: 'ایجاد حساب کاربری', en: 'User Created' },
+  ADMIN_SMTP_TEST_EMAIL: { fa: 'آزمون ارسال ایمیل SMTP', en: 'SMTP Test Email' },
+  ADMIN_AI_CONNECTION_TEST: { fa: 'آزمون اتصال هوش مصنوعی Z.AI', en: 'Z.AI Connection Test' },
+  CREATE_GENERAL: { fa: 'ثبت ردیف کلی تجهیزات', en: 'Create General Entry' },
+  UPDATE_GENERAL: { fa: 'ویرایش ردیف کلی تجهیزات', en: 'Update General Entry' },
+  DELETE_GENERAL: { fa: 'حذف ردیف کلی تجهیزات', en: 'Delete General Entry' },
+  CREATE_DETAILED: { fa: 'ثبت ردیف جزئیات تجهیزات', en: 'Create Detailed Entry' },
+  UPDATE_DETAILED: { fa: 'ویرایش ردیف جزئیات تجهیزات', en: 'Update Detailed Entry' },
+  DELETE_DETAILED: { fa: 'حذف ردیف جزئیات تجهیزات', en: 'Delete Detailed Entry' },
+  IMPORT: { fa: 'بارگذاری فایل اکسل/CSV', en: 'File Import' },
+  BACKUP_RESTORE: { fa: 'بازیابی نسخه پشتیبان', en: 'Backup Restore' },
+  CLOSE_PACKING: { fa: 'بستن پکینگ لیست', en: 'Close Packing List' },
+  REOPEN_PACKING: { fa: 'بازگشایی پکینگ لیست', en: 'Reopen Packing List' },
+};
+
+function formatAuditActionLabel(action: string, isFa: boolean): string {
+  const key = String(action || '').trim().toUpperCase();
+  const mapped = AUDIT_ACTION_LABELS[key];
+  if (mapped) return isFa ? mapped.fa : mapped.en;
+  return action || '—';
 }
 
 interface UsersAuditViewProps {
@@ -609,6 +642,30 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
               <span>{t.auth.changePassword}</span>
             </button>
           </div>
+
+          {isSuperuser && !user.totpEnabled && (
+            <div
+              data-testid="superuser-2fa-reminder"
+              className="w-full mt-1 p-3 rounded-xl border border-amber-500/40 bg-amber-500/10 flex flex-wrap items-center justify-between gap-3 text-xs"
+            >
+              <div className="flex items-center gap-2 text-amber-800 dark:text-amber-200 font-medium">
+                <Shield className="w-4 h-4 shrink-0" />
+                <span>
+                  {isFa
+                    ? 'توصیه امنیتی مدیر ارشد: تایید دو مرحله‌ای آفلاین (2FA) برای حساب مدیریتی شما غیرفعال است. برای حفاظت از تنظیمات، کاربران و پروژه‌ها آن را فعال کنید.'
+                    : 'Administrator Security Notice: Offline Two-Factor Authentication (2FA) is currently disabled on your Superuser account. Enable it to protect user and project controls.'}
+                </span>
+              </div>
+              <button
+                type="button"
+                data-testid="superuser-2fa-quick-enable-btn"
+                onClick={() => setTotpModalOpen(true)}
+                className="h-8 px-3 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold shrink-0 transition-colors"
+              >
+                {isFa ? 'فعال‌سازی فوری 2FA' : 'Enable 2FA Now'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -670,7 +727,7 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
           </div>
 
           {smtpStatus && (
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 text-xs">
               <div className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60">
                 <div className="text-[10.5px] text-[var(--text-muted)]">{isFa ? 'نشانی فرستنده' : 'Sender (From)'}</div>
                 <div dir="ltr" className="font-mono text-[11.5px] font-semibold text-[var(--text-primary)] truncate mt-0.5">
@@ -693,6 +750,23 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                     : isFa
                       ? 'تنظیم نشده در فایل محیطی (.env)'
                       : 'Missing in server .env'}
+                </div>
+              </div>
+              <div
+                data-testid="admin-dev-notify-tile"
+                className="p-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)]/60"
+              >
+                <div className="text-[10.5px] text-[var(--text-muted)]">
+                  {isFa ? 'اعلان گزارش خطا (DEVELOPER_NOTIFY_EMAIL)' : 'Developer Alerts (DEVELOPER_NOTIFY_EMAIL)'}
+                </div>
+                <div className="text-[11.5px] font-semibold text-[var(--text-primary)] mt-0.5">
+                  {smtpStatus.developerNotifyConfigured
+                    ? isFa
+                      ? 'تنظیم شده (ارسال از طریق SMTP)'
+                      : 'Configured (via SMTP)'
+                    : isFa
+                      ? 'اختیاری — تنظیم نشده (ذخیره در صف داخلی)'
+                      : 'Optional — Unset (Internal Outbox)'}
                 </div>
               </div>
             </div>
@@ -1045,10 +1119,21 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                             </span>
                           )}
 
-                          {u.totpEnabled && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold">
+                          {u.totpEnabled ? (
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 text-[10.5px] font-semibold">
                               <ShieldCheck className="w-3 h-3" />
-                              2FA
+                              {isFa ? '2FA فعال' : '2FA Enabled'}
+                            </span>
+                          ) : (
+                            <span
+                              className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10.5px] font-semibold ${
+                                isTargetSuperuser
+                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  : 'bg-[var(--bg-subtle)] text-[var(--text-muted)]'
+                              }`}
+                            >
+                              <ShieldOff className="w-3 h-3" />
+                              {isFa ? '2FA غیرفعال' : '2FA Disabled'}
                             </span>
                           )}
                         </div>
@@ -1150,9 +1235,14 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                             <FolderKanban className="w-3.5 h-3.5 text-[var(--accent-primary)]" />
                             <span>
                               {isFa
-                                ? `پروژه‌های مجاز این کاربر (${selectedIds.length} انتخاب‌شده):`
-                                : `Assigned Projects (${selectedIds.length} selected):`}
+                                ? `پروژه‌های مجاز این کاربر (${selectedIds.length} انتخاب‌شده از ${allProjects.length}):`
+                                : `Assigned Projects (${selectedIds.length} of ${allProjects.length} selected):`}
                             </span>
+                            {dirty && (
+                              <span className="px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 text-[10px] font-semibold">
+                                {isFa ? 'تغییر ذخیره‌نشده' : 'Unsaved'}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center gap-3 text-[11px]">
                             <button
@@ -1389,15 +1479,34 @@ export const UsersAuditView: React.FC<UsersAuditViewProps> = ({ refreshSignal = 
                     {formatTimestamp(log.timestamp)}
                   </td>
                   <td className="py-2.5 px-4 whitespace-nowrap font-medium">
-                    {log.userFullName} ({log.username})
+                    {log.userFullName}{' '}
+                    <span dir="ltr" className="text-[11px] text-[var(--text-muted)] font-mono">
+                      ({log.username})
+                    </span>
                   </td>
-                  <td className="py-2.5 px-4 whitespace-nowrap text-[var(--accent-primary)] font-semibold">
-                    {log.action}
+                  <td className="py-2.5 px-4 whitespace-nowrap">
+                    <div className="flex flex-col gap-0.5">
+                      <span className="text-[var(--accent-primary)] font-semibold">
+                        {formatAuditActionLabel(log.action, isFa)}
+                      </span>
+                      <span dir="ltr" className="text-[10px] font-mono text-[var(--text-muted)]">
+                        {log.scope} · {log.action}
+                      </span>
+                    </div>
                   </td>
-                  <td className="py-2.5 px-4 whitespace-nowrap tabular-nums bidi-plaintext">{log.targetId}</td>
-                  <td className="py-2.5 px-4 bidi-plaintext">{log.summary}</td>
+                  <td className="py-2.5 px-4 whitespace-nowrap tabular-nums bidi-plaintext font-mono text-[11px] text-[var(--text-secondary)]">
+                    {log.targetId || '—'}
+                  </td>
+                  <td className="py-2.5 px-4 bidi-plaintext leading-relaxed">{log.summary}</td>
                 </tr>
               ))}
+              {auditData && auditData.items.length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-8 text-center text-xs text-[var(--text-muted)]">
+                    {isFa ? 'هیچ رویدادی با فیلترهای انتخابی ثبت نشده است.' : 'No audit events match the active filters.'}
+                  </td>
+                </tr>
+              )}
             </tbody>
           </table>
         </StickyTableWrapper>

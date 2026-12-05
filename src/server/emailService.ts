@@ -33,6 +33,7 @@ export interface EmailServiceStatus {
   from: string;
   userConfigured: boolean;
   passConfigured: boolean;
+  developerNotifyConfigured: boolean;
   isProduction: boolean;
 }
 
@@ -45,6 +46,13 @@ export interface EmailSendResult {
   devNoticeEn?: string;
   errorFa?: string;
   errorEn?: string;
+}
+
+export interface DeveloperNotifyEmailResult {
+  sent: boolean;
+  mode: 'smtp' | 'skipped_no_recipient' | 'invalid_recipient' | 'unconfigured';
+  recipientConfigured: boolean;
+  messageId?: string;
 }
 
 export interface MxCheckResult {
@@ -134,6 +142,8 @@ export function getEmailServiceStatus(env: NodeJS.ProcessEnv = process.env): Ema
     : isProduction
       ? 'unconfigured'
       : 'dev_fallback';
+  const rawDevEmail = String(env.DEVELOPER_NOTIFY_EMAIL || '').trim();
+  const developerNotifyConfigured = Boolean(rawDevEmail && validateEmailAddress(rawDevEmail).valid);
 
   return {
     configured: cfg.configured,
@@ -144,6 +154,7 @@ export function getEmailServiceStatus(env: NodeJS.ProcessEnv = process.env): Ema
     from: cfg.from,
     userConfigured: Boolean(cfg.user),
     passConfigured: Boolean(cfg.pass),
+    developerNotifyConfigured,
     isProduction,
   };
 }
@@ -493,6 +504,99 @@ export async function sendAdminTestEmail(
   return {
     sent: true,
     mode: 'smtp',
+    messageId: info?.messageId ? String(info.messageId) : undefined,
+  };
+}
+
+/**
+ * Optional developer notification delivery routed through the configured SMTP pipeline.
+ * - Never falls back to hardcoded personal email addresses when DEVELOPER_NOTIFY_EMAIL is empty.
+ * - Never exposes SMTP credentials or secrets in return values.
+ * - Bounds attachments (max 5 files, max 4 MB decoded total) to prevent payload abuse.
+ */
+export async function sendDeveloperNotificationEmail(
+  params: {
+    subject: string;
+    text: string;
+    attachments?: Array<{ fileName: string; dataBase64: string }>;
+  },
+  options?: {
+    env?: NodeJS.ProcessEnv;
+    transporterOverride?: Pick<Transporter, 'sendMail'>;
+  },
+): Promise<DeveloperNotifyEmailResult> {
+  const env = options?.env ?? process.env;
+  const rawRecipient = String(env.DEVELOPER_NOTIFY_EMAIL || '').trim();
+  if (!rawRecipient) {
+    return {
+      sent: false,
+      mode: 'skipped_no_recipient',
+      recipientConfigured: false,
+    };
+  }
+
+  const emailCheck = validateEmailAddress(rawRecipient);
+  if (!emailCheck.valid) {
+    return {
+      sent: false,
+      mode: 'invalid_recipient',
+      recipientConfigured: false,
+    };
+  }
+
+  const cfg = resolveSmtpConfig(env);
+  if (!cfg.configured && !options?.transporterOverride) {
+    return {
+      sent: false,
+      mode: 'unconfigured',
+      recipientConfigured: true,
+    };
+  }
+
+  const MAX_ATTACHMENTS = 5;
+  const MAX_TOTAL_ATT_BYTES = 4 * 1024 * 1024;
+  const safeAttachments: Array<{ filename: string; content: Buffer }> = [];
+  let totalAttBytes = 0;
+
+  for (const att of (params.attachments || []).slice(0, MAX_ATTACHMENTS)) {
+    const cleanB64 = String(att?.dataBase64 || '').replace(/^data:[^;]+;base64,/i, '').replace(/\s+/g, '');
+    if (!cleanB64) continue;
+    const buf = Buffer.from(cleanB64, 'base64');
+    if (buf.length === 0 || totalAttBytes + buf.length > MAX_TOTAL_ATT_BYTES) continue;
+    totalAttBytes += buf.length;
+    const safeName = String(att?.fileName || 'attachment.bin').replace(/[/\\<>:"|?*\x00-\x1f]/g, '_').slice(0, 120);
+    safeAttachments.push({ filename: safeName || 'attachment.bin', content: buf });
+  }
+
+  const safeSubject = String(params.subject || 'SAMAAN Notification').slice(0, 240);
+  const safeText = String(params.text || '').slice(0, 12000);
+  const safeHtml = `<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:20px;background:#f1f5f9;font-family:Tahoma,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="background:#0f766e;color:#ffffff;padding:16px 20px;font-weight:bold;font-size:15px;">
+      ${escapeHtml(safeSubject)}
+    </div>
+    <pre style="margin:0;padding:20px;white-space:pre-wrap;word-break:break-word;font-family:Tahoma,Arial,sans-serif;font-size:13px;line-height:1.8;color:#334155;">${escapeHtml(safeText)}</pre>
+  </div>
+</body>
+</html>`;
+
+  const transporter = options?.transporterOverride ?? getOrCreateTransporter(cfg);
+  const info = await transporter.sendMail({
+    from: cfg.from,
+    to: emailCheck.normalized,
+    subject: safeSubject,
+    text: safeText,
+    html: safeHtml,
+    ...(safeAttachments.length > 0 ? { attachments: safeAttachments } : {}),
+  });
+
+  return {
+    sent: true,
+    mode: 'smtp',
+    recipientConfigured: true,
     messageId: info?.messageId ? String(info.messageId) : undefined,
   };
 }

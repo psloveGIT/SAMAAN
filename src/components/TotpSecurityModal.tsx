@@ -203,7 +203,7 @@ export const TotpSecurityModal: React.FC<TotpSecurityModalProps> = ({ open, onCl
 
             <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
               {isFa
-                ? 'با فعال‌سازی احراز هویت دو مرحله‌ای آفلاین، علاوه بر رمز عبور یا پیامک، کد ۶ رقمی تولیدشده توسط اپلیکیشن‌های Google Authenticator یا Aegis (بدون نیاز به اینترنت) هنگام ورود درخواست می‌شود. کلید مخفی به صورت رمزنگاری‌شده (AES-256-GCM) ذخیره می‌گردد.'
+                ? 'با فعال‌سازی احراز هویت دو مرحله‌ای آفلاین، علاوه بر رمز عبور یا کد ایمیلی، کد ۶ رقمی تولیدشده توسط اپلیکیشن‌های Google Authenticator یا Aegis (بدون نیاز به اینترنت) هنگام ورود درخواست می‌شود. کلید مخفی به صورت رمزنگاری‌شده (AES-256-GCM) ذخیره می‌گردد.'
                 : 'When enabled, a 6-digit offline TOTP code from Google Authenticator or Aegis is required on login. Secrets are encrypted at rest with AES-256-GCM.'}
             </p>
 

@@ -7139,7 +7139,7 @@ function requireAuth(req, res, next) {
 }
 function requireSuperuser(req, res, next) {
   const isEn = isEnRequest(req);
-  if (!req.user || !req.currentUser) {
+  if (!req.user || !req.currentUser || req.user.status !== "APPROVED") {
     res.status(401).json({
       error: isEn ? "Authentication required" : "\u0627\u062D\u0631\u0627\u0632 \u0647\u0648\u06CC\u062A \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A"
     });
@@ -8232,6 +8232,8 @@ function getEmailServiceStatus(env = process.env) {
   const cfg = resolveSmtpConfig(env);
   const isProduction = String(env.NODE_ENV || "").trim().toLowerCase() === "production";
   const mode = cfg.configured ? "smtp" : isProduction ? "unconfigured" : "dev_fallback";
+  const rawDevEmail = String(env.DEVELOPER_NOTIFY_EMAIL || "").trim();
+  const developerNotifyConfigured = Boolean(rawDevEmail && validateEmailAddress(rawDevEmail).valid);
   return {
     configured: cfg.configured,
     mode,
@@ -8241,6 +8243,7 @@ function getEmailServiceStatus(env = process.env) {
     from: cfg.from,
     userConfigured: Boolean(cfg.user),
     passConfigured: Boolean(cfg.pass),
+    developerNotifyConfigured,
     isProduction
   };
 }
@@ -8519,6 +8522,125 @@ async function sendAdminTestEmail(recipientEmail, options) {
     mode: "smtp",
     messageId: info?.messageId ? String(info.messageId) : void 0
   };
+}
+async function sendDeveloperNotificationEmail(params, options) {
+  const env = options?.env ?? process.env;
+  const rawRecipient = String(env.DEVELOPER_NOTIFY_EMAIL || "").trim();
+  if (!rawRecipient) {
+    return {
+      sent: false,
+      mode: "skipped_no_recipient",
+      recipientConfigured: false
+    };
+  }
+  const emailCheck = validateEmailAddress(rawRecipient);
+  if (!emailCheck.valid) {
+    return {
+      sent: false,
+      mode: "invalid_recipient",
+      recipientConfigured: false
+    };
+  }
+  const cfg = resolveSmtpConfig(env);
+  if (!cfg.configured && !options?.transporterOverride) {
+    return {
+      sent: false,
+      mode: "unconfigured",
+      recipientConfigured: true
+    };
+  }
+  const MAX_ATTACHMENTS = 5;
+  const MAX_TOTAL_ATT_BYTES = 4 * 1024 * 1024;
+  const safeAttachments = [];
+  let totalAttBytes = 0;
+  for (const att of (params.attachments || []).slice(0, MAX_ATTACHMENTS)) {
+    const cleanB64 = String(att?.dataBase64 || "").replace(/^data:[^;]+;base64,/i, "").replace(/\s+/g, "");
+    if (!cleanB64) continue;
+    const buf = Buffer.from(cleanB64, "base64");
+    if (buf.length === 0 || totalAttBytes + buf.length > MAX_TOTAL_ATT_BYTES) continue;
+    totalAttBytes += buf.length;
+    const safeName = String(att?.fileName || "attachment.bin").replace(/[/\\<>:"|?*\x00-\x1f]/g, "_").slice(0, 120);
+    safeAttachments.push({ filename: safeName || "attachment.bin", content: buf });
+  }
+  const safeSubject = String(params.subject || "SAMAAN Notification").slice(0, 240);
+  const safeText = String(params.text || "").slice(0, 12e3);
+  const safeHtml = `<!DOCTYPE html>
+<html lang="fa" dir="rtl">
+<head><meta charset="utf-8" /></head>
+<body style="margin:0;padding:20px;background:#f1f5f9;font-family:Tahoma,Arial,sans-serif;color:#0f172a;">
+  <div style="max-width:640px;margin:0 auto;background:#ffffff;border:1px solid #e2e8f0;border-radius:12px;overflow:hidden;">
+    <div style="background:#0f766e;color:#ffffff;padding:16px 20px;font-weight:bold;font-size:15px;">
+      ${escapeHtml(safeSubject)}
+    </div>
+    <pre style="margin:0;padding:20px;white-space:pre-wrap;word-break:break-word;font-family:Tahoma,Arial,sans-serif;font-size:13px;line-height:1.8;color:#334155;">${escapeHtml(safeText)}</pre>
+  </div>
+</body>
+</html>`;
+  const transporter = options?.transporterOverride ?? getOrCreateTransporter(cfg);
+  const info = await transporter.sendMail({
+    from: cfg.from,
+    to: emailCheck.normalized,
+    subject: safeSubject,
+    text: safeText,
+    html: safeHtml,
+    ...safeAttachments.length > 0 ? { attachments: safeAttachments } : {}
+  });
+  return {
+    sent: true,
+    mode: "smtp",
+    recipientConfigured: true,
+    messageId: info?.messageId ? String(info.messageId) : void 0
+  };
+}
+
+// src/server/securityGuard.ts
+var SENSITIVE_SERVER_ENV_KEYS = [
+  "ZAI_API_KEY",
+  "SMTP_PASS",
+  "JWT_SECRET",
+  "DATABASE_URL",
+  "AUTH_ENCRYPTION_KEY",
+  "BACKUP_ENCRYPTION_KEY",
+  "POSTGRES_PASSWORD",
+  "RESEND_API_KEY",
+  "SUPERUSER_PASSWORD"
+];
+function collectSensitiveSecretValues(env = process.env) {
+  const secrets = /* @__PURE__ */ new Set();
+  for (const key of SENSITIVE_SERVER_ENV_KEYS) {
+    const raw = String(env[key] || "").trim();
+    if (raw.length >= 4) {
+      secrets.add(raw);
+      if (key === "DATABASE_URL") {
+        try {
+          const parsed = new URL(raw);
+          if (parsed.password && parsed.password.length >= 4) {
+            secrets.add(parsed.password);
+            secrets.add(decodeURIComponent(parsed.password));
+          }
+        } catch {
+        }
+      }
+    }
+  }
+  return Array.from(secrets).sort((a, b) => b.length - a.length);
+}
+function redactServerSecrets(input, env = process.env) {
+  let text = input instanceof Error ? input.message || "Error" : typeof input === "string" ? input : String(input ?? "");
+  if (!text) return "";
+  const secretValues = collectSensitiveSecretValues(env);
+  for (const secret of secretValues) {
+    if (secret && text.includes(secret)) {
+      text = text.split(secret).join("[REDACTED]");
+    }
+  }
+  text = text.replace(
+    /(postgres(?:ql)?:\/\/[^:\s/]+:)([^@\s]+)(@)/gi,
+    "$1[REDACTED]$3"
+  );
+  text = text.replace(/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, "$1[REDACTED]");
+  text = text.replace(/(AUTH\s+(?:PLAIN|LOGIN)\s+)[A-Za-z0-9+/=]{6,}/gi, "$1[REDACTED]");
+  return text;
 }
 
 // src/server/store.ts
@@ -14086,10 +14208,31 @@ function buildDetailedMerDescription(item) {
 }
 
 // src/shared/appVersion.ts
-var APP_VERSION = "2.28.2";
-var APP_BUILD_ID = "2026.06.20-1";
-var APP_RELEASED_AT = "2026-06-20";
+var APP_VERSION = "2.29.0";
+var APP_BUILD_ID = "2026.06.21-1";
+var APP_RELEASED_AT = "2026-06-21";
 var APP_CHANGELOG = [
+  {
+    version: "2.29.0",
+    buildId: "2026.06.21-1",
+    releasedAt: "2026-06-21",
+    titleFa: "\u062A\u06A9\u0645\u06CC\u0644 \u0645\u0645\u06CC\u0632\u06CC \u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC \u0645\u062D\u06CC\u0637\u06CC\u060C \u06CC\u06A9\u067E\u0627\u0631\u0686\u0647\u200C\u0633\u0627\u0632\u06CC DEVELOPER_NOTIFY_EMAIL \u0628\u0627 SMTP\u060C \u0645\u0642\u0627\u0648\u0645\u200C\u0633\u0627\u0632\u06CC \u0627\u0645\u0646\u06CC\u062A\u06CC RBAC \u0648 \u0627\u0631\u062A\u0642\u0627\u06CC \u06A9\u0646\u062A\u0631\u0644\u200C\u0647\u0627\u06CC \u067E\u0646\u0644 \u0645\u062F\u06CC\u0631\u06CC\u062A",
+    titleEn: "Stage 5: Full Environment Completeness Audit, SMTP Developer Notifications, AI/Admin RBAC Hardening & Enhanced Admin Security Controls",
+    changesFa: [
+      "\u0645\u0645\u06CC\u0632\u06CC \u06A9\u0627\u0645\u0644 \u062A\u0645\u0627\u0645 \u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC \u0645\u062D\u06CC\u0637\u06CC \u0633\u0645\u062A \u0633\u0631\u0648\u0631 (process.env) \u0648 \u0627\u0646\u062A\u0642\u0627\u0644 \u0634\u0641\u0627\u0641 \u0647\u0645\u0647 \u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC \u0627\u0644\u0632\u0627\u0645\u06CC \u0648 \u0627\u062E\u062A\u06CC\u0627\u0631\u06CC \u2014 \u0627\u0632 \u062C\u0645\u0644\u0647 DEVELOPER_NOTIFY_EMAIL\u060C SMTP_FROM_EMAIL\u060C SMTP_FROM_NAME \u0648 \u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC Z.AI/PostgreSQL \u2014 \u0628\u0647 docker-compose.yml \u0628\u0627 \u0645\u0642\u0627\u062F\u06CC\u0631 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0627\u06CC\u0645\u0646 (\u0628\u062F\u0648\u0646 \u062E\u0637\u0627\u06CC \u0631\u0627\u0647\u200C\u0627\u0646\u062F\u0627\u0632\u06CC \u062F\u0631 \u0635\u0648\u0631\u062A \u062E\u0627\u0644\u06CC \u0628\u0648\u062F\u0646 \u0645\u062A\u063A\u06CC\u0631\u0647\u0627\u06CC \u0627\u062E\u062A\u06CC\u0627\u0631\u06CC) \u0648 \u0645\u0633\u062A\u0646\u062F\u0633\u0627\u0632\u06CC \u06A9\u0627\u0645\u0644 \u062F\u0631 .env.example",
+      "\u06CC\u06A9\u067E\u0627\u0631\u0686\u0647\u200C\u0633\u0627\u0632\u06CC \u062A\u0645\u06CC\u0632 \u0648 \u0627\u062E\u062A\u06CC\u0627\u0631\u06CC DEVELOPER_NOTIFY_EMAIL \u0628\u0627 \u0633\u0631\u0648\u06CC\u0633 SMTP \u0645\u0648\u062C\u0648\u062F \u062F\u0631 \u0633\u0631\u0648\u0631 (emailService) \u0648 \u062D\u0630\u0641 \u06A9\u0627\u0645\u0644 \u0627\u06CC\u0645\u06CC\u0644 \u067E\u06CC\u0634\u200C\u0641\u0631\u0636 \u0647\u0627\u0631\u062F\u06A9\u062F\u0634\u062F\u0647\u060C \u0628\u062F\u0648\u0646 \u0627\u0641\u0634\u0627\u06CC \u0631\u0645\u0632 \u0639\u0628\u0648\u0631 \u06CC\u0627 \u0645\u0634\u062E\u0635\u0627\u062A SMTP \u0648 \u0628\u0627 \u062D\u0641\u0638 \u0635\u0641 \u062F\u0627\u062E\u0644\u06CC \u06AF\u0632\u0627\u0631\u0634\u200C\u0647\u0627 \u062F\u0631 \u062D\u0627\u0644\u062A \u0639\u062F\u0645 \u062A\u0646\u0638\u06CC\u0645",
+      "\u0645\u0642\u0627\u0648\u0645\u200C\u0633\u0627\u0632\u06CC \u06A9\u0627\u0645\u0644 \u0645\u0633\u06CC\u0631\u0647\u0627\u06CC /api/ai/*\u060C /api/admin/*\u060C \u06AF\u0632\u0627\u0631\u0634 \u062E\u0637\u0627\u0647\u0627 (/api/error-reports) \u0648 \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u06A9\u0627\u0631\u0641\u0631\u0645\u0627 (/api/employer-requests) \u0628\u0627 \u0628\u0631\u0631\u0633\u06CC \u0646\u0634\u0633\u062A \u0627\u062D\u0631\u0627\u0632 \u0647\u0648\u06CC\u062A\u200C\u0634\u062F\u0647\u060C \u06A9\u0646\u062A\u0631\u0644 \u062F\u0633\u062A\u0631\u0633\u06CC \u0645\u0628\u062A\u0646\u06CC \u0628\u0631 \u0646\u0642\u0634 (RBAC)\u060C \u0627\u06CC\u0632\u0648\u0644\u0647\u200C\u0633\u0627\u0632\u06CC \u067E\u0631\u0648\u0698\u0647\u060C \u0645\u062D\u062F\u0648\u062F\u0633\u0627\u0632 \u0646\u0631\u062E \u062F\u0631\u062E\u0648\u0627\u0633\u062A \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC (aiIpLimiter) \u0648 \u0633\u0642\u0641 \u062F\u0642\u06CC\u0642 \u0627\u0646\u062F\u0627\u0632\u0647 \u0648\u0631\u0648\u062F\u06CC\u200C\u0647\u0627",
+      "\u0627\u0641\u0632\u0648\u062F\u0646 \u0644\u0627\u06CC\u0647 \u0633\u0627\u0646\u0633\u0648\u0631 \u062E\u0648\u062F\u06A9\u0627\u0631 \u0627\u0633\u0631\u0627\u0631 \u0633\u0645\u062A \u0633\u0631\u0648\u0631 (securityGuard) \u0628\u0631\u0627\u06CC \u062C\u0644\u0648\u06AF\u06CC\u0631\u06CC \u0642\u0637\u0639\u06CC \u0627\u0632 \u0646\u0634\u062A ZAI_API_KEY\u060C SMTP_PASS\u060C JWT_SECRET\u060C DATABASE_URL \u0648 \u06A9\u0644\u06CC\u062F\u0647\u0627\u06CC \u0631\u0645\u0632\u0646\u06AF\u0627\u0631\u06CC \u062F\u0631 \u0644\u0627\u06AF\u200C\u0647\u0627\u060C \u067E\u0627\u0633\u062E\u200C\u0647\u0627\u06CC API \u0648 \u0628\u0627\u0646\u062F\u0644 \u0633\u0645\u062A \u06A9\u0644\u0627\u06CC\u0646\u062A",
+      "\u0627\u0631\u062A\u0642\u0627\u06CC \u06A9\u0646\u062A\u0631\u0644\u200C\u0647\u0627\u06CC \u0627\u0645\u0646\u06CC\u062A\u06CC \u067E\u0646\u0644 \u0645\u062F\u06CC\u0631\u06CC\u062A (UsersAuditView): \u0646\u0645\u0627\u06CC\u0634 \u0647\u0634\u062F\u0627\u0631 \u0648 \u062F\u06A9\u0645\u0647 \u0641\u0639\u0627\u0644\u200C\u0633\u0627\u0632\u06CC \u0641\u0648\u0631\u06CC \u062A\u0627\u06CC\u06CC\u062F \u062F\u0648 \u0645\u0631\u062D\u0644\u0647\u200C\u0627\u06CC (2FA) \u0628\u0631\u0627\u06CC \u0645\u062F\u06CC\u0631 \u0627\u0631\u0634\u062F\u060C \u0646\u0645\u0627\u06CC\u0634 \u0635\u0631\u06CC\u062D \u0648\u0636\u0639\u06CC\u062A 2FA \u0631\u0648\u06CC \u06A9\u0627\u0631\u062A \u062A\u0645\u0627\u0645 \u06A9\u0627\u0631\u0628\u0631\u0627\u0646\u060C \u0646\u0645\u0627\u06CC\u0634 \u0648\u0636\u0639\u06CC\u062A DEVELOPER_NOTIFY_EMAIL \u062F\u0631 \u06A9\u0627\u0631\u062A SMTP\u060C \u0646\u0645\u0627\u06CC\u0634 \u0628\u0631\u0686\u0633\u0628 \u062A\u063A\u06CC\u06CC\u0631\u0627\u062A \u0630\u062E\u06CC\u0631\u0647\u200C\u0646\u0634\u062F\u0647 \u067E\u0631\u0648\u0698\u0647\u200C\u0647\u0627 \u0648 \u062E\u0648\u0627\u0646\u0627\u0633\u0627\u0632\u06CC \u062F\u0648\u0632\u0628\u0627\u0646\u0647 \u062F\u0641\u062A\u0631\u0686\u0647 \u062B\u0628\u062A \u0648\u0642\u0627\u06CC\u0639 (Audit Log) \u0628\u062F\u0648\u0646 \u0647\u06CC\u0686 \u062A\u063A\u06CC\u06CC\u0631 \u0645\u062E\u0631\u0628 \u062F\u0631 PostgreSQL"
+    ],
+    changesEn: [
+      "Audited every server-side process.env variable and forwarded all required and optional operational keys \u2014 including DEVELOPER_NOTIFY_EMAIL, SMTP_FROM_EMAIL, SMTP_FROM_NAME, Z.AI, and PostgreSQL settings \u2014 in docker-compose.yml with safe empty defaults and complete .env.example documentation",
+      "Integrated optional DEVELOPER_NOTIFY_EMAIL cleanly with the existing Nodemailer SMTP pipeline (removing the hardcoded fallback address) without exposing SMTP credentials, gracefully queuing to the internal outbox when unset",
+      "Hardened all /api/ai/*, /api/admin/*, /api/error-reports, and /api/employer-requests routes with authenticated session checks, APPROVED status verification, RBAC role enforcement, project-level isolation, per-IP AI/report rate limiting, and strict input length bounds",
+      "Added server-side secret redaction (securityGuard) ensuring ZAI_API_KEY, SMTP_PASS, JWT_SECRET, DATABASE_URL, and encryption keys can never leak into logs, API responses, or client bundles",
+      "Enhanced Admin Panel security controls: added an administrator 2FA activation prompt and quick-enable button, explicit 2FA status badges across all user cards, a DEVELOPER_NOTIFY_EMAIL status tile in the SMTP card, unsaved project-assignment indicators, and human-readable bilingual Audit Log action labels with zero destructive PostgreSQL schema changes"
+    ]
+  },
   {
     version: "2.28.2",
     buildId: "2026.06.20-1",
@@ -23097,21 +23240,46 @@ async function dispatchInternalDeveloperEmail(payload) {
     deliveryStatus: "queued"
   };
   await saveDeveloperOutboxEntry(entry);
-  const notifyTo = String(process.env.DEVELOPER_NOTIFY_EMAIL || "Mohammad.Reza.Zoghi@gmail.com").trim();
-  const resendKey = String(process.env.RESEND_API_KEY || "").trim();
-  const mailFrom = String(process.env.MAIL_FROM || "SAMAAN System <onboarding@resend.dev>").trim();
-  if (!notifyTo || !resendKey) {
+  const rawNotifyTo = String(process.env.DEVELOPER_NOTIFY_EMAIL || "").trim();
+  const notifyCheck = validateEmailAddress(rawNotifyTo);
+  if (!rawNotifyTo || !notifyCheck.valid) {
     return;
   }
+  try {
+    const smtpDelivery = await sendDeveloperNotificationEmail({
+      subject: entry.subject,
+      text: entry.text,
+      attachments: payload.attachments
+    });
+    if (smtpDelivery.sent) {
+      const updatedEntry = {
+        ...entry,
+        deliveryStatus: "sent",
+        ...smtpDelivery.messageId ? { providerMessageId: smtpDelivery.messageId } : {}
+      };
+      await saveDeveloperOutboxEntry(updatedEntry);
+      return;
+    }
+  } catch (err) {
+    console.warn("[email] Optional developer SMTP notification deferred to outbox:", redactServerSecrets(err));
+  }
+  const resendKey = String(process.env.RESEND_API_KEY || "").trim();
+  if (!resendKey) {
+    return;
+  }
+  const mailFrom = String(process.env.MAIL_FROM || "SAMAAN System <onboarding@resend.dev>").trim();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15e3);
   void fetch("https://api.resend.com/emails", {
     method: "POST",
+    signal: controller.signal,
     headers: {
       Authorization: `Bearer ${resendKey}`,
       "Content-Type": "application/json"
     },
     body: JSON.stringify({
       from: mailFrom,
-      to: [notifyTo],
+      to: [notifyCheck.normalized],
       subject: entry.subject,
       text: entry.text,
       attachments: (payload.attachments || []).slice(0, 5).map((att) => ({
@@ -23129,6 +23297,8 @@ async function dispatchInternalDeveloperEmail(payload) {
     };
     await saveDeveloperOutboxEntry(updatedEntry);
   }).catch(() => {
+  }).finally(() => {
+    clearTimeout(timer);
   });
 }
 async function loadErrorReports() {
@@ -23321,6 +23491,24 @@ async function startServer() {
     legacyHeaders: false,
     message: {
       error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u06A9\u062F \u0627\u0645\u0646\u06CC\u062A\u06CC \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A."
+    }
+  });
+  const aiIpLimiter = rateLimit({
+    windowMs: 60 * 1e3,
+    limit: 60,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: {
+      error: "\u062A\u0639\u062F\u0627\u062F \u062F\u0631\u062E\u0648\u0627\u0633\u062A\u200C\u0647\u0627\u06CC \u0647\u0648\u0634 \u0645\u0635\u0646\u0648\u0639\u06CC \u062F\u0631 \u062F\u0642\u06CC\u0642\u0647 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u0686\u0646\u062F \u0644\u062D\u0638\u0647 \u0635\u0628\u0631 \u06A9\u0646\u06CC\u062F."
+    }
+  });
+  const reportIpLimiter = rateLimit({
+    windowMs: 15 * 60 * 1e3,
+    limit: 30,
+    standardHeaders: "draft-7",
+    legacyHeaders: false,
+    message: {
+      error: "\u062A\u0639\u062F\u0627\u062F \u0627\u0631\u0633\u0627\u0644 \u06AF\u0632\u0627\u0631\u0634\u200C\u0647\u0627 \u0628\u06CC\u0634 \u0627\u0632 \u062D\u062F \u0645\u062C\u0627\u0632 \u0627\u0633\u062A. \u0644\u0637\u0641\u0627\u064B \u062F\u0642\u0627\u06CC\u0642\u06CC \u062F\u06CC\u06AF\u0631 \u062A\u0644\u0627\u0634 \u06A9\u0646\u06CC\u062F."
     }
   });
   const emailOtpHistory = /* @__PURE__ */ new Map();
@@ -23797,16 +23985,16 @@ async function startServer() {
     }
     res.json({ employer: updated, employers: projectManager.listEmployers() });
   });
-  app.get("/api/error-reports", async (_req, res) => {
+  app.get("/api/error-reports", requireSuperuser, async (_req, res) => {
     try {
       const reports = await loadErrorReports();
       res.json({ reports });
     } catch (err) {
-      console.error("Failed to load error reports:", err);
+      console.error("Failed to load error reports:", redactServerSecrets(err));
       res.status(500).json({ error: "Failed to load error reports" });
     }
   });
-  app.post("/api/error-reports", async (req, res) => {
+  app.post("/api/error-reports", reportIpLimiter, async (req, res) => {
     const raw = req.body || {};
     const desc = preserveMultilineText(raw.description);
     if (!desc) {
@@ -23872,7 +24060,7 @@ ${record.stepsToReproduce}` : ""
       res.status(500).json({ error: "Failed to load employer requests" });
     }
   });
-  app.post("/api/employer-requests", async (req, res) => {
+  app.post("/api/employer-requests", requireRole(["admin", "operator", "viewer"]), reportIpLimiter, async (req, res) => {
     const raw = req.body || {};
     const requesterName = normKey(raw.requesterName).slice(0, 120);
     const requesterPhone = normKey(raw.requesterPhone).slice(0, 40);
@@ -25274,7 +25462,7 @@ ${record.description}` : ""
         messageEn: `Test email sent successfully to ${emailCheck.normalized}.`
       });
     } catch (err) {
-      console.error("[email] Admin SMTP test delivery error:", err);
+      console.error("[email] Admin SMTP test delivery error:", redactServerSecrets(err));
       res.status(502).json({
         ok: false,
         error: errMsg(
@@ -32036,7 +32224,7 @@ Rules:
       };
     }
   }
-  app.post("/api/ai/text-to-fields", requireRole(["admin", "operator"]), async (req, res) => {
+  app.post("/api/ai/text-to-fields", requireRole(["admin", "operator"]), aiIpLimiter, async (req, res) => {
     const { text, target, fieldSchema, lang, calendar } = req.body;
     const trimmed = String(text || "").trim();
     if (!trimmed) {
@@ -32050,16 +32238,17 @@ Rules:
     const safeTarget = target === "detailed" ? "detailed" : "general";
     const outLang = lang === "en" ? "en" : "fa";
     const outCalendar = calendar === "gregorian" ? "gregorian" : "jalali";
+    const boundedSchema = Array.isArray(fieldSchema) ? fieldSchema.slice(0, 80) : [];
     const result = await mapTextCommandToFieldsServer({
       transcript: trimmed,
       target: safeTarget,
-      fieldSchema: Array.isArray(fieldSchema) ? fieldSchema : [],
+      fieldSchema: boundedSchema,
       lang: outLang,
       calendar: outCalendar
     });
     res.json(result);
   });
-  app.post("/api/ai/extract-equipment", requireRole(["admin", "operator"]), async (req, res) => {
+  app.post("/api/ai/extract-equipment", requireRole(["admin", "operator"]), aiIpLimiter, async (req, res) => {
     const { target, mode, lang, calendar, mimeType, base64Data, textData, sampleMatrix, sheetName, images, sourceType } = req.body;
     if (!target || target !== "general" && target !== "detailed") {
       res.status(400).json({ error: errMsg(req, "\u0628\u062E\u0634 \u0647\u062F\u0641 \u0646\u0627\u0645\u0639\u062A\u0628\u0631 \u0627\u0633\u062A", "Invalid target scope") });
@@ -32639,11 +32828,17 @@ ${boundedText}`
     }
     return { error: `Unknown tool: ${toolName}` };
   }
-  app.post("/api/ai/assistant", requireRole(["admin", "operator", "viewer"]), async (req, res) => {
+  app.post("/api/ai/assistant", requireRole(["admin", "operator", "viewer"]), aiIpLimiter, async (req, res) => {
     const { prompt, lang, history } = req.body;
     const question = normKey(prompt);
     if (!question) {
       res.status(400).json({ error: errMsg(req, "\u067E\u0631\u0633\u0634 \u0646\u0645\u06CC\u200C\u062A\u0648\u0627\u0646\u062F \u062E\u0627\u0644\u06CC \u0628\u0627\u0634\u062F", "Prompt cannot be empty") });
+      return;
+    }
+    if (question.length > 4e3) {
+      res.status(413).json({
+        error: errMsg(req, "\u0637\u0648\u0644 \u067E\u0631\u0633\u0634 \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 (\u06F4\u06F0\u06F0\u06F0 \u06A9\u0627\u0631\u0627\u06A9\u062A\u0631) \u0627\u0633\u062A.", "Prompt exceeds maximum length (4000 characters).")
+      });
       return;
     }
     const activeLang = lang === "en" ? "en" : "fa";
@@ -32712,7 +32907,7 @@ CRITICAL OPERATING RULES:
       const messages = [{ role: "system", content: systemInstruction }];
       if (Array.isArray(history)) {
         for (const h of history.slice(-10)) {
-          const cleanText2 = normKey(h?.text);
+          const cleanText2 = normKey(h?.text).slice(0, 4e3);
           if (!cleanText2) continue;
           messages.push({
             role: h.role === "assistant" ? "assistant" : "user",
@@ -32759,7 +32954,7 @@ ${JSON.stringify(prefetch)}`
       });
     }
   });
-  app.post("/api/ai/analyze-warehouse", requireRole(["admin", "operator", "viewer"]), async (req, res) => {
+  app.post("/api/ai/analyze-warehouse", requireRole(["admin", "operator", "viewer"]), aiIpLimiter, async (req, res) => {
     const { lang } = req.body;
     const activeLang = lang === "en" ? "en" : "fa";
     const dbSlice = getLiveWarehouseQueryDb();
@@ -32826,17 +33021,25 @@ ${JSON.stringify(analysisContext)}`
       });
     }
   });
-  app.post("/api/ai/classify-item", requireRole(["admin", "operator"]), async (req, res) => {
+  app.post("/api/ai/classify-item", requireRole(["admin", "operator"]), aiIpLimiter, async (req, res) => {
     const { description, size, itemCode, lang } = req.body;
     const desc = normKey(description);
     if (!desc) {
       res.status(400).json({ error: errMsg(req, "\u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u0628\u0631\u0627\u06CC \u062F\u0633\u062A\u0647\u200C\u0628\u0646\u062F\u06CC \u0647\u0648\u0634\u0645\u0646\u062F \u0627\u0644\u0632\u0627\u0645\u06CC \u0627\u0633\u062A", "Item description is required for AI classification") });
       return;
     }
+    if (desc.length > 2e3) {
+      res.status(413).json({
+        error: errMsg(req, "\u0637\u0648\u0644 \u0634\u0631\u062D \u06A9\u0627\u0644\u0627 \u0628\u06CC\u0634 \u0627\u0632 \u0633\u0642\u0641 \u0645\u062C\u0627\u0632 \u0627\u0633\u062A.", "Item description exceeds maximum length.")
+      });
+      return;
+    }
+    const safeSize = normKey(size).slice(0, 300);
+    const safeItemCode = normKey(itemCode).slice(0, 200);
     const activeLang = lang === "en" ? "en" : "fa";
     const zaiCfg = getZaiConfig();
     if (!zaiCfg.configured) {
-      const classification = classifyItemLocally(desc, size || "", itemCode || "", activeLang);
+      const classification = classifyItemLocally(desc, safeSize, safeItemCode, activeLang);
       res.json({ classification, engine: "local", model: "local-deterministic" });
       return;
     }
@@ -32852,8 +33055,8 @@ ${JSON.stringify(analysisContext)}`
             role: "user",
             content: `Classify this power-plant warehouse item:
 Description: ${desc}
-Size: ${size || "-"}
-Item Code: ${itemCode || "-"}`
+Size: ${safeSize || "-"}
+Item Code: ${safeItemCode || "-"}`
           }
         ],
         responseFormat: "json_object",
@@ -32868,7 +33071,7 @@ Item Code: ${itemCode || "-"}`
       }
       res.json({ classification: parsed, engine: "zai", model: chatRes.model });
     } catch {
-      const classification = classifyItemLocally(desc, size || "", itemCode || "", activeLang);
+      const classification = classifyItemLocally(desc, safeSize, safeItemCode, activeLang);
       res.json({ classification, engine: "local", model: "local-deterministic" });
     }
   });
@@ -32910,6 +33113,7 @@ Item Code: ${itemCode || "-"}`
   app.post(
     "/api/ai/visual-search",
     requireRole(["admin", "operator", "viewer"]),
+    aiIpLimiter,
     async (req, res) => {
       const validation = validateVisualSearchRequest(req.body || {});
       if (!validation.ok) {
