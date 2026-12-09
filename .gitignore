@@ -1,0 +1,45 @@
+# ============================================================
+# SAMAAN v6.2 — Security & Privacy .gitignore (Public Repo Safe)
+# ============================================================
+
+# Real company / plant data — NEVER commit
+samples/
+*.xlsx.bak
+*.xls.bak
+samples/**
+
+# Secrets & local environment — NEVER commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.age
+
+# Local databases, runtime files & backups
+data/
+backups/
+*.db
+*.sqlite
+*.sqlite3
+pgdata/
+.pglite/
+
+# Build outputs & dependencies
+node_modules/
+dist/
+build/
+coverage/
+.turbo/
+.vite/
+dev-dist/
+playwright-report/
+test-results/
+*.tsbuildinfo
+
+# Logs & OS artifacts
+*.log
+npm-debug.log*
+pnpm-debug.log*
+.DS_Store
+Thumbs.db
