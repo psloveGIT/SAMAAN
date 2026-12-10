@@ -62,3 +62,23 @@
 - **Auto Site Weather Widget:** Open-Meteo + Iran backup proxy with storm/wind (>45 km/h) & dew-point alerts.
 - **3D Parametric Warehouse Map (Three.js / GLB viewer)** built from real plant layouts (e.g. Neka unified Paint+Chemical room inside S/SS shed).
 - **Camera RAL Color Matcher**, **AI Visual Counting**, and **Web NFC Tagging**.
+
+### Locked GapGPT AI Routing Table (Direct-Iran Verified — `@samaan/shared`)
+
+All server-proxied AI calls MUST import endpoints and model IDs from `SAMAAN_AI_LOCKED_CONFIG` (`packages/shared/src/aiConfig.ts`; primary `https://api.gapgpt.app/v1`, Iran fallback `https://api.gapgpt.ir/v1`, OFF by default):
+
+| Route Key               | Primary Model          | Fallback Model               | Limits / Notes                                                                               |
+| ----------------------- | ---------------------- | ---------------------------- | -------------------------------------------------------------------------------------------- |
+| `copilot_default`       | `gpt-6-luna`           | `gapgpt-gemma-26b-a4b`       | `maxTokens: 1500`, `temperature: 0.1`                                                        |
+| `health_check_and_json` | `gpt-6-luna`           | `gapgpt-gemma-26b-a4b`       | `maxTokens: 1000`, `temperature: 0`                                                          |
+| `formal_qa_writer`      | `claude-haiku-5-5`     | `gpt-6-luna`                 | `maxTokens: 1500`, `temperature: 0.2`, `proseOnly: true` (MER/DAOR/QA drafting only)         |
+| `iran_backup_and_light` | `gapgpt-gemma-26b-a4b` | `gapgpt-deepseek-v4.1-flash` | `maxTokens: 2500`, `temperature: 0.1`                                                        |
+| `deep_mto_reasoning`    | `deepseek-reasoner`    | `gpt-6-luna`                 | `maxTokens: 4096` (no `temperature` override; never return `reasoning_content` as `content`) |
+| `vision_routine`        | `gemini-2.5-flash`     | `gemini-3.8-flash`           | `maxTokens: 2500`, `temperature: 0.1`                                                        |
+| `vision_heavy_ocr`      | `gemini-3.8-flash`     | `gemini-2.5-flash`           | `maxTokens: 3000`, `temperature: 0.1`                                                        |
+| `stt_voice`             | `gapgpt/whisper-1`     | —                            | `language: "fa"`                                                                             |
+| `tts_briefing`          | `gemini-3.8-flash-tts` | —                            | `voice: "alloy"`                                                                             |
+| `semantic_embedding`    | `gemini-embedding-2`   | —                            | `dimensions: 3072`                                                                           |
+
+- **Banned Models:** `gpt-5-nano`, `typesafe/jev-1.14`, `qwen3-coder`, `deepseek-v4-flash-vision-exp`.
+- **Deterministic-Only (Never AI):** `gland_tables`, `pipe_dn_inch`, `copper_weight`, `inventory_ledger`, `mto_balance_math`.

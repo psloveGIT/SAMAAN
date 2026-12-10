@@ -1,3 +1,4 @@
+export * from './aiConfig.js';
 export type { DecimalInput, DecimalInstance } from './decimal.js';
 export {
   add,
