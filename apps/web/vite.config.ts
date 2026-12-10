@@ -2,7 +2,16 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
-const base = process.env.VITE_BASE ?? (process.env.GITHUB_ACTIONS ? '/SAMAAN/' : '/');
+function resolveBasePath(): string {
+  const raw = process.env.VITE_BASE;
+  if (raw === undefined) {
+    return process.env.GITHUB_ACTIONS ? '/SAMAAN/' : '/';
+  }
+  const trimmed = raw.trim().replace(/^\/+|\/+$/g, '');
+  return trimmed.length > 0 ? `/${trimmed}/` : '/';
+}
+
+const base = resolveBasePath();
 
 export default defineConfig({
   base,

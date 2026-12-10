@@ -125,25 +125,36 @@ test('Eye-Care overlay layers above drawers, frozen table column is opaque, and 
   await page.keyboard.press('Escape');
 
   // Verify Privacy Blur keeps input frames crisp (text-shadow blur, no filter on input box)
-  // while blurring KPI values, inner pill spans, and table cells
+  // while blurring KPI values, inner pill spans, and table cells immediately
   await page.keyboard.press('Alt+KeyH');
   await expect(page.locator('html')).toHaveAttribute('data-privacy-blur', 'true');
-  const privacyStats = await page.evaluate(() => {
-    const nodes = Array.from(document.querySelectorAll('.privacy-sensitive:not(input)'));
-    const blurredNonInputs = nodes.filter((el) =>
-      getComputedStyle(el).filter.includes('blur'),
-    ).length;
-    const mobileInput = document.querySelector('#playground-mobile');
-    const mobileStyle = mobileInput ? getComputedStyle(mobileInput) : null;
-    return {
-      blurredNonInputs,
-      inputFilter: mobileStyle?.filter ?? '',
-      inputTextShadow: mobileStyle?.textShadow ?? '',
-    };
-  });
-  expect(privacyStats.blurredNonInputs).toBeGreaterThanOrEqual(14);
-  expect(privacyStats.inputFilter).toBe('none');
-  expect(privacyStats.inputTextShadow).toContain('9px');
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const nodes = Array.from(document.querySelectorAll('.privacy-sensitive:not(input)'));
+        return nodes.filter((el) => getComputedStyle(el).filter.includes('blur(6px)')).length;
+      }),
+    )
+    .toBeGreaterThanOrEqual(14);
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const mobileInput = document.querySelector('#playground-mobile');
+        return mobileInput ? getComputedStyle(mobileInput).filter : '';
+      }),
+    )
+    .toBe('none');
+
+  await expect
+    .poll(() =>
+      page.evaluate(() => {
+        const mobileInput = document.querySelector('#playground-mobile');
+        return mobileInput ? getComputedStyle(mobileInput).textShadow : '';
+      }),
+    )
+    .toContain('9px');
 });
 
 test('Document Detail Drawer, clean quantity formatting, mobile digits, and LTR font stepper work cleanly', async ({

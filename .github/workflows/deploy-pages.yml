@@ -20,6 +20,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
@@ -32,9 +35,10 @@ jobs:
       - name: Build @samaan/web in GitHub Pages Demo Mode
         env:
           VITE_DEMO_MODE: "true"
+          VITE_BASE: ${{ steps.pages.outputs.base_path }}
         run: pnpm --filter @samaan/web build
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v3
         with:
           path: apps/web/dist
 
