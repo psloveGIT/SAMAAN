@@ -1,0 +1,76 @@
+name: SAMAAN CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  privacy-guard:
+    name: Public Repo Privacy Guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Verify zero real samples or secrets are tracked
+        run: node scripts/privacy-guard.mjs
+
+  quality:
+    name: Check, Typecheck, Test & Build
+    needs: privacy-guard
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Biome lint & format check
+        run: pnpm check
+      - name: TypeScript strict typecheck
+        run: pnpm typecheck
+      - name: Vitest unit & integration tests
+        run: pnpm test
+      - name: Build all packages & apps
+        run: pnpm build
+
+  e2e:
+    name: Playwright E2E & Zero-External-Origin Guard
+    needs: quality
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install Playwright Chromium
+        run: pnpm exec playwright install --with-deps chromium
+      - name: Run Playwright E2E suite
+        env:
+          PW_CHANNEL: chromium
+          VITE_BASE: /
+        run: pnpm test:e2e
+      - name: Upload Playwright report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7

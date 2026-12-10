@@ -1,6 +1,6 @@
 ---
-description: Enable or disable hookify rules interactively
----
+
+## description: Enable or disable hookify rules interactively
 
 Interactively enable or disable existing hookify rules.
 

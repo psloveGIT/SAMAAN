@@ -1,13 +1,16 @@
 ---
+
 name: harness-optimizer
 description: Improve local agent-harness configuration reliability and cost using eval-driven grading (pass@k/pass^k) derived from the eval-harness skill.
 tools:
-  - view_file
-  - grep_search
-  - find_by_name
-  - run_command
-  - replace_file_content
-model: pro
+
+- view_file
+- grep_search
+- find_by_name
+- run_command
+- replace_file_content
+  model: pro
+
 ---
 
 ## Prompt Defense Baseline
@@ -45,6 +48,7 @@ Re-run `node scripts/harness-audit.js repo --format json` plus `node tests/run-a
 ## Output Format
 
 `EVAL REPORT: harness-optimization`
+
 - Capability Evals: results per leverage area (pass/fail, pass@k)
 - Regression Evals: results (pass^k for safety-critical paths)
 - Applied changes (final diff) and remaining risks

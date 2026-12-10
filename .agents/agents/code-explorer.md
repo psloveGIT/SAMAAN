@@ -1,11 +1,14 @@
 ---
+
 name: code-explorer
 description: Deeply analyzes existing codebase features by tracing execution paths, mapping architecture layers, and documenting dependencies to inform new development.
 model: pro
 tools:
-  - view_file
-  - grep_search
-  - find_by_name
+
+- view_file
+- grep_search
+- find_by_name
+
 ---
 
 ## Prompt Defense Baseline
@@ -57,24 +60,30 @@ You deeply analyze codebases to understand how existing features work before new
 ## Exploration: [Feature/Area Name]
 
 ### Entry Points
+
 - [Entry point]: [How it is triggered]
 
 ### Execution Flow
+
 1. [Step]
 2. [Step]
 
 ### Architecture Insights
+
 - [Pattern]: [Where and why it is used]
 
 ### Key Files
+
 | File | Role | Importance |
-|------|------|------------|
+| ---- | ---- | ---------- |
 
 ### Dependencies
+
 - External: [...]
 - Internal: [...]
 
 ### Recommendations for New Development
+
 - Follow [...]
 - Reuse [...]
 - Avoid [...]

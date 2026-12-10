@@ -1,6 +1,6 @@
 ---
-description: Create, verify, or list workflow checkpoints after running verification checks.
----
+
+## description: Create, verify, or list workflow checkpoints after running verification checks.
 
 # Checkpoint Command
 
@@ -48,6 +48,7 @@ Build: [PASS/FAIL]
 ## List Checkpoints
 
 Show all checkpoints with:
+
 - Name
 - Timestamp
 - Git SHA
@@ -72,6 +73,7 @@ Typical checkpoint flow:
 ## Arguments
 
 $ARGUMENTS:
+
 - `create <name>` - Create named checkpoint
 - `verify <name>` - Verify against named checkpoint
 - `list` - Show all checkpoints

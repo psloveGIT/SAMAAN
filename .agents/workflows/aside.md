@@ -1,6 +1,6 @@
 ---
-description: Answer a quick side question without interrupting or losing context from the current task. Resume work automatically after answering.
----
+
+## description: Answer a quick side question without interrupting or losing context from the current task. Resume work automatically after answering.
 
 # Aside Command
 
@@ -30,6 +30,7 @@ Ask a question mid-task and get an immediate, focused answer — then continue r
 ### Step 1: Freeze the current task state
 
 Before answering anything, mentally note:
+
 - What is the active task? (what file, feature, or problem was being worked on)
 - What step was in progress at the moment `/aside` was invoked?
 - What was about to happen next?
@@ -65,6 +66,7 @@ After delivering the answer, immediately continue the active task from the exact
 
 **No question provided (`/aside` with nothing after it):**
 Respond:
+
 ```
 ASIDE: no question provided
 
@@ -75,6 +77,7 @@ What would you like to know? (ask your question and I'll answer without losing t
 
 **Question reveals a potential problem with the current task:**
 Flag it clearly before resuming:
+
 ```
 ASIDE: [answer]
 
@@ -84,6 +87,7 @@ Wait for the user's decision before resuming.
 
 **Question is actually a task redirect (not a side question):**
 If the question implies changing what is being built (e.g., `/aside actually, let's use Redis instead`), clarify:
+
 ```
 ASIDE: That sounds like a direction change, not just a side question.
 Do you want to:
@@ -97,6 +101,7 @@ Answer from the live context. If the file was read earlier in the session, refer
 
 **No active task (nothing in progress when `/aside` is invoked):**
 Still use the standard wrapper so the response shape stays consistent:
+
 ```
 ASIDE: [restate the question briefly]
 
@@ -107,6 +112,7 @@ ASIDE: [restate the question briefly]
 
 **Question requires a long answer:**
 Give the essential answer concisely, then offer:
+
 ```
 That's the short version. Want a deeper explanation after we finish [current task]?
 ```
@@ -116,6 +122,7 @@ Answer each one in sequence. After the last answer, resume the main task. Do not
 
 **Aside answer implies a code change is needed:**
 Note the change needed but do not make it during the aside:
+
 ```
 ASIDE: [answer]
 

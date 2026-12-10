@@ -1,4 +1,5 @@
 ---
+
 name: evolve
 description: Analyze instincts and suggest or generate evolved structures
 command: true
@@ -21,6 +22,7 @@ python3 ~/.claude/skills/continuous-learning-v2/scripts/instinct-cli.py evolve [
 ```
 
 Analyzes instincts and clusters related ones into higher-level structures:
+
 - **Commands**: When instincts describe user-invoked actions
 - **Skills**: When instincts describe auto-triggered behaviors
 - **Agents**: When instincts describe complex, multi-step processes
@@ -35,12 +37,15 @@ Analyzes instincts and clusters related ones into higher-level structures:
 ## Evolution Rules
 
 ### → Command (User-Invoked)
+
 When instincts describe actions a user would explicitly request:
+
 - Multiple instincts about "when user asks to..."
 - Instincts with triggers like "when creating a new X"
 - Instincts that follow a repeatable sequence
 
 Example:
+
 - `new-table-step1`: "when adding a database table, create migration"
 - `new-table-step2`: "when adding a database table, update schema"
 - `new-table-step3`: "when adding a database table, regenerate types"
@@ -48,12 +53,15 @@ Example:
 → Creates: **new-table** command
 
 ### → Skill (Auto-Triggered)
+
 When instincts describe behaviors that should happen automatically:
+
 - Pattern-matching triggers
 - Error handling responses
 - Code style enforcement
 
 Example:
+
 - `prefer-functional`: "when writing functions, prefer functional style"
 - `use-immutable`: "when modifying state, use immutable patterns"
 - `avoid-classes`: "when designing modules, avoid class-based design"
@@ -61,12 +69,15 @@ Example:
 → Creates: `functional-patterns` skill
 
 ### → Agent (Needs Depth/Isolation)
+
 When instincts describe complex, multi-step processes that benefit from isolation:
+
 - Debugging workflows
 - Refactoring sequences
 - Research tasks
 
 Example:
+
 - `debug-step1`: "when debugging, first check logs"
 - `debug-step2`: "when debugging, isolate the failing component"
 - `debug-step3`: "when debugging, create minimal reproduction"
@@ -124,15 +135,19 @@ High confidence instincts (>=80%): 5
 ## Generated File Format
 
 ### Command
+
 ```markdown
 ---
+
 name: new-table
 description: Create a new database table with migration, schema update, and type generation
 command: /new-table
 evolved_from:
-  - new-table-migration
-  - update-schema
-  - regenerate-types
+
+- new-table-migration
+- update-schema
+- regenerate-types
+
 ---
 
 # New Table Command
@@ -140,19 +155,24 @@ evolved_from:
 [Generated content based on clustered instincts]
 
 ## Steps
+
 1. ...
 2. ...
 ```
 
 ### Skill
+
 ```markdown
 ---
+
 name: functional-patterns
 description: Enforce functional programming patterns
 evolved_from:
-  - prefer-functional
-  - use-immutable
-  - avoid-classes
+
+- prefer-functional
+- use-immutable
+- avoid-classes
+
 ---
 
 # Functional Patterns Skill
@@ -161,15 +181,19 @@ evolved_from:
 ```
 
 ### Agent
+
 ```markdown
 ---
+
 name: debugger
 description: Systematic debugging agent
 model: sonnet
 evolved_from:
-  - debug-check-logs
-  - debug-isolate
-  - debug-reproduce
+
+- debug-check-logs
+- debug-isolate
+- debug-reproduce
+
 ---
 
 # Debugger Agent

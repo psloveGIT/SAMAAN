@@ -1,6 +1,6 @@
 ---
-description: Claim an epic issue, stamp coordination state, and sync local ownership.
----
+
+## description: Claim an epic issue, stamp coordination state, and sync local ownership.
 
 # /epic-claim
 

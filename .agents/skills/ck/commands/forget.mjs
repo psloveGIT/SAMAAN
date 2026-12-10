@@ -13,7 +13,7 @@
 
 import { rmSync } from 'fs';
 import { resolve } from 'path';
-import { resolveContext, readProjects, writeProjects, CONTEXTS_DIR } from './shared.mjs';
+import { CONTEXTS_DIR, readProjects, resolveContext, writeProjects } from './shared.mjs';
 
 const arg = process.argv[2];
 const cwd = process.env.PWD || process.cwd();

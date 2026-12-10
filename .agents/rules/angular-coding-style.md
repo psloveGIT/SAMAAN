@@ -1,14 +1,18 @@
 ---
+
 paths:
-  - "**/*.component.ts"
-  - "**/*.component.html"
-  - "**/*.service.ts"
-  - "**/*.directive.ts"
-  - "**/*.pipe.ts"
-  - "**/*.guard.ts"
-  - "**/*.resolver.ts"
-  - "**/*.module.ts"
+
+- "**/*.component.ts"
+- "**/*.component.html"
+- "**/*.service.ts"
+- "**/*.directive.ts"
+- "**/*.pipe.ts"
+- "**/*.guard.ts"
+- "**/*.resolver.ts"
+- "**/*.module.ts"
+
 ---
+
 # Angular Coding Style
 
 > This file extends [common/coding-style.md](common-coding-style.md) with Angular specific content.
@@ -103,7 +107,7 @@ Use `resource()` to fetch async data reactively without manual subscriptions:
 ```typescript
 userResource = resource({
   request: () => ({ id: this.userId() }),
-  loader: ({ request }) => fetch(`/api/users/${request.id}`).then(r => r.json()),
+  loader: ({ request }) => fetch(`/api/users/${request.id}`).then((r) => r.json()),
 });
 
 // Access: userResource.value(), userResource.isLoading(), userResource.error()
@@ -118,7 +122,9 @@ Use `effect()` only for side effects that must react to signal changes (logging,
 effect(() => console.log('User changed:', this.user()));
 
 // WRONG: Use computed instead
-effect(() => { this.fullName.set(`${this.first()} ${this.last()}`); });
+effect(() => {
+  this.fullName.set(`${this.first()} ${this.last()}`);
+});
 ```
 
 ## Templates

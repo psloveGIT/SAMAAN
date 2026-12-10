@@ -1,6 +1,6 @@
 ---
-description: Extract reusable patterns from the current session and save them as candidate skills or guidance. Use to review a session on demand and persist an approved skill file; continuous-learning-v2 is a separate, configurable Stop/PreToolUse/PostToolUse hook-observation and instinct-evolution system (background observer disabled by default) and is not an automatic equivalent of this command.
----
+
+## description: Extract reusable patterns from the current session and save them as candidate skills or guidance. Use to review a session on demand and persist an approved skill file; continuous-learning-v2 is a separate, configurable Stop/PreToolUse/PostToolUse hook-observation and instinct-evolution system (background observer disabled by default) and is not an automatic equivalent of this command.
 
 # /learn - Extract Reusable Patterns
 
@@ -54,10 +54,11 @@ Before writing, apply these guarded-write requirements:
 
 ```markdown
 ---
+
 name: pattern-name
 description: "Use when <observable trigger condition> — <one-line summary of the pattern>"
 metadata:
-  origin: auto-extracted
+origin: auto-extracted
 ---
 
 # [Descriptive Pattern Name]
@@ -66,15 +67,19 @@ metadata:
 **Context:** [Brief description of when this applies]
 
 ## Problem
+
 [What problem this solves - be specific]
 
 ## Solution
+
 [The pattern/technique/workaround]
 
 ## Example
+
 [Code example if applicable]
 
 ## When to Use
+
 [Trigger conditions - what should activate this skill]
 ```
 

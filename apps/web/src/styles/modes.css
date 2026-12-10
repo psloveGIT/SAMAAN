@@ -1,0 +1,183 @@
+/* ==========================================================================
+   SAMAAN v6.2 — Universal Comfort, Field & Accessibility Modes
+   Active cleanly across ALL 4 Liquid Glass themes.
+   ========================================================================== */
+
+/* 1-Click Disable Glass Mode (For low-end 4 GB RAM site PCs) */
+html[data-glass="off"] {
+  --glass-strength: 0;
+}
+
+html[data-glass="off"] .glass,
+html[data-glass="off"] .glass-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: rgb(var(--surface-rgb));
+}
+
+html[data-glass="off"] .app-canvas::before,
+html[data-glass="off"] .halo-top::before,
+html[data-glass="off"] .halo-top::after {
+  display: none;
+}
+
+/* Outdoor Sunlight High-Contrast Mode (WCAG AAA, overrides ANY theme) */
+html[data-sunlight="on"] {
+  color-scheme: light;
+  --canvas-rgb: 255 255 255;
+  --surface-rgb: 255 255 255;
+  --zebra-solid-rgb: 242 242 242;
+  --inset-rgb: 245 245 245;
+  --text-rgb: 0 0 0;
+  --text-muted-rgb: 30 30 30;
+  --halo-1-rgb: 15 23 84;
+  --halo-2-rgb: 15 23 84;
+  --accent-rgb: 15 23 84;
+  --accent-fg-rgb: 255 255 255;
+  --specular-rgb: 255 255 255;
+  --border-rgb: 0 0 0;
+  --gridline-rgb: 0 0 0;
+  --gridline-alpha: 0.85;
+  --shadow-rgb: 0 0 0;
+  --backdrop-rgb: 0 0 0;
+  --backdrop-alpha: 0.22;
+  --drawer-alpha: 1;
+  --checkbox-border-rgb: 0 0 0;
+  --checkbox-border-alpha: 1;
+  --checkbox-bg-rgb: 255 255 255;
+  --checkbox-bg-alpha: 1;
+  --border-alpha: 1;
+  --border-w: 2px;
+  --glass-strength: 0;
+  --halo-bg-opacity: 0;
+  --halo-top-opacity: 0;
+  --status-success-rgb: 0 100 0;
+  --status-warning-rgb: 107 62 0;
+  --status-danger-rgb: 139 0 0;
+  --status-info-rgb: 15 23 84;
+}
+
+html[data-sunlight="on"] body {
+  font-weight: 600;
+}
+
+html[data-sunlight="on"] .glass,
+html[data-sunlight="on"] .glass-panel {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background-color: #ffffff;
+  box-shadow: none;
+}
+
+html[data-sunlight="on"] .app-canvas::before,
+html[data-sunlight="on"] .halo-top::before,
+html[data-sunlight="on"] .halo-top::after {
+  display: none;
+}
+
+html[data-sunlight="on"] .surface-inset {
+  background-color: #f7f7f7;
+  border: 2px solid #000000;
+}
+
+/* Guarantee pure #FFFFFF bold text + icons on solid #0F1754 active items in Sunlight AAA */
+html[data-sunlight="on"] .nav-item-active {
+  background-color: #0f1754;
+  color: #ffffff;
+  border: 2px solid #000000;
+}
+
+html[data-sunlight="on"] .nav-item-active,
+html[data-sunlight="on"] .nav-item-active span,
+html[data-sunlight="on"] .nav-item-active svg {
+  color: #ffffff !important;
+}
+
+/* Uniform crisp 1.5px #0F1754 borders on inactive TopBar utility buttons in Sunlight AAA */
+html[data-sunlight="on"] .topbar-util-btn:not(:disabled),
+html[data-sunlight="on"] .topbar-status-pill {
+  border: 1.5px solid #0f1754;
+}
+
+html[data-sunlight="on"] .topbar-util-btn:disabled {
+  border: 1.5px solid #737373;
+  opacity: 0.45;
+}
+
+/* Crisp high-contrast borders on StatusBadge & CodePill in Sunlight AAA */
+html[data-sunlight="on"] .samaan-code-pill {
+  border: 1.5px solid #0f1754;
+  background-color: #f5f5f5;
+  color: #000000;
+}
+
+html[data-sunlight="on"] .samaan-status-badge {
+  border-width: 1.5px;
+  border-color: currentColor;
+  background-color: #ffffff;
+}
+
+/* Eye-Care Blue-Light Warm Filter Overlay (Topmost layer over drawers, modals & popovers) */
+.eyecare-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 99999;
+  pointer-events: none;
+  background-color: rgb(255 174 66);
+  mix-blend-mode: multiply;
+  opacity: var(--eyecare-opacity, 0);
+  transition: opacity 200ms ease-out;
+}
+
+/* Privacy Blur Curtain (Alt+H) — Blurs sensitive text cleanly without melting input/pill borders */
+html[data-privacy="on"] [data-sensitive]:not(input):not(textarea),
+html[data-privacy-blur="true"] .privacy-sensitive:not(input):not(textarea) {
+  filter: blur(6px);
+  user-select: none;
+  transition: filter 150ms ease;
+}
+
+html[data-privacy="on"] input[data-sensitive],
+html[data-privacy-blur="true"] input.privacy-sensitive,
+html[data-privacy="on"] textarea[data-sensitive],
+html[data-privacy-blur="true"] textarea.privacy-sensitive {
+  color: transparent !important;
+  text-shadow: 0 0 9px rgb(var(--text-rgb)) !important;
+  caret-color: transparent;
+  user-select: none;
+  transition: text-shadow 150ms ease, color 150ms ease;
+}
+
+html[data-sunlight="on"][data-privacy="on"] input[data-sensitive],
+html[data-sunlight="on"][data-privacy-blur="true"] input.privacy-sensitive {
+  color: transparent !important;
+  text-shadow: 0 0 10px #000000 !important;
+}
+
+/* Layout Density Modes — Live ergonomic spacing across table, cards, sidebar & controls */
+html[data-density="compact"] {
+  --row-h: 36px;
+  --control-h: 32px;
+  --density-card-pad: 0.65rem;
+  --density-nav-py: 0.25rem;
+  --density-cell-py: 0.1rem;
+  --density-gap: 0.55rem;
+}
+
+html[data-density="standard"] {
+  --row-h: 48px;
+  --control-h: 38px;
+  --density-card-pad: 1rem;
+  --density-nav-py: 0.45rem;
+  --density-cell-py: 0.45rem;
+  --density-gap: 0.85rem;
+}
+
+html[data-density="touch"] {
+  --row-h: 60px;
+  --control-h: 46px;
+  --density-card-pad: 1.35rem;
+  --density-nav-py: 0.72rem;
+  --density-cell-py: 0.7rem;
+  --density-gap: 1.15rem;
+}

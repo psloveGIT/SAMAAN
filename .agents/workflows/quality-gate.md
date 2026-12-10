@@ -1,6 +1,6 @@
 ---
-description: Run the ECC formatter quality gate for a single file and report remediation steps.
----
+
+## description: Run the ECC formatter quality gate for a single file and report remediation steps.
 
 # Quality Gate Command
 

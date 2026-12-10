@@ -118,6 +118,7 @@ To add support for a new language (e.g., `rust/`):
    - `hooks.md` — PostToolUse hooks for formatters, linters, type checkers
    - `security.md` — secret management, security scanning tools
 3. Each file should start with:
+
    ```
    > This file extends [common/xxx.md](../common/xxx.md) with <Language> specific content.
    ```

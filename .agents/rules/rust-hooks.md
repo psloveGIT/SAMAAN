@@ -1,8 +1,12 @@
 ---
+
 paths:
-  - "**/*.rs"
-  - "**/Cargo.toml"
+
+- "**/*.rs"
+- "**/Cargo.toml"
+
 ---
+
 # Rust Hooks
 
 > This file extends [common/hooks.md](common-hooks.md) with Rust-specific content.

@@ -1,0 +1,258 @@
+import { toExcelSafeTsv } from '@samaan/shared';
+import { useVirtualizer } from '@tanstack/react-virtual';
+import { Copy } from 'lucide-react';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
+import { AppButton } from './AppButton';
+
+export interface DataTableColumn<T> {
+  key: string;
+  header: string;
+  cell: (row: T) => ReactNode;
+  exportValue?: (row: T) => string;
+  align?: 'start' | 'center' | 'end';
+  sensitive?: boolean;
+  frozen?: boolean;
+  widthPx?: number;
+  widthClass?: string;
+}
+
+export interface DataTableProps<T> {
+  rows: readonly T[];
+  getRowId: (row: T) => string;
+  columns: readonly DataTableColumn<T>[];
+  title?: string;
+  subtitle?: string;
+  heightClass?: string;
+  headerActions?: ReactNode;
+}
+
+const DENSITY_ROW_HEIGHT = {
+  compact: 36,
+  standard: 48,
+  touch: 60,
+} as const;
+
+export function DataTable<T>({
+  rows,
+  getRowId,
+  columns,
+  title,
+  subtitle,
+  heightClass = 'h-[440px]',
+  headerActions,
+}: DataTableProps<T>) {
+  const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const { num } = useFormat();
+  const scrollParentRef = useRef<HTMLDivElement>(null);
+  const [copied, setCopied] = useState(false);
+  const [hasTrailingOverflow, setHasTrailingOverflow] = useState(false);
+
+  const rowHeight = DENSITY_ROW_HEIGHT[prefs.density];
+  const virtualizer = useVirtualizer({
+    count: rows.length,
+    getScrollElement: () => scrollParentRef.current,
+    estimateSize: () => rowHeight,
+    overscan: 8,
+  });
+
+  useEffect(() => {
+    if (rowHeight > 0) {
+      virtualizer.measure();
+    }
+  }, [rowHeight, virtualizer]);
+
+  const totalMinWidth = columns.reduce((acc, col) => acc + (col.widthPx ?? 130), 0);
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const paddingTop = virtualItems.length > 0 ? (virtualItems[0]?.start ?? 0) : 0;
+  const lastItem = virtualItems[virtualItems.length - 1];
+  const paddingBottom =
+    virtualItems.length > 0 && lastItem ? virtualizer.getTotalSize() - lastItem.end : 0;
+
+  useEffect(() => {
+    const el = scrollParentRef.current;
+    if (!el) return undefined;
+
+    const updateOverflow = () => {
+      const maxScroll = Math.max(el.scrollWidth, totalMinWidth) - el.clientWidth;
+      if (maxScroll <= 2) {
+        setHasTrailingOverflow(false);
+        return;
+      }
+      // In LTR scrollLeft goes 0 -> +maxScroll; in Chromium RTL scrollLeft goes 0 -> -maxScroll
+      const remaining = maxScroll - Math.abs(el.scrollLeft);
+      setHasTrailingOverflow(remaining > 4);
+    };
+
+    updateOverflow();
+    el.addEventListener('scroll', updateOverflow, { passive: true });
+    window.addEventListener('resize', updateOverflow, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', updateOverflow);
+      window.removeEventListener('resize', updateOverflow);
+    };
+  }, [totalMinWidth]);
+
+  const handleCopyExcel = async () => {
+    const headerRow = columns.map((col) => col.header);
+    const dataRows = rows.map((row) =>
+      columns.map((col) => (col.exportValue ? col.exportValue(row) : '')),
+    );
+    const tsv = toExcelSafeTsv([headerRow, ...dataRows]);
+    try {
+      await navigator.clipboard.writeText(tsv);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      // Clipboard may be unavailable in non-secure contexts
+    }
+  };
+
+  const gridCellClass = prefs.tableGridlines ? 'samaan-gridline-cell' : '';
+  const gridRowClass = prefs.tableGridlines ? 'samaan-gridline-row' : 'border-b border-line/45';
+
+  return (
+    <section
+      data-testid="data-table-section"
+      data-density={prefs.density}
+      className="glass halo-top overflow-hidden rounded-2xl"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-line px-4 py-3">
+        <div className="min-w-0">
+          {title ? <h3 className="text-base font-bold text-fg">{title}</h3> : null}
+          {subtitle ? <p className="mt-0.5 text-xs text-muted">{subtitle}</p> : null}
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            data-testid="table-rows-pill"
+            className="surface-inset inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium tabular-nums text-muted"
+          >
+            <span>{`${t('common.rowsCount')}:`}</span>
+            <strong className="text-fg">{num(rows.length)}</strong>
+          </span>
+          {prefs.excelSafeCopy ? (
+            <AppButton
+              variant="secondary"
+              size="sm"
+              onClick={() => void handleCopyExcel()}
+              icon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+            >
+              {copied ? t('common.copied') : t('common.copyExcel')}
+            </AppButton>
+          ) : null}
+          {headerActions}
+        </div>
+      </div>
+
+      <div className="relative">
+        <div
+          ref={scrollParentRef}
+          style={{ scrollbarGutter: 'stable' }}
+          className={`samaan-scroll-contain ${heightClass} overflow-auto pb-3.5 pe-2`}
+        >
+          <table
+            style={{ minWidth: `${totalMinWidth}px` }}
+            className="w-full table-fixed border-collapse border-b border-line/60 text-sm"
+          >
+            <colgroup>
+              {columns.map((col) => (
+                <col key={col.key} style={{ width: `${col.widthPx ?? 130}px` }} />
+              ))}
+            </colgroup>
+
+            <thead className="table-header-opaque sticky top-0 z-30 border-b-2 border-line">
+              <tr>
+                {columns.map((col) => {
+                  const alignClass =
+                    col.align === 'center'
+                      ? 'text-center'
+                      : col.align === 'end'
+                        ? 'text-end'
+                        : 'text-start';
+                  const frozenClass = col.frozen
+                    ? 'table-header-opaque table-sticky-shadow sticky start-0 z-40 border-e border-line'
+                    : '';
+                  return (
+                    <th
+                      key={col.key}
+                      scope="col"
+                      className={`whitespace-nowrap px-3.5 py-2.5 text-xs font-bold text-muted ${alignClass} ${frozenClass} ${gridCellClass} ${col.widthClass ?? ''}`.trim()}
+                    >
+                      {col.header}
+                    </th>
+                  );
+                })}
+              </tr>
+            </thead>
+
+            <tbody>
+              {paddingTop > 0 ? (
+                <tr>
+                  <td colSpan={columns.length} style={{ height: `${paddingTop}px`, padding: 0 }} />
+                </tr>
+              ) : null}
+
+              {virtualItems.map((virtualRow) => {
+                const row = rows[virtualRow.index];
+                if (!row) return null;
+                const isZebra = prefs.zebra && virtualRow.index % 2 === 1;
+                return (
+                  <tr
+                    key={getRowId(row)}
+                    style={{ height: `${rowHeight}px` }}
+                    className={`samaan-row-hover transition-colors duration-150 ease-out ${gridRowClass} ${isZebra ? 'samaan-zebra-row' : ''}`}
+                  >
+                    {columns.map((col) => {
+                      const alignClass =
+                        col.align === 'center'
+                          ? 'text-center'
+                          : col.align === 'end'
+                            ? 'text-end'
+                            : 'text-start';
+                      const frozenClass = col.frozen
+                        ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow sticky start-0 z-20 border-e border-line`
+                        : '';
+                      return (
+                        <td
+                          key={col.key}
+                          className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass}`.trim()}
+                        >
+                          {col.sensitive ? (
+                            <div data-sensitive="true" className="privacy-sensitive min-w-0">
+                              {col.cell(row)}
+                            </div>
+                          ) : (
+                            col.cell(row)
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+
+              {paddingBottom > 0 ? (
+                <tr>
+                  <td
+                    colSpan={columns.length}
+                    style={{ height: `${paddingBottom}px`, padding: 0 }}
+                  />
+                </tr>
+              ) : null}
+            </tbody>
+          </table>
+        </div>
+        {hasTrailingOverflow ? (
+          <div
+            aria-hidden="true"
+            className="table-scroll-fade-trail pointer-events-none absolute inset-y-0 end-2 z-20 w-7"
+          />
+        ) : null}
+      </div>
+    </section>
+  );
+}

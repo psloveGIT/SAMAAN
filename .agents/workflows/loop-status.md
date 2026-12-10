@@ -1,6 +1,6 @@
 ---
-description: Inspect active loop state, progress, failure signals, and recommended intervention.
----
+
+## description: Inspect active loop state, progress, failure signals, and recommended intervention.
 
 # Loop Status Command
 
@@ -74,4 +74,5 @@ timeout Claude Code runtime tool calls.
 ## Arguments
 
 $ARGUMENTS:
+
 - `--watch` optional

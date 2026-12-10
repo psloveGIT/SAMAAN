@@ -1,6 +1,6 @@
 ---
-description: Enforce TDD workflow for React. Write React Testing Library tests first (behavior-focused, accessibility-first), then implement components. Detects Vitest or Jest and verifies coverage targets.
----
+
+## description: Enforce TDD workflow for React. Write React Testing Library tests first (behavior-focused, accessibility-first), then implement components. Detects Vitest or Jest and verifies coverage targets.
 
 # React TDD Command
 
@@ -185,17 +185,17 @@ Use `getByRole`, `getByLabelText`, `getByText`. Avoid `container.querySelector` 
 
 ```tsx
 const user = userEvent.setup();
-await user.click(screen.getByRole("button", { name: /save/i }));
+await user.click(screen.getByRole('button', { name: /save/i }));
 ```
 
 ### MSW for network
 
 ```tsx
-beforeAll(() => server.listen({ onUnhandledRequest: "error" }));
+beforeAll(() => server.listen({ onUnhandledRequest: 'error' }));
 afterEach(() => server.resetHandlers());
 afterAll(() => server.close());
 
-server.use(http.post("/api/users", () => HttpResponse.json({ id: "1" }, { status: 201 })));
+server.use(http.post('/api/users', () => HttpResponse.json({ id: '1' }, { status: 201 })));
 ```
 
 ### Custom hooks
@@ -209,19 +209,19 @@ expect(result.current.count).toBe(1);
 ### Accessibility
 
 ```tsx
-import { axe } from "vitest-axe";
+import { axe } from 'vitest-axe';
 expect(await axe(container)).toHaveNoViolations();
 ```
 
 ## Coverage Targets
 
-| Layer | Target |
-|---|---|
-| Pure utilities | >=90% |
-| Custom hooks | >=85% |
-| Presentational components | >=80% |
-| Container components | >=70% |
-| Pages | E2E covered separately |
+| Layer                     | Target                 |
+| ------------------------- | ---------------------- |
+| Pure utilities            | >=90%                  |
+| Custom hooks              | >=85%                  |
+| Presentational components | >=80%                  |
+| Container components      | >=70%                  |
+| Pages                     | E2E covered separately |
 
 Configure in `vitest.config.ts` / `jest.config.js` to enforce thresholds in CI.
 

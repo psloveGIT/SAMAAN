@@ -1,6 +1,6 @@
 ---
-description: Publish a validated epic update back to the issue and local cache.
----
+
+## description: Publish a validated epic update back to the issue and local cache.
 
 # /epic-publish
 

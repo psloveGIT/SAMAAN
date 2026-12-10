@@ -1,6 +1,6 @@
 ---
-trigger: always_on
----
+
+## trigger: always_on
 
 # SAMAAN v6.2 — Permanent Unified Design System Law
 

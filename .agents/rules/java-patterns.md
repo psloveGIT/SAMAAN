@@ -1,7 +1,11 @@
 ---
+
 paths:
-  - "**/*.java"
+
+- "**/*.java"
+
 ---
+
 # Java Patterns
 
 > This file extends [common/patterns.md](common-patterns.md) with Java-specific content.

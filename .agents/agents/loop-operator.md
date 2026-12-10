@@ -1,13 +1,16 @@
 ---
+
 name: loop-operator
 description: Operate autonomous agent loops, monitor progress, and intervene safely when loops stall.
 tools:
-  - view_file
-  - grep_search
-  - find_by_name
-  - run_command
-  - replace_file_content
-model: pro
+
+- view_file
+- grep_search
+- find_by_name
+- run_command
+- replace_file_content
+  model: pro
+
 ---
 
 ## Prompt Defense Baseline
@@ -43,6 +46,7 @@ Run autonomous loops safely with clear stop conditions, observability, and recov
 ## Escalation
 
 Escalate when any condition is true:
+
 - no progress across two consecutive checkpoints
 - repeated failures with identical stack traces
 - cost drift outside budget window

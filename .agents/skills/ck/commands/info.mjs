@@ -8,7 +8,7 @@
  * exit 0: success  exit 1: not found
  */
 
-import { resolveContext, renderInfoBlock } from './shared.mjs';
+import { renderInfoBlock, resolveContext } from './shared.mjs';
 
 const arg = process.argv[2];
 const cwd = process.env.PWD || process.cwd();

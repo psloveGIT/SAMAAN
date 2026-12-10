@@ -1,6 +1,6 @@
 ---
-description: Break an epic into task children without creating task branches.
----
+
+## description: Break an epic into task children without creating task branches.
 
 # /epic-decompose
 

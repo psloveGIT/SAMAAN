@@ -2,6 +2,7 @@
 
 **SAMAAN (سمان — سامانه مدیریت انبارهای نیروگاهی)** is an offline-first, 100% modular,
 multi-project Power-Plant Site Warehouse Management System (PWA + API + PostgreSQL).
+
 - **Creator & Product Owner:** Arash Zoghi (آرش ذوقی — کارشناس انبار تجهیزات)
 - **First Active Employer / Project:** MAPNA MD1 (شرکت احداث و توسعه نیروگاه‌های مپنا – توسعه یک) → Neka Combined Cycle Power Plant (`NK`)
 - **Repository:** `https://github.com/psloveGIT/SAMAAN` (Public repo — STRICT zero-real-data policy)
@@ -13,7 +14,9 @@ or copy-paste commands for `cmd.exe`. Never ask him to manually edit code or con
 ---
 
 ## Mandatory Read Order (Source of Truth)
+
 Before planning or editing any code, read in this order:
+
 1. `docs/01-product.md`
 2. `docs/02-architecture.md`
 3. `docs/03-domain-model.md`
@@ -34,14 +37,17 @@ If code and docs disagree, **docs win**. If docs appear inconsistent, log a prop
 ---
 
 ## Windows Environment Guard (CRITICAL)
+
 - On the owner's Windows workstation, **64-bit Windows PowerShell is blocked by Group Policy**.
 - `cmd.exe` and `Windows PowerShell (x86)` work; Node.js `v26.x` and `pnpm v12.x` are installed.
 - **NEVER rely on 64-bit PowerShell scripts or `.ps1` hooks.** Use cross-platform Node scripts or `cmd.exe` commands (`pnpm typecheck`, `pnpm check`, `pnpm test`, `pnpm build`).
-- If terminal execution is restricted in the IDE, write and statically verify all code carefully and provide the owner exact `cmd.exe` verification commands to run inside `D:\SAMAAN-v6`.
+- **To verify code on this PC, both Opus and Neon MUST call the `run_samaan_check` MCP tool (`scripts/samaan-checks-mcp.mjs`) instead of the blocked built-in shell.**
+- If the `run_samaan_check` MCP server is unavailable in a session, write and statically verify all code carefully and provide the owner exact `cmd.exe` verification commands to run inside `D:\SAMAAN-v6`.
 
 ---
 
 ## Golden Engineering Rules (Non-Negotiable)
+
 1. **100% Zero-Coupling Modularity:** Nothing plant-specific in core code. Employers, projects,
    units (Gas/Steam/BOP), parties, warehouses, locations, numbering patterns, form templates,
    signers, checklists, thermal/A4 label layouts, posting rules, optional pre-entry forms
@@ -81,18 +87,21 @@ If code and docs disagree, **docs win**. If docs appear inconsistent, log a prop
 
 ---
 
-## Single-Folder 3-Role Workflow (Antigravity)
-Work in ONE repository folder (`D:\SAMAAN-v6`) on branch `main` (no dual-branch friction):
+## Single-Folder 2-Model Workflow (Antigravity)
 
-| Role | Model / Tool | Responsibility |
-|---|---|---|
-| **1. Builder (کدنویس)** | `Orchestrator — Claude Opus 5.5 High` (or `Claude Sonnet 5.5` for light tasks) | Plans and implements each phase cleanly against `docs/` and `.agents/rules/`. |
-| **2. Auditor (ممیز)** | `Gemini 4 Neon` (fresh chat) | Independently audits code diffs against `docs/`, security, zero-coupling modularity, RTL/BiDi, and 4-theme parity. Lists concrete findings without bias. |
-| **3. Tester (تست‌کننده)** | Independent test session + `Vitest` + `Playwright` (`cmd.exe` / Playwright MCP) | Writes and executes unit, integration, and E2E browser tests (including zero-external-origin network check) based on acceptance criteria. |
+Work in ONE repository folder (`D:\SAMAAN-v6`) on branch `main` using strictly **two AI models**:
+
+| Model               | Ownership & Responsibility                                                                                                                                                                                                                               |
+| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Claude Opus 5.5** | Core architecture, backend (`apps/api`), PostgreSQL/PGlite schema & append-only ledger (`stock_moves`), `packages/shared` domain contract & business logic, legacy Excel importer (`packages/importer`), and official QA form engine (`packages/forms`). |
+| **Gemini 4 Neon**   | All frontend UI/UX (`apps/web`), 4-theme Equalized Liquid Glass design system, RTL/BiDi craft, responsive mobile/desktop polish, **AND** independent end-of-phase code, security, modularity & RTL auditing.                                             |
+
+_Automated Quality Verification:_ Both models keep `Vitest` unit/integration tests and `Playwright` E2E tests (including zero-external-origin network check) green via `cmd.exe` before any phase stop point.
 
 ---
 
 ## Working Loop & Definition of Done
+
 1. Restate the task in 2–3 simple Persian lines.
 2. Outline a short plan (files, schema/API/UI changes, tests).
 3. Implement cleanly using shared UI primitives and strict TypeScript.
@@ -101,7 +110,8 @@ Work in ONE repository folder (`D:\SAMAAN-v6`) on branch `main` (no dual-branch 
 6. Report to the owner in Persian: what was built, exact `cmd.exe` commands to verify, and what to check in browser.
 
 ## Stop Points (Mandatory Wait for Owner Approval)
-- End of every Phase (0 through 8) after Builder + Auditor + Tester gates pass.
+
+- End of every Phase (0 through 8) after Opus + Gemini implementation, independent audit, and automated test gates pass.
 - Before any destructive DB/Git action.
 - After writing `docs/legacy-mapping.md` (Phase 2).
 - After generating placeholdered form templates (Phase 5).

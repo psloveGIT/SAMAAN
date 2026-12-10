@@ -8,7 +8,7 @@
  * exit 0: success  exit 1: no projects
  */
 
-import { readProjects, loadContext, today, renderListTable } from './shared.mjs';
+import { loadContext, readProjects, renderListTable, today } from './shared.mjs';
 
 const cwd = process.env.PWD || process.cwd();
 const projects = readProjects();

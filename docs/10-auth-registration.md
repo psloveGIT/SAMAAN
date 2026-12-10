@@ -1,18 +1,21 @@
 # 10 — Authentication, Sessions & Registration (v6.2)
 
 ## Principles
+
 - Anyone may register, but a pending user receives **zero project data** until approved (or registered via a valid auto-approve invite).
 - **Owner Account:** Never created through UI; provisioned strictly via server CLI (`pnpm samaan:create-owner`). Recovery: `pnpm samaan:reset-owner`.
 - **Zero Third-Party Auth/Captcha:** All authentication, honeypots, and math/visual captchas run 100% on our own server.
 - All auth events write to `auth_events` and mirror to `audit_log`.
 
 ## Registration Modes (`registration.mode` per project)
+
 - `open_with_approval` (default for NK): Project visible in sign-up form; awaits approval.
 - `invite_only`: Project hidden; requires valid invite code/link.
 - `closed`: No new sign-ups.
-Global switch `registration.enabled` (default `true`).
+  Global switch `registration.enabled` (default `true`).
 
 ## Sign-Up Form (`/register`, Single Screen, RTL)
+
 - Full name (FA required, EN optional)
 - Iranian Mobile `09XXXXXXXXX` (required, unique, Persian digits normalized)
 - Email (optional, unique if provided):
@@ -26,16 +29,19 @@ Global switch `registration.enabled` (default `true`).
 - Local bundled captcha + Terms checkbox
 
 ## Anti-Abuse & Verification Channel (`auth.verification`)
+
 - Rate limits: 5 sign-ups/hour per IP; 3/day per mobile; 10 OTP sends/day per target; hidden honeypot; hashed OTPs & invite codes; constant-time comparisons.
 - Verification modes: `none` (default — approval is verification), `sms_otp` (pluggable Iranian gateway in `.env`), `email_otp` (SMTP).
 
 ## Account & Membership Lifecycle
+
 - `users.status`: `pending_verification → pending_approval → active | rejected | suspended`
 - `project_memberships.status`: `pending | active | rejected | suspended | expired` (optional `expires_at` for temporary staff; nightly auto-expire).
 - Pending users see only «در انتظار تأیید», profile edit, cancel request, and logout. Sync endpoint returns empty for them.
 - **Separated Staff:** Users are suspended/deactivated (never hard-deleted) so historical audit trails and open tasks remain intact and reassignable.
 
 ## Single-Session Policy & Offline Unlock (Restored v5.4 Rules)
+
 1. **Single Concurrent Session Default (`users.allow_multi_session = false`):**
    - By default, each user can hold **only 1 active session/device at a time**.
    - Logging in from a second device warns the user and atomically revokes the previous session (unless the Owner explicitly enabled `allow_multi_session = true` for that user in Admin).
@@ -54,9 +60,11 @@ Global switch `registration.enabled` (default `true`).
    - Remote device revocation wipes local IndexedDB cache on next contact.
 
 ## Password Reset
+
 - If OTP channel active: OTP to verified mobile/email.
 - Otherwise: «درخواست بازنشانی رمز» → approver generates one-time 8-char reset code valid 24h (shown once).
 - Any reset immediately revokes all active sessions and device PINs.
 
 ## Required Automated Security Tests
+
 Sign-up → pending → approve → sync; pending user blocked from pull/commands; `@mapnagroup.com` badge & disposable domain rejection; invite expiry/max-uses/revoke; single-session enforcement & owner multi-session override; role-escalation rejected; rate-limits & lockout; reset revokes sessions; Persian-digit mobile normalization.

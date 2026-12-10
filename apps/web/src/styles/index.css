@@ -1,0 +1,207 @@
+@import "tailwindcss";
+@import "./themes.css";
+@import "./modes.css";
+
+@theme {
+  --font-sans: "Vazirmatn Variable", "Inter Variable", system-ui, -apple-system, sans-serif;
+}
+
+@theme inline {
+  --color-canvas: rgb(var(--canvas-rgb));
+  --color-surface: rgb(var(--surface-rgb));
+  --color-fg: rgb(var(--text-rgb));
+  --color-muted: rgb(var(--text-muted-rgb));
+  --color-accent: rgb(var(--accent-rgb));
+  --color-on-accent: rgb(var(--accent-fg-rgb));
+  --color-line: rgb(var(--border-rgb) / var(--border-alpha));
+  --color-success: rgb(var(--status-success-rgb));
+  --color-warning: rgb(var(--status-warning-rgb));
+  --color-danger: rgb(var(--status-danger-rgb));
+  --color-info: rgb(var(--status-info-rgb));
+}
+
+html {
+  font-size: calc(16px * var(--font-scale, 1));
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+body {
+  margin: 0;
+  min-height: 100dvh;
+  background-color: rgb(var(--canvas-rgb));
+  color: rgb(var(--text-rgb));
+  font-family: "Vazirmatn Variable", "Inter Variable", system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+html[lang="en"] body {
+  font-family: "Inter Variable", "Vazirmatn Variable", system-ui, sans-serif;
+}
+
+/* Strictly reserved for pure Latin technical codes inside <CodePill dir="ltr"> */
+.font-code {
+  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Accessible high-contrast checkbox visible across all 4 Light/Dark themes + Sunlight AAA */
+.samaan-checkbox {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 1.125rem;
+  height: 1.125rem;
+  border-radius: 0.35rem;
+  border: 1.5px solid rgb(var(--checkbox-border-rgb) / var(--checkbox-border-alpha));
+  background-color: rgb(var(--checkbox-bg-rgb) / var(--checkbox-bg-alpha));
+  display: inline-grid;
+  place-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  transition: background-color 150ms ease, border-color 150ms ease;
+}
+
+.samaan-checkbox::after {
+  content: "";
+  width: 0.56rem;
+  height: 0.32rem;
+  border-left: 2.2px solid rgb(var(--accent-fg-rgb));
+  border-bottom: 2.2px solid rgb(var(--accent-fg-rgb));
+  transform: rotate(-45deg) scale(0);
+  margin-bottom: 0.12rem;
+  transition: transform 120ms ease;
+}
+
+.samaan-checkbox:checked {
+  background-color: rgb(var(--accent-rgb));
+  border-color: rgb(var(--accent-rgb));
+}
+
+.samaan-checkbox:checked::after {
+  transform: rotate(-45deg) scale(1);
+}
+
+.samaan-checkbox:focus-visible {
+  outline: 2px solid rgb(var(--accent-rgb));
+  outline-offset: 2px;
+}
+
+.samaan-checkbox:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* Custom subtle scrollbars */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgb(var(--border-rgb) / 0.48) transparent;
+}
+
+/* ==========================================================================
+   60fps GPU-Composited Motion Primitives (transform & opacity ONLY)
+   Zero width/height/padding/backdrop-filter layout thrashing
+   ========================================================================== */
+@keyframes samaan-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes samaan-modal-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 8px, 0) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes samaan-drawer-from-right {
+  from {
+    opacity: 0.4;
+    transform: translate3d(32px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes samaan-drawer-from-left {
+  from {
+    opacity: 0.4;
+    transform: translate3d(-32px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.samaan-scrim-enter {
+  animation: samaan-fade-in 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: opacity;
+}
+
+.samaan-modal-enter {
+  animation: samaan-modal-enter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+  contain: layout style;
+}
+
+.samaan-drawer-end {
+  animation: samaan-drawer-from-right 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+  contain: layout style;
+}
+
+html[dir="rtl"] .samaan-drawer-end {
+  animation-name: samaan-drawer-from-left;
+}
+
+.samaan-drawer-start {
+  animation: samaan-drawer-from-left 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+  contain: layout style;
+}
+
+html[dir="rtl"] .samaan-drawer-start {
+  animation-name: samaan-drawer-from-right;
+}
+
+.samaan-scroll-contain {
+  contain: layout style;
+}
+
+/* Trailing horizontal scroll-edge indicator on DataTable */
+.table-scroll-fade-trail {
+  background: linear-gradient(
+    to left,
+    rgb(var(--surface-rgb) / 0.92) 0%,
+    rgb(var(--surface-rgb) / 0) 100%
+  );
+}
+
+html[dir="rtl"] .table-scroll-fade-trail {
+  background: linear-gradient(
+    to right,
+    rgb(var(--surface-rgb) / 0.92) 0%,
+    rgb(var(--surface-rgb) / 0) 100%
+  );
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
+  }
+}

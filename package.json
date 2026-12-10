@@ -1,0 +1,35 @@
+{
+  "name": "samaan-monorepo",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "packageManager": "pnpm@12.28.0",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit && pnpm -r run typecheck",
+    "check": "biome check .",
+    "check:fix": "biome check --write .",
+    "test": "pnpm -r run test",
+    "build": "pnpm -r run build",
+    "dev": "pnpm --filter @samaan/web dev",
+    "dev:api": "pnpm --filter @samaan/api dev",
+    "preview": "pnpm --filter @samaan/web preview",
+    "build:demo": "pnpm --filter @samaan/web build:demo",
+    "test:e2e": "playwright test",
+    "e2e:install": "playwright install chromium",
+    "db:studio": "pnpm --filter @samaan/api db:studio",
+    "db:generate": "pnpm --filter @samaan/api db:generate",
+    "db:migrate": "pnpm --filter @samaan/api db:migrate",
+    "db:push": "pnpm --filter @samaan/api db:push",
+    "guard:privacy": "node scripts/privacy-guard.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.2.0",
+    "@modelcontextprotocol/sdk": "^1.17.0",
+    "@playwright/test": "^1.55.0",
+    "@types/node": "^24.0.0",
+    "typescript": "^5.8.0"
+  }
+}

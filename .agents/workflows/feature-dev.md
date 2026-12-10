@@ -1,6 +1,6 @@
 ---
-description: Guided feature development with codebase understanding and architecture focus
----
+
+## description: Guided feature development with codebase understanding and architecture focus
 
 A structured feature-development workflow that emphasizes understanding existing code before writing new code.
 

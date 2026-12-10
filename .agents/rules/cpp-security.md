@@ -1,13 +1,17 @@
 ---
+
 paths:
-  - "**/*.cpp"
-  - "**/*.hpp"
-  - "**/*.cc"
-  - "**/*.hh"
-  - "**/*.cxx"
-  - "**/*.h"
-  - "**/CMakeLists.txt"
+
+- "**/*.cpp"
+- "**/*.hpp"
+- "**/*.cc"
+- "**/*.hh"
+- "**/*.cxx"
+- "**/*.h"
+- "**/CMakeLists.txt"
+
 ---
+
 # C++ Security
 
 > This file extends [common/security.md](common-security.md) with C++ specific content.
@@ -31,6 +35,7 @@ paths:
 - Avoid signed integer overflow
 - Never dereference null or dangling pointers
 - Use sanitizers in CI:
+
   ```bash
   cmake -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined" ..
   ```
@@ -38,10 +43,12 @@ paths:
 ## Static Analysis
 
 - Use **clang-tidy** for automated checks:
+
   ```bash
   clang-tidy --checks='*' src/*.cpp
   ```
 - Use **cppcheck** for additional analysis:
+
   ```bash
   cppcheck --enable=all src/
   ```

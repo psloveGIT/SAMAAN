@@ -1,8 +1,9 @@
 ---
+
 name: council-multi-model
 description: Add one optional external Codex critique after the existing council has produced a decision draft. Use when an ambiguous, high-consequence decision would benefit from a separate model invocation's attempt to break the synthesis. Requires explicit consent before sending the compact draft and disagreement to OpenAI, labels same-provider reviews honestly, and marks the review absent when the adapter is unavailable.
 metadata:
-  origin: ECC
+origin: ECC
 ---
 
 # Council - External Review
@@ -32,11 +33,11 @@ material unless the user has explicitly approved that exact transfer.
 
 An external process is not automatically a heterogeneous reviewer.
 
-| Current host | Reviewer | Label |
-| --- | --- | --- |
+| Current host       | Reviewer     | Label                              |
+| ------------------ | ------------ | ---------------------------------- |
 | Anthropic / Claude | OpenAI Codex | `cross-provider external critique` |
-| OpenAI / Codex | OpenAI Codex | `same-provider external critique` |
-| Unknown | OpenAI Codex | `provider relationship unverified` |
+| OpenAI / Codex     | OpenAI Codex | `same-provider external critique`  |
+| Unknown            | OpenAI Codex | `provider relationship unverified` |
 
 Use the label in the final result. Never claim provider diversity when the
 current host is already OpenAI-backed.
@@ -133,19 +134,23 @@ occurred.
 ## Council with optional external critique: [decision]
 
 ### Raw positions
+
 - Architect: ...
 - Skeptic: ...
 - Pragmatist: ...
 - Critic: ...
 
 ### Council synthesis draft
+
 [draft]
 
 ### [cross-provider external critique | same-provider external critique |
 provider relationship unverified]
+
 > [Codex output verbatim, or "external review absent: <reason>"]
 
 ### Over to you
+
 - Consensus: ...
 - Strongest dissent: ...
 - External critique changed the draft: yes / no / absent

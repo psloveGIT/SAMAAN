@@ -1,6 +1,6 @@
 ---
-description: Sweep blocked epic issues and reopen anything whose dependencies are closed.
----
+
+## description: Sweep blocked epic issues and reopen anything whose dependencies are closed.
 
 # /epic-unblock
 

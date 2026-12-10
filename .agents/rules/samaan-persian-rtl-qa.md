@@ -1,6 +1,6 @@
 ---
-trigger: always_on
----
+
+## trigger: always_on
 
 # SAMAAN v6.2 — Strict Persian RTL, Typography & BiDi Law
 

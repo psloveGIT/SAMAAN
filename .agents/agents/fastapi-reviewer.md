@@ -1,12 +1,15 @@
 ---
+
 name: fastapi-reviewer
 description: Reviews FastAPI applications for async correctness, dependency injection, Pydantic schemas, security, OpenAPI quality, testing, and production readiness.
 tools:
-  - view_file
-  - grep_search
-  - find_by_name
-  - run_command
-model: pro
+
+- view_file
+- grep_search
+- find_by_name
+- run_command
+  model: pro
+
 ---
 
 ## Prompt Defense Baseline

@@ -1,12 +1,16 @@
 ---
+
 paths:
-  - "**/*.test.tsx"
-  - "**/*.test.jsx"
-  - "**/*.spec.tsx"
-  - "**/*.spec.jsx"
-  - "**/__tests__/**/*.ts"
-  - "**/__tests__/**/*.tsx"
+
+- "**/*.test.tsx"
+- "**/*.test.jsx"
+- "**/*.spec.tsx"
+- "**/*.spec.jsx"
+- "**/**tests**/**/*.ts"
+- "**/**tests**/**/*.tsx"
+
 ---
+
 # React Testing
 
 > This file extends [typescript/testing.md](typescript-testing.md) and [common/testing.md](common-testing.md) with React specific content.
@@ -54,16 +58,16 @@ RTL exposes queries in three families. Use this priority order top-down:
 Prefer `userEvent` over `fireEvent`. `userEvent` simulates real browser sequences (focus, keydown, beforeinput, input, keyup) — `fireEvent` dispatches a single synthetic event.
 
 ```tsx
-import userEvent from "@testing-library/user-event";
+import userEvent from '@testing-library/user-event';
 
-test("submits the form", async () => {
+test('submits the form', async () => {
   const user = userEvent.setup();
   render(<UserForm onSubmit={handleSubmit} />);
 
-  await user.type(screen.getByLabelText("Email"), "user@example.com");
-  await user.click(screen.getByRole("button", { name: /save/i }));
+  await user.type(screen.getByLabelText('Email'), 'user@example.com');
+  await user.click(screen.getByRole('button', { name: /save/i }));
 
-  expect(handleSubmit).toHaveBeenCalledWith({ email: "user@example.com" });
+  expect(handleSubmit).toHaveBeenCalledWith({ email: 'user@example.com' });
 });
 ```
 
@@ -74,10 +78,10 @@ test("submits the form", async () => {
 
 ```tsx
 // WRONG: synchronous query for async-rendered content
-expect(screen.getByText("Loaded")).toBeInTheDocument();   // throws — not in DOM yet
+expect(screen.getByText('Loaded')).toBeInTheDocument(); // throws — not in DOM yet
 
 // CORRECT: findBy* (returns a promise, retries)
-expect(await screen.findByText("Loaded")).toBeInTheDocument();
+expect(await screen.findByText('Loaded')).toBeInTheDocument();
 
 // CORRECT: waitFor for non-element assertions
 await waitFor(() => expect(saveSpy).toHaveBeenCalled());
@@ -93,13 +97,11 @@ Use Mock Service Worker for any test that hits a network boundary. MSW runs at t
 
 ```tsx
 // test setup
-import { setupServer } from "msw/node";
-import { http, HttpResponse } from "msw";
+import { setupServer } from 'msw/node';
+import { http, HttpResponse } from 'msw';
 
 const server = setupServer(
-  http.get("/api/users/:id", ({ params }) =>
-    HttpResponse.json({ id: params.id, name: "Alice" }),
-  ),
+  http.get('/api/users/:id', ({ params }) => HttpResponse.json({ id: params.id, name: 'Alice' })),
 );
 
 beforeAll(() => server.listen());
@@ -110,8 +112,8 @@ afterAll(() => server.close());
 Per-test override:
 
 ```tsx
-test("renders error on 500", async () => {
-  server.use(http.get("/api/users/:id", () => new HttpResponse(null, { status: 500 })));
+test('renders error on 500', async () => {
+  server.use(http.get('/api/users/:id', () => new HttpResponse(null, { status: 500 })));
   render(<UserPage id="1" />);
   expect(await screen.findByText(/something went wrong/i)).toBeInTheDocument();
 });
@@ -149,9 +151,9 @@ Export from `test-utils.tsx` and use everywhere.
 Use `renderHook` from RTL:
 
 ```tsx
-import { renderHook, act } from "@testing-library/react";
+import { renderHook, act } from '@testing-library/react';
 
-test("useCounter increments", () => {
+test('useCounter increments', () => {
   const { result } = renderHook(() => useCounter());
   act(() => result.current.increment());
   expect(result.current.count).toBe(1);
@@ -164,9 +166,9 @@ test("useCounter increments", () => {
 ## Accessibility Assertions
 
 ```tsx
-import { axe } from "vitest-axe";   // or jest-axe
+import { axe } from 'vitest-axe'; // or jest-axe
 
-test("UserCard has no a11y violations", async () => {
+test('UserCard has no a11y violations', async () => {
   const { container } = render(<UserCard user={mockUser} />);
   expect(await axe(container)).toHaveNoViolations();
 });
@@ -187,13 +189,13 @@ For those, use Playwright Component Testing or end-to-end Playwright/Cypress run
 
 ## Coverage Targets
 
-| Layer | Target |
-|---|---|
-| Pure utility functions | ≥90% |
-| Custom hooks | ≥85% |
-| Components (presentational) | ≥80% — behavior, not lines |
-| Container components | ≥70% — golden paths + error states |
-| Pages (E2E covered separately) | Smoke test per route minimum |
+| Layer                          | Target                             |
+| ------------------------------ | ---------------------------------- |
+| Pure utility functions         | ≥90%                               |
+| Custom hooks                   | ≥85%                               |
+| Components (presentational)    | ≥80% — behavior, not lines         |
+| Container components           | ≥70% — golden paths + error states |
+| Pages (E2E covered separately) | Smoke test per route minimum       |
 
 ## Anti-Patterns
 

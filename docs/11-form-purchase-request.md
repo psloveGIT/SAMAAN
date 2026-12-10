@@ -6,21 +6,26 @@
 - **Lifecycle:** `draft → submitted → approved | not_approved → purchased → received` (links directly to subsequent `arrival`, `nsgcv`, `mr`, or `release_note`).
 
 ## Header Fields
+
 - `request_no`, `request_date` (Jalali), `strategy_code` (e.g. `NK-FOS-1-R00`; per-project autocomplete), `has_attachment` (دارد / ندارد), `urgency` (فوری / عادی), addressed to «مدیریت محترم پروژه», `unit / island / system`.
 
 ## Basis of Supply (Mutually Exclusive Radio)
+
 - **الف:** Not foreseen in contract; supply responsibility = `{party}`.
 - **ب:** Foreseen in article `{n}` of `{agreement | special_conditions | general_conditions}` of contract `{contract_no}` with `{party}`; responsibility = `MD1 | contractor`.
 - **ج:** Other — free text.
 
 ## Request Lines Table («درخواست خرید»)
+
 Row, Material Code (`کد کالا`), Description (`شرح`), Technical Specs (`مشخصات فنی`), Qty, UOM, Estimated Budget IRR (`بودجه برآوردی ریال` — optional Toman helper), Usage (`مورد مصرف`), Delivered Qty + QC/HSE Confirmation (required for local site purchase; skipped when a Release Note exists).
 
 ## Smart Procurement Threshold Awareness (Configurable Data — No Raw PDFs)
+
 - Each project stores its structured `procurement_limits` JSON (e.g. Project Manager purchase ceiling in IRR).
 - SAMAAN automatically sums line estimated budgets and clearly indicates whether Signer #8 (**Deputy Project Manager**) is required or waived within the Project Manager's purchase limit.
 
 ## 8 Signer Slots (Names from `signer_slots`, Signature Area Blank)
+
 1. Requesting Unit Supervisor (سرپرست واحد درخواست‌کننده)
 2. Equipment Supply Supervisor (سرپرست تأمین تجهیزات)
 3. Receiver / Storekeeper (تحویل‌گیرنده / انباردار — stamp & signature)

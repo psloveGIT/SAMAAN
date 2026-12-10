@@ -1,6 +1,7 @@
 # 09 — Open Questions & Resolved Decisions (v6.2)
 
 ## Resolved by Owner (Locked in v6.2)
+
 - ✅ **GCV Flow:** Confirmed `org → GCV → contractor → MIV → site_installed` (MIV can also issue directly from `org`).
 - ✅ **MIV Issuance:** Supports BOTH immediate 1-shot issuance and multi-stage partial issuance (`miv_requests` + `miv_issues`).
 - ✅ **Neka 2-Page Guard Form:** Independent optional pre-arrival document (`guard_pre_entries`) that auto-populates the Arrival Notice; toggleable per project.
@@ -13,11 +14,12 @@
 - ✅ **Visual System:** 4 equal-halo Liquid Glass themes (`white-blue` with vivid soft blue, `navy-gold`, `black-silver`, `green-orange`) + Sunlight + Eye-Care + Adaptive Glass Power Cube SVG icon.
 
 ## Still Open (Data-Dependent — Safe Configurable Defaults Active)
-| # | Question | Safe Default Until Confirmed |
-|---|---|---|
-| 1 | Original `.docx`/`.xlsx` file for Purchase Request `MD1EX-FQW15/01-05` | Spec locked in `docs/11`; template built once file is added to `samples/forms/general/` |
-| 2 | Exact NK document numbering patterns (`MIV`, `GCV`, `MR`, `Liq`, etc.) | Extracted from real NK sheets during Phase 2 (`docs/legacy-mapping.md`) |
-| 3 | Exact NK warehouse & location hierarchy (`W1`, `W2`, `W3`, `S/SS`, `CR`, `CF-20-B4`, `CH-0`) | Import all codes found in Phase 2 sheets; owner arranges tree in UI |
-| 4 | Exact `rows_per_page` of each official Word/Excel form | Measured automatically from original files in Phase 5 |
-| 5 | Exact pattern of «کد استراتژی» (`NK-FOS-1-R00`) on Purchase Request | Free text with last-used autocomplete per project |
-| 6 | SMS / Bale / Eitaa gateway credentials for production | Disabled (`OFF`) by default; configured in server `.env` whenever ready |
+
+| #   | Question                                                                                     | Safe Default Until Confirmed                                                            |
+| --- | -------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------- |
+| 1   | Original `.docx`/`.xlsx` file for Purchase Request `MD1EX-FQW15/01-05`                       | Spec locked in `docs/11`; template built once file is added to `samples/forms/general/` |
+| 2   | Exact NK document numbering patterns (`MIV`, `GCV`, `MR`, `Liq`, etc.)                       | Extracted from real NK sheets during Phase 2 (`docs/legacy-mapping.md`)                 |
+| 3   | Exact NK warehouse & location hierarchy (`W1`, `W2`, `W3`, `S/SS`, `CR`, `CF-20-B4`, `CH-0`) | Import all codes found in Phase 2 sheets; owner arranges tree in UI                     |
+| 4   | Exact `rows_per_page` of each official Word/Excel form                                       | Measured automatically from original files in Phase 5                                   |
+| 5   | Exact pattern of «کد استراتژی» (`NK-FOS-1-R00`) on Purchase Request                          | Free text with last-used autocomplete per project                                       |
+| 6   | SMS / Bale / Eitaa gateway credentials for production                                        | Disabled (`OFF`) by default; configured in server `.env` whenever ready                 |

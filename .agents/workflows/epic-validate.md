@@ -1,6 +1,6 @@
 ---
-description: Validate epic readiness, dependencies, and coordination policy.
----
+
+## description: Validate epic readiness, dependencies, and coordination policy.
 
 # /epic-validate
 

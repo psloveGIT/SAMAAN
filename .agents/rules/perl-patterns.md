@@ -1,11 +1,15 @@
 ---
+
 paths:
-  - "**/*.pl"
-  - "**/*.pm"
-  - "**/*.t"
-  - "**/*.psgi"
-  - "**/*.cgi"
+
+- "**/*.pl"
+- "**/*.pm"
+- "**/*.t"
+- "**/*.psgi"
+- "**/*.cgi"
+
 ---
+
 # Perl Patterns
 
 > This file extends [common/patterns.md](common-patterns.md) with Perl-specific content.

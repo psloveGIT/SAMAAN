@@ -1,6 +1,6 @@
 ---
-description: Get help with the hookify system
----
+
+## description: Get help with the hookify system
 
 Display comprehensive hookify documentation.
 

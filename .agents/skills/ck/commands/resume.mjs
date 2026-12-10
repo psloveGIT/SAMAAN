@@ -9,7 +9,7 @@
  */
 
 import { existsSync } from 'fs';
-import { resolveContext, renderBriefingBox } from './shared.mjs';
+import { renderBriefingBox, resolveContext } from './shared.mjs';
 
 const arg = process.argv[2];
 const cwd = process.env.PWD || process.cwd();
