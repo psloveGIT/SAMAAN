@@ -3,35 +3,46 @@ import { ChevronLeft, ChevronRight, Settings } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SamaanLogo } from '../../brand/SamaanLogo';
+import { useAuth } from '../../features/auth/AuthProvider';
+import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppButton } from '../ui';
 import { NAV_GROUP_ORDER, NAV_ITEMS } from './navConfig';
 
+export type AppRoute = 'dashboard' | 'admin';
+
 export interface SidebarContentProps {
   collapsed: boolean;
   excludeSettings?: boolean;
+  activeRoute: AppRoute;
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
+  onSelectAdmin: () => void;
 }
 
 export function SidebarNavContent({
   collapsed,
   excludeSettings = false,
+  activeRoute,
   onOpenSettings,
   onSelectDashboard,
+  onSelectAdmin,
 }: SidebarContentProps) {
   const { t } = useTranslation();
+  const { user, pendingUsersCount } = useAuth();
+  const { num } = useFormat();
+  const isOwner = Boolean(user?.is_owner);
 
-  // NK uses the Standard power-plant preset (includes plugins.guard_pre_entry & control.resupply_debt)
   const flags = useMemo(() => resolveFeatureFlags('standard'), []);
   const visibleItems = useMemo(
     () =>
       NAV_ITEMS.filter(
         (item) =>
           isModuleEnabled(flags, item.moduleKey) &&
-          !(excludeSettings && item.action === 'settings'),
+          !(excludeSettings && item.action === 'settings') &&
+          !(item.ownerOnly && !isOwner),
       ),
-    [excludeSettings, flags],
+    [excludeSettings, flags, isOwner],
   );
 
   return (
@@ -56,13 +67,18 @@ export function SidebarNavContent({
             {items.map((item) => {
               const Icon = item.icon;
               const isDashboard = item.action === 'dashboard';
+              const isAdmin = item.action === 'admin';
               const isSettings = item.action === 'settings';
+              const isActive =
+                (isDashboard && activeRoute === 'dashboard') ||
+                (isAdmin && activeRoute === 'admin');
               const label = t(item.labelKey);
 
               return (
                 <button
                   key={item.id}
                   type="button"
+                  data-testid={`nav-item-${item.id}`}
                   disabled={!item.implemented}
                   title={collapsed ? label : undefined}
                   onClick={() => {
@@ -70,10 +86,12 @@ export function SidebarNavContent({
                       onOpenSettings();
                     } else if (isDashboard) {
                       onSelectDashboard();
+                    } else if (isAdmin) {
+                      onSelectAdmin();
                     }
                   }}
                   className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-[var(--density-nav-py)] text-start text-[13px] font-medium transition-colors duration-200 ease-out focus-visible:outline-2 focus-visible:outline-accent ${
-                    isDashboard
+                    isActive
                       ? 'nav-item-active cursor-pointer font-semibold text-fg'
                       : item.implemented
                         ? 'cursor-pointer text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.12)]'
@@ -88,6 +106,11 @@ export function SidebarNavContent({
                       </span>
                     ) : null}
                   </span>
+                  {!collapsed && isAdmin && pendingUsersCount > 0 ? (
+                    <span className="shrink-0 rounded-full bg-[rgb(var(--status-warning-rgb)/0.2)] px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums text-warning">
+                      {num(pendingUsersCount)}
+                    </span>
+                  ) : null}
                   {!collapsed && !item.implemented ? (
                     <span className="surface-inset shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium text-muted">
                       {t('common.comingSoon')}
@@ -104,15 +127,39 @@ export function SidebarNavContent({
 }
 
 export interface DesktopSidebarProps {
+  activeRoute: AppRoute;
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
+  onSelectAdmin: () => void;
 }
 
-export function DesktopSidebar({ onOpenSettings, onSelectDashboard }: DesktopSidebarProps) {
+function formatOrgWithCode(name: string, code?: string): string {
+  const trimmed = name.trim();
+  if (!code) return trimmed;
+  const cleanCode = code.trim().toUpperCase();
+  const escaped = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const base = trimmed.replace(new RegExp(`\\s*\\(${escaped}\\)\\s*$`, 'i'), '').trim();
+  return `${base} (${cleanCode})`;
+}
+
+export function DesktopSidebar({
+  activeRoute,
+  onOpenSettings,
+  onSelectDashboard,
+  onSelectAdmin,
+}: DesktopSidebarProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
+  const { tenancy } = useAuth();
   const collapsed = prefs.sidebarCollapsed;
   const isFa = prefs.language === 'fa';
+
+  const orgDisplayName = tenancy?.organization
+    ? formatOrgWithCode(
+        isFa ? tenancy.organization.name_fa : tenancy.organization.name_en,
+        tenancy.organization.code,
+      )
+    : formatOrgWithCode(t('app.orgName'), 'MD1');
 
   const ToggleIcon = isFa
     ? collapsed
@@ -162,7 +209,7 @@ export function DesktopSidebar({ onOpenSettings, onSelectDashboard }: DesktopSid
               <p className="truncate text-base font-extrabold tracking-tight text-fg">
                 {t('app.name')}
               </p>
-              <p className="truncate text-xs font-medium text-muted">{t('app.orgName')}</p>
+              <p className="truncate text-xs font-medium text-muted">{orgDisplayName}</p>
             </div>
           </div>
           <AppButton
@@ -180,11 +227,13 @@ export function DesktopSidebar({ onOpenSettings, onSelectDashboard }: DesktopSid
       <SidebarNavContent
         collapsed={collapsed}
         excludeSettings
+        activeRoute={activeRoute}
         onOpenSettings={onOpenSettings}
         onSelectDashboard={onSelectDashboard}
+        onSelectAdmin={onSelectAdmin}
       />
 
-      {/* Always-pinned 1-click Settings gear right above footer (no scrolling required in collapsed rail) */}
+      {/* Always-pinned 1-click Settings gear right above footer */}
       <div className="shrink-0 border-t border-line px-2.5 py-2">
         <button
           type="button"

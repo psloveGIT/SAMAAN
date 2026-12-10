@@ -32,6 +32,7 @@ export default defineConfig({
     timeout: 180000,
     env: {
       VITE_BASE: '/',
+      VITE_DEMO_MODE: 'true',
     },
   },
 });

@@ -41,7 +41,7 @@ If code and docs disagree, **docs win**. If docs appear inconsistent, log a prop
 - On the owner's Windows workstation, **64-bit Windows PowerShell is blocked by Group Policy**.
 - `cmd.exe` and `Windows PowerShell (x86)` work; Node.js `v26.x` and `pnpm v12.x` are installed.
 - **NEVER rely on 64-bit PowerShell scripts or `.ps1` hooks.** Use cross-platform Node scripts or `cmd.exe` commands (`pnpm typecheck`, `pnpm check`, `pnpm test`, `pnpm build`).
-- **To verify code on this PC, both Opus and Neon MUST call the `run_samaan_check` MCP tool (`scripts/samaan-checks-mcp.mjs`) instead of the blocked built-in shell.**
+- **To verify code on this PC, Gemini 4 Neon MUST call the `run_samaan_check` MCP tool (`scripts/samaan-checks-mcp.mjs`) instead of the blocked built-in shell.**
 - If the `run_samaan_check` MCP server is unavailable in a session, write and statically verify all code carefully and provide the owner exact `cmd.exe` verification commands to run inside `D:\SAMAAN-v6`.
 
 ---
@@ -87,16 +87,15 @@ If code and docs disagree, **docs win**. If docs appear inconsistent, log a prop
 
 ---
 
-## Single-Folder 2-Model Workflow (Antigravity)
+## Single-Folder 100% Gemini 4 Neon Workflow (Antigravity)
 
-Work in ONE repository folder (`D:\SAMAAN-v6`) on branch `main` using strictly **two AI models**:
+Work in ONE repository folder (`D:\SAMAAN-v6`) on branch `main` with **Gemini 4 Neon** as the sole end-to-end engineering model:
 
-| Model               | Ownership & Responsibility                                                                                                                                                                                                                               |
-| ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **Claude Opus 5.5** | Core architecture, backend (`apps/api`), PostgreSQL/PGlite schema & append-only ledger (`stock_moves`), `packages/shared` domain contract & business logic, legacy Excel importer (`packages/importer`), and official QA form engine (`packages/forms`). |
-| **Gemini 4 Neon**   | All frontend UI/UX (`apps/web`), 4-theme Equalized Liquid Glass design system, RTL/BiDi craft, responsive mobile/desktop polish, **AND** independent end-of-phase code, security, modularity & RTL auditing.                                             |
+| Role (Focused Phased Turns)    | Ownership & Responsibility                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Gemini 4 Neon (End-to-End)** | Core architecture, backend (`apps/api`), PostgreSQL/PGlite schema & append-only ledger (`stock_moves`), `packages/shared` domain contract & RBAC, legacy Excel importer (`packages/importer`), official QA form engine (`packages/forms`), all frontend UI/UX (`apps/web`), 4-theme Equalized Liquid Glass design system, RTL/BiDi craft, **AND** independent end-of-phase self-audit (code, security, modularity & RTL) via `samaan-checks` MCP. |
 
-_Automated Quality Verification:_ Both models keep `Vitest` unit/integration tests and `Playwright` E2E tests (including zero-external-origin network check) green via `cmd.exe` before any phase stop point.
+_Automated Quality Verification:_ Every focused phased turn keeps `guard:privacy`, Biome (`check`), `typecheck`, `Vitest` unit/integration tests, `build`, and `Playwright` E2E tests (including zero-external-origin network check) green via the `samaan-checks` MCP tool (`cmd.exe /c pnpm <action>`) before any phase stop point.
 
 ---
 
@@ -111,7 +110,7 @@ _Automated Quality Verification:_ Both models keep `Vitest` unit/integration tes
 
 ## Stop Points (Mandatory Wait for Owner Approval)
 
-- End of every Phase (0 through 8) after Opus + Gemini implementation, independent audit, and automated test gates pass.
+- End of every Phase (0 through 8) after focused Gemini 4 Neon implementation, independent self-audit, and all automated `samaan-checks` MCP gates pass.
 - Before any destructive DB/Git action.
 - After writing `docs/legacy-mapping.md` (Phase 2).
 - After generating placeholdered form templates (Phase 5).

@@ -7,6 +7,8 @@ import {
   formatPercent,
   formatRange,
   isoToGregorianDisplay,
+  tehranTimeHHmm,
+  tehranToday,
   toPersianDigits,
 } from '@samaan/shared';
 import { useCallback } from 'react';
@@ -63,6 +65,30 @@ export function useFormat() {
     [effectiveDigits, prefs.dateFormat, prefs.dualDate, prefs.language],
   );
 
+  const dateTimeTehran = useCallback(
+    (isoTimestamp: string) => {
+      const parsed = new Date(isoTimestamp);
+      const safeDate = Number.isNaN(parsed.getTime()) ? new Date() : parsed;
+      const tehranIsoDate = tehranToday(safeDate);
+      const formattedDate = date(tehranIsoDate);
+      const hhmm = tehranTimeHHmm(safeDate);
+      const localizedTime = effectiveDigits === 'fa' ? toPersianDigits(hhmm) : hhmm;
+      return {
+        jalaliDateTime: `${formattedDate.jalali} · ${localizedTime}`,
+        gregorianDateTime: `${formattedDate.gregorianLocalized} · ${localizedTime}`,
+        fullText: prefs.dualDate
+          ? `${formattedDate.jalali} · ${localizedTime} (${formattedDate.gregorianLocalized})`
+          : `${formattedDate.jalali} · ${localizedTime}`,
+      };
+    },
+    [date, effectiveDigits, prefs.dualDate],
+  );
+
+  const mobile = useCallback(
+    (raw: string) => (effectiveDigits === 'fa' ? toPersianDigits(raw) : raw),
+    [effectiveDigits],
+  );
+
   const pct = useCallback(
     (value: DecimalInput) => formatPercent(value, prefs.language, effectiveDigits),
     [prefs.language, effectiveDigits],
@@ -80,5 +106,5 @@ export function useFormat() {
     [prefs.language, effectiveDigits],
   );
 
-  return { num, qty, date, pct, frac, range, effectiveDigits };
+  return { num, qty, date, dateTimeTehran, mobile, pct, frac, range, effectiveDigits };
 }

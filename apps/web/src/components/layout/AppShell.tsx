@@ -1,24 +1,36 @@
 import { type ReactNode, useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDynamicFavicon } from '../../brand/useDynamicFavicon';
+import { QuickLockOverlay } from '../../features/auth/QuickLockOverlay';
 import { useHotkeys } from '../../lib/useHotkeys';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppDrawer } from '../ui';
+import { AccountSessionsDrawer } from './AccountSessionsDrawer';
 import { MobileBottomBar } from './MobileBottomBar';
 import { QuickSettingsDrawer } from './QuickSettingsDrawer';
-import { DesktopSidebar, SidebarNavContent } from './Sidebar';
+import { type AppRoute, DesktopSidebar, SidebarNavContent } from './Sidebar';
 import { TopBar } from './TopBar';
 
 export interface AppShellProps {
+  activeRoute: AppRoute;
+  onSelectRoute: (route: AppRoute) => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
   children: ReactNode;
 }
 
-export function AppShell({ searchQuery, onSearchChange, children }: AppShellProps) {
+export function AppShell({
+  activeRoute,
+  onSelectRoute,
+  searchQuery,
+  onSearchChange,
+  children,
+}: AppShellProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
+  const [accountFocusPin, setAccountFocusPin] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const mainScrollRef = useRef<HTMLElement>(null);
@@ -34,9 +46,15 @@ export function AppShell({ searchQuery, onSearchChange, children }: AppShellProp
     searchInputRef.current?.select();
   }, []);
 
-  const handleScrollTop = useCallback(() => {
+  const handleSelectDashboard = useCallback(() => {
+    onSelectRoute('dashboard');
     mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-  }, []);
+  }, [onSelectRoute]);
+
+  const handleSelectAdmin = useCallback(() => {
+    onSelectRoute('admin');
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [onSelectRoute]);
 
   useHotkeys({
     onTogglePrivacy: handleTogglePrivacy,
@@ -47,17 +65,27 @@ export function AppShell({ searchQuery, onSearchChange, children }: AppShellProp
     <div className="app-canvas flex h-dvh w-full gap-3 overflow-hidden p-3">
       {/* Fixed-height pinned Desktop Sidebar with its own independent scroll */}
       <DesktopSidebar
+        activeRoute={activeRoute}
         onOpenSettings={() => setSettingsOpen(true)}
-        onSelectDashboard={handleScrollTop}
+        onSelectDashboard={handleSelectDashboard}
+        onSelectAdmin={handleSelectAdmin}
       />
 
-      {/* Right/Left Workspace Column: Pinned TopBar + Independently Scrolling Main Content */}
+      {/* Main Workspace Column */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
         <TopBar
           searchQuery={searchQuery}
           onSearchChange={onSearchChange}
           searchInputRef={searchInputRef}
           onOpenSettings={() => setSettingsOpen(true)}
+          onOpenAccount={() => {
+            setAccountFocusPin(false);
+            setAccountOpen(true);
+          }}
+          onOpenAccountForPin={() => {
+            setAccountFocusPin(true);
+            setAccountOpen(true);
+          }}
         />
 
         <main
@@ -72,10 +100,10 @@ export function AppShell({ searchQuery, onSearchChange, children }: AppShellProp
         onFocusSearch={handleFocusSearch}
         onOpenMenu={() => setMobileMenuOpen(true)}
         onOpenSettings={() => setSettingsOpen(true)}
-        onScrollTop={handleScrollTop}
+        onScrollTop={handleSelectDashboard}
       />
 
-      {/* Mobile Navigation Drawer ALWAYS renders full expanded labels, ignoring desktop sidebarCollapsed */}
+      {/* Mobile Navigation Drawer ALWAYS renders full expanded labels */}
       <AppDrawer
         open={mobileMenuOpen}
         onClose={() => setMobileMenuOpen(false)}
@@ -87,20 +115,34 @@ export function AppShell({ searchQuery, onSearchChange, children }: AppShellProp
       >
         <SidebarNavContent
           collapsed={false}
+          activeRoute={activeRoute}
           onOpenSettings={() => {
             setMobileMenuOpen(false);
             setSettingsOpen(true);
           }}
           onSelectDashboard={() => {
             setMobileMenuOpen(false);
-            handleScrollTop();
+            handleSelectDashboard();
+          }}
+          onSelectAdmin={() => {
+            setMobileMenuOpen(false);
+            handleSelectAdmin();
           }}
         />
       </AppDrawer>
 
       <QuickSettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <AccountSessionsDrawer
+        open={accountOpen}
+        focusPinSetup={accountFocusPin}
+        onClose={() => {
+          setAccountOpen(false);
+          setAccountFocusPin(false);
+        }}
+      />
+      <QuickLockOverlay />
 
-      {/* Topmost Viewport-Wide Eye-Care Blue-Light Filter Overlay (covers drawers, modals & popovers) */}
+      {/* Topmost Viewport-Wide Eye-Care Blue-Light Filter Overlay */}
       <div className="eyecare-overlay" aria-hidden="true" />
     </div>
   );

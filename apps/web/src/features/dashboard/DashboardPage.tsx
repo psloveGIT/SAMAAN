@@ -28,7 +28,13 @@ import {
 } from '../../components/ui';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
+import { useAuth } from '../auth/AuthProvider';
 import { buildDemoDocuments, type DemoDocStatus, type DemoDocumentRow } from './demoData';
+
+function stripRedundantCodeSuffix(label: string, code: string): string {
+  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return label.replace(new RegExp(`\\s*\\(${escaped}\\)\\s*$`, 'i'), '').trim();
+}
 
 export interface DashboardPageProps {
   searchQuery: string;
@@ -50,10 +56,23 @@ const MODAL_CHECKLIST_ITEMS = Array.from({ length: 14 }, (_, idx) => ({
 export function DashboardPage({ searchQuery }: DashboardPageProps) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
+  const { tenancy } = useAuth();
   const { num, qty, date, pct, frac, effectiveDigits } = useFormat();
   const lang = prefs.language;
 
-  const allRows = useMemo(() => buildDemoDocuments(200), []);
+  const activeProjectCode = tenancy?.project.code.toUpperCase() ?? 'NK';
+  const activeProjectRawName = tenancy?.project
+    ? lang === 'fa'
+      ? tenancy.project.name_fa
+      : tenancy.project.name_en
+    : t('app.plantShortName');
+  const activeProjectCleanName = stripRedundantCodeSuffix(activeProjectRawName, activeProjectCode);
+  const isNekaPreviewProject = activeProjectCode === 'NK';
+
+  const allRows = useMemo(
+    () => (isNekaPreviewProject ? buildDemoDocuments(200) : []),
+    [isNekaPreviewProject],
+  );
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim();
     if (!q) return allRows;
@@ -217,52 +236,95 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
     [date, frac, lang, prefs.density, prefs.dualDate, qty, t],
   );
 
-  const kpis = [
-    {
-      id: 'kpi-stock',
-      title: t('dashboard.kpis.inStock'),
-      value: num(14820),
-      badge: pct(94),
-      sub: t('dashboard.kpis.inStockSub'),
-      icon: Boxes,
-      tone: 'info' as const,
-    },
-    {
-      id: 'kpi-transit',
-      title: t('dashboard.kpis.inTransit'),
-      value: num(18),
-      badge: frac(11, 18),
-      sub: t('dashboard.kpis.inTransitSub'),
-      icon: Truck,
-      tone: 'warning' as const,
-    },
-    {
-      id: 'kpi-opi',
-      title: t('dashboard.kpis.openOpi'),
-      value: num(12),
-      badge: frac(9, 12),
-      sub: t('dashboard.kpis.openOpiSub'),
-      icon: PackageCheck,
-      tone: 'success' as const,
-    },
-    {
-      id: 'kpi-miv',
-      title: t('dashboard.kpis.openMiv'),
-      value: num(27),
-      badge: pct(73),
-      sub: t('dashboard.kpis.openMivSub'),
-      icon: ClipboardList,
-      tone: 'pending' as const,
-    },
-  ];
+  const kpis = isNekaPreviewProject
+    ? [
+        {
+          id: 'kpi-stock',
+          title: t('dashboard.kpis.inStock'),
+          value: num(14820),
+          badge: pct(94),
+          sub: t('dashboard.kpis.inStockSub'),
+          icon: Boxes,
+          tone: 'info' as const,
+        },
+        {
+          id: 'kpi-transit',
+          title: t('dashboard.kpis.inTransit'),
+          value: num(18),
+          badge: frac(11, 18),
+          sub: t('dashboard.kpis.inTransitSub'),
+          icon: Truck,
+          tone: 'warning' as const,
+        },
+        {
+          id: 'kpi-opi',
+          title: t('dashboard.kpis.openOpi'),
+          value: num(12),
+          badge: frac(9, 12),
+          sub: t('dashboard.kpis.openOpiSub'),
+          icon: PackageCheck,
+          tone: 'success' as const,
+        },
+        {
+          id: 'kpi-miv',
+          title: t('dashboard.kpis.openMiv'),
+          value: num(27),
+          badge: pct(73),
+          sub: t('dashboard.kpis.openMivSub'),
+          icon: ClipboardList,
+          tone: 'pending' as const,
+        },
+      ]
+    : [
+        {
+          id: 'kpi-stock',
+          title: t('dashboard.kpis.inStock'),
+          value: num(0),
+          badge: pct(0),
+          sub: t('dashboard.emptyKpiSub'),
+          icon: Boxes,
+          tone: 'neutral' as const,
+        },
+        {
+          id: 'kpi-transit',
+          title: t('dashboard.kpis.inTransit'),
+          value: num(0),
+          badge: frac(0, 0),
+          sub: t('dashboard.emptyKpiSub'),
+          icon: Truck,
+          tone: 'neutral' as const,
+        },
+        {
+          id: 'kpi-opi',
+          title: t('dashboard.kpis.openOpi'),
+          value: num(0),
+          badge: frac(0, 0),
+          sub: t('dashboard.emptyKpiSub'),
+          icon: PackageCheck,
+          tone: 'neutral' as const,
+        },
+        {
+          id: 'kpi-miv',
+          title: t('dashboard.kpis.openMiv'),
+          value: num(0),
+          badge: pct(0),
+          sub: t('dashboard.emptyKpiSub'),
+          icon: ClipboardList,
+          tone: 'neutral' as const,
+        },
+      ];
 
   const selectedDateFormatted = selectedDoc ? date(selectedDoc.dateIso) : null;
+  const dashboardTitle = t('dashboard.titleForProject', { project: activeProjectCleanName });
+  const dashboardSubtitle = isNekaPreviewProject
+    ? t('dashboard.subtitle')
+    : t('dashboard.emptyProjectSubtitle');
 
   return (
-    <div className="flex flex-col gap-[var(--density-gap)]">
+    <div className="flex flex-col gap-[var(--density-gap)]" data-testid="dashboard-page">
       <SectionHeader
-        title={t('dashboard.title')}
-        subtitle={t('dashboard.subtitle')}
+        title={dashboardTitle}
+        subtitle={dashboardSubtitle}
         actions={
           <AppButton
             variant="primary"
@@ -315,6 +377,10 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
         columns={columns}
         title={t('dashboard.table.title')}
         subtitle={t('dashboard.table.subtitle')}
+        emptyMessage={t('dashboard.emptyProjectDocs', {
+          project: activeProjectCleanName,
+          code: activeProjectCode,
+        })}
       />
 
       {/* Shared UI Primitives Interactive Playground (Aligned 4-column input baseline) */}
@@ -403,7 +469,7 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
               <StatusBadge tone="success" label={t('dashboard.docStatus.posted')} />
               <StatusBadge
                 tone="warning"
-                label={lang === 'fa' ? `${num(11)} تا ${num(17)}` : `${num(11)} – ${num(17)}`}
+                label={lang === 'fa' ? `از ${num(11)} تا ${num(17)}` : `${num(11)} – ${num(17)}`}
               />
               <StatusBadge tone="info" label={frac(3, 5)} sensitive />
               <StatusBadge tone="danger" label={t('dashboard.docStatus.quarantine')} />

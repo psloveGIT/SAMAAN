@@ -1,17 +1,51 @@
 import { FEATURE_MODULES, FEATURE_PRESETS, TEHRAN_TZ, tehranToday } from '@samaan/shared';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { createSecurityGuards } from './auth/context.js';
+import { type PasswordHasher, scryptHasher } from './auth/password.js';
+import { SlidingWindowRateLimiter } from './auth/rateLimit.js';
+import { type ApiConfig, loadConfig } from './config.js';
 import type { DbHandle } from './db/client.js';
+import { registerAdminRoutes } from './routes/admin.js';
+import { type OtpDispatcher, registerAuthRoutes } from './routes/auth.js';
+import { registerTenancyRoutes } from './routes/tenancy.js';
 
 export interface BuildAppOptions {
   db: DbHandle;
   version: string;
   logger?: boolean;
+  config?: Partial<ApiConfig>;
+  hasher?: PasswordHasher;
+  otpDispatcher?: OtpDispatcher;
+  rateLimitEnabled?: boolean;
 }
 
 export function buildApp(options: BuildAppOptions): FastifyInstance {
+  const baseConfig = loadConfig({});
+  const config: ApiConfig = {
+    ...baseConfig,
+    ...options.config,
+    appVersion: options.version,
+  };
+
   const app = Fastify({
     logger: options.logger ?? false,
   });
+
+  // Security headers (strict zero-external-origin CSP + anti-sniff + frame protection)
+  app.addHook('onSend', async (_request, reply, payload) => {
+    reply.header('x-content-type-options', 'nosniff');
+    reply.header('x-frame-options', 'DENY');
+    reply.header('referrer-policy', 'no-referrer');
+    reply.header(
+      'content-security-policy',
+      "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+    );
+    return payload;
+  });
+
+  const guards = createSecurityGuards(options.db, config);
+  const hasher = options.hasher ?? scryptHasher;
+  const rateLimiter = new SlidingWindowRateLimiter();
 
   app.get('/api/v1/health', async (_request, reply) => {
     const dbPing = await options.db.ping();
@@ -37,6 +71,27 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
       presets: Object.keys(FEATURE_PRESETS),
       modules: FEATURE_MODULES,
     };
+  });
+
+  registerAuthRoutes(app, {
+    db: options.db,
+    config,
+    guards,
+    hasher,
+    rateLimiter,
+    rateLimitEnabled: options.rateLimitEnabled ?? true,
+    otpDispatcher: options.otpDispatcher,
+  });
+
+  registerTenancyRoutes(app, {
+    db: options.db,
+    guards,
+  });
+
+  registerAdminRoutes(app, {
+    db: options.db,
+    config,
+    guards,
   });
 
   return app;

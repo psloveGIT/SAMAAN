@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 const LOCAL_HOSTS = new Set(['127.0.0.1', 'localhost']);
 
@@ -28,4 +28,17 @@ export function collectExternalRequests(page: Page): string[] {
   });
 
   return externalUrls;
+}
+
+/**
+ * Opens the app and signs into the Demo Super Admin account via the 1-click dev/demo button
+ * so Phase 0 workspace regression tests run cleanly on the authenticated Executive Dashboard.
+ */
+export async function gotoAuthenticatedDashboard(page: Page): Promise<void> {
+  await page.goto('/', { waitUntil: 'networkidle' });
+  const quickOwnerBtn = page.getByTestId('quick-demo-owner-login');
+  if (await quickOwnerBtn.isVisible()) {
+    await quickOwnerBtn.click();
+  }
+  await expect(page.getByTestId('data-table-section')).toBeVisible();
 }

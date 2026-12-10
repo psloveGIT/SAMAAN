@@ -7,6 +7,7 @@ import {
   PackageCheck,
   Settings,
   Shield,
+  ShieldCheck,
   Truck,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -20,7 +21,8 @@ export interface NavItemConfig {
   moduleKey: ModuleKey;
   icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
   implemented: boolean;
-  action?: 'dashboard' | 'settings';
+  action?: 'dashboard' | 'admin' | 'settings';
+  ownerOnly?: boolean;
 }
 
 export const NAV_GROUP_ORDER: readonly NavGroupKey[] = [
@@ -40,6 +42,16 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     icon: LayoutDashboard,
     implemented: true,
     action: 'dashboard',
+  },
+  {
+    id: 'admin',
+    group: 'general',
+    labelKey: 'nav.items.admin',
+    moduleKey: 'core.inventory',
+    icon: ShieldCheck,
+    implemented: true,
+    action: 'admin',
+    ownerOnly: true,
   },
   {
     id: 'in-transit',

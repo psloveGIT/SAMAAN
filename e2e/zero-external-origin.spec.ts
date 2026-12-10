@@ -1,12 +1,12 @@
 import { expect, test } from '@playwright/test';
-import { collectExternalRequests } from './helpers.js';
+import { collectExternalRequests, gotoAuthenticatedDashboard } from './helpers.js';
 
 test('makes zero external network requests across all 4 themes, modes, i18n, and modal', async ({
   page,
 }) => {
   const externalRequests = collectExternalRequests(page);
 
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   // Verify self-hosted Vazirmatn Variable font is active and loaded locally
   const fontCheck = await page.evaluate(async () => {

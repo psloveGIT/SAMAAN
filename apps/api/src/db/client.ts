@@ -1,11 +1,12 @@
 import { mkdirSync } from 'node:fs';
 import { PGlite } from '@electric-sql/pglite';
-import { drizzle as drizzlePg, type NodePgDatabase } from 'drizzle-orm/node-postgres';
-import { drizzle as drizzlePglite, type PgliteDatabase } from 'drizzle-orm/pglite';
+import { drizzle as drizzlePg } from 'drizzle-orm/node-postgres';
+import type { PgDatabase, PgQueryResultHKT } from 'drizzle-orm/pg-core';
+import { drizzle as drizzlePglite } from 'drizzle-orm/pglite';
 import pg from 'pg';
 import * as schema from './schema.js';
 
-export type SamaanOrm = PgliteDatabase<typeof schema> | NodePgDatabase<typeof schema>;
+export type SamaanOrm = PgDatabase<PgQueryResultHKT, typeof schema>;
 
 export interface DbPingResult {
   ok: boolean;
@@ -15,6 +16,7 @@ export interface DbPingResult {
 export interface DbHandle {
   driver: 'pglite' | 'postgres';
   orm: SamaanOrm;
+  execSql: (sql: string) => Promise<void>;
   ping: () => Promise<DbPingResult>;
   close: () => Promise<void>;
 }
@@ -31,11 +33,14 @@ export async function createDb(options: CreateDbOptions): Promise<DbHandle> {
       throw new Error('databaseUrl is required for postgres driver');
     }
     const pool = new pg.Pool({ connectionString: options.databaseUrl });
-    const orm = drizzlePg(pool, { schema });
+    const orm = drizzlePg(pool, { schema }) as unknown as SamaanOrm;
 
     return {
       driver: 'postgres',
       orm,
+      execSql: async (sql: string) => {
+        await pool.query(sql);
+      },
       ping: async () => {
         try {
           const res = await pool.query<{ v: string }>('select version() as v');
@@ -57,11 +62,14 @@ export async function createDb(options: CreateDbOptions): Promise<DbHandle> {
 
   const client = dataDir && dataDir !== ':memory:' ? new PGlite(dataDir) : new PGlite();
   await client.waitReady;
-  const orm = drizzlePglite(client, { schema });
+  const orm = drizzlePglite(client, { schema }) as unknown as SamaanOrm;
 
   return {
     driver: 'pglite',
     orm,
+    execSql: async (sql: string) => {
+      await client.exec(sql);
+    },
     ping: async () => {
       try {
         const res = await client.query<{ v: string }>('select version() as v');

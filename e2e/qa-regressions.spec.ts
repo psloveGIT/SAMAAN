@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test';
+import { gotoAuthenticatedDashboard } from './helpers.js';
 
 test('sidebar stays collapsible with always-visible expand button in EN LTR and FA RTL', async ({
   page,
@@ -6,7 +7,7 @@ test('sidebar stays collapsible with always-visible expand button in EN LTR and 
   await page.addInitScript(() => {
     window.localStorage.setItem('samaan.prefs.v1', JSON.stringify({ language: 'en' }));
   });
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   await page.getByTestId('sidebar-collapse-button').click();
   const expandBtn = page.getByTestId('sidebar-expand-button');
@@ -27,14 +28,14 @@ test('dual Gregorian date widens table column without clipping and shows live ba
       JSON.stringify({ language: 'en', dualDate: true }),
     );
   });
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   // Clean EN row-count pill without space before colon
   const rowsPillText = await page.getByTestId('table-rows-pill').textContent();
   expect(rowsPillText?.replace(/\s+/g, ' ').trim()).toBe('Rows:200');
 
-  // Concise EN user pill
-  await expect(page.locator('header')).toContainText('Demo Admin');
+  // Authenticated EN owner pill
+  await expect(page.locator('header')).toContainText('Arash Zoghi');
 
   // Live Gregorian badge visible directly below JalaliDatePicker (mutually exclusive with hover hint)
   const dateBadge = page.getByTestId('datepicker-gregorian-badge');
@@ -57,7 +58,7 @@ test('dual Gregorian date widens table column without clipping and shows live ba
 test('layout density dynamically resizes virtualized table rows between 36px, 48px, and 60px', async ({
   page,
 }) => {
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   const getFirstRowHeight = () =>
     page.evaluate(() => {
@@ -81,7 +82,7 @@ test('Outdoor Sunlight AAA renders white text on active nav item and auto-disabl
   await page.addInitScript(() => {
     window.localStorage.setItem('samaan.prefs.v1', JSON.stringify({ sunlight: true }));
   });
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   const activeNavColors = await page.evaluate(() => {
     const active = document.querySelector('aside .nav-item-active');
@@ -102,7 +103,7 @@ test('Outdoor Sunlight AAA renders white text on active nav item and auto-disabl
 test('Eye-Care overlay layers above drawers, frozen table column is opaque, and Privacy Blur protects KPIs and mobile', async ({
   page,
 }) => {
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   // Verify frozen sticky table cell has 100% opaque background (no alpha channel)
   const stickyBg = await page.evaluate(() => {
@@ -160,7 +161,7 @@ test('Eye-Care overlay layers above drawers, frozen table column is opaque, and 
 test('Document Detail Drawer, clean quantity formatting, mobile digits, and LTR font stepper work cleanly', async ({
   page,
 }) => {
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   // Zero duplicate Settings item in desktop sidebar
   await expect(page.getByTestId('desktop-sidebar').getByText('تنظیمات و ظاهر')).toHaveCount(1);

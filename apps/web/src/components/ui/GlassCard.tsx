@@ -1,6 +1,6 @@
-import type { ReactNode } from 'react';
+import type { HTMLAttributes, ReactNode } from 'react';
 
-export interface GlassCardProps {
+export interface GlassCardProps extends HTMLAttributes<HTMLElement> {
   children: ReactNode;
   variant?: 'glass' | 'inset';
   halo?: boolean;
@@ -14,11 +14,16 @@ export function GlassCard({
   halo = false,
   as: Tag = 'div',
   className = '',
+  ...rest
 }: GlassCardProps) {
   const baseClass =
     variant === 'glass'
       ? `glass rounded-2xl ${halo ? 'halo-top' : ''}`
       : 'surface-inset rounded-xl';
 
-  return <Tag className={`${baseClass} ${className}`.trim()}>{children}</Tag>;
+  return (
+    <Tag className={`${baseClass} ${className}`.trim()} {...rest}>
+      {children}
+    </Tag>
+  );
 }

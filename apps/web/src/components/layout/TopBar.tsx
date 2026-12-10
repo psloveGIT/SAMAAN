@@ -1,9 +1,13 @@
 import {
+  Award,
+  Check,
+  ChevronDown,
   Eye,
   EyeOff,
   Glasses,
   Languages,
   Layers,
+  Lock,
   Palette,
   Search,
   Sun,
@@ -11,10 +15,10 @@ import {
   Wifi,
   WifiOff,
 } from 'lucide-react';
-import { type RefObject, useEffect, useState } from 'react';
+import { type RefObject, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PowerCubeLogo } from '../../brand/PowerCubeLogo';
-import { DEMO_MODE } from '../../lib/demoMode';
+import { getLocalizedUserName, useAuth } from '../../features/auth/AuthProvider';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppButton, CodePill, StatusBadge } from '../ui';
 
@@ -23,6 +27,43 @@ export interface TopBarProps {
   onSearchChange: (value: string) => void;
   searchInputRef: RefObject<HTMLInputElement | null>;
   onOpenSettings: () => void;
+  onOpenAccount: () => void;
+  onOpenAccountForPin: () => void;
+}
+
+function formatCompactUserName(name: string): string {
+  return name
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatCompactPlantName(
+  code: string,
+  nameFa: string,
+  nameEn: string,
+  lang: 'fa' | 'en',
+): string {
+  if (code.toUpperCase() === 'NK') {
+    return lang === 'fa' ? 'نیروگاه نکا' : 'Neka Plant';
+  }
+  const raw = lang === 'fa' ? nameFa : nameEn;
+  return raw
+    .replace(/\s*\([^)]*\)\s*/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function formatOrgWithCode(name: string, code: string): string {
+  const cleanCode = code.trim().toUpperCase();
+  const escaped = cleanCode.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const base = name.replace(new RegExp(`\\s*\\(${escaped}\\)\\s*$`, 'i'), '').trim();
+  return `${base} (${cleanCode})`;
+}
+
+function stripRedundantCodeSuffix(name: string, code: string): string {
+  const escaped = code.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return name.replace(new RegExp(`\\s*\\(${escaped}\\)\\s*$`, 'i'), '').trim();
 }
 
 export function TopBar({
@@ -30,12 +71,19 @@ export function TopBar({
   onSearchChange,
   searchInputRef,
   onOpenSettings,
+  onOpenAccount,
+  onOpenAccountForPin,
 }: TopBarProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
+  const { user, tenancy, quickUnlock, backendMode, switchProject, lockScreen } = useAuth();
+  const lang = prefs.language;
+
   const [online, setOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const switcherRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const onOnline = () => setOnline(true);
@@ -48,13 +96,55 @@ export function TopBar({
     };
   }, []);
 
+  useEffect(() => {
+    if (!switcherOpen) return undefined;
+    const onOutside = (event: MouseEvent) => {
+      if (switcherRef.current && !switcherRef.current.contains(event.target as Node)) {
+        setSwitcherOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onOutside);
+    return () => window.removeEventListener('mousedown', onOutside);
+  }, [switcherOpen]);
+
   const toggleLanguage = () => {
     setPrefs({ language: prefs.language === 'fa' ? 'en' : 'fa' });
   };
 
+  const activeProjectCode = tenancy?.project.code ?? 'NK';
+  const activeProjectFullName = tenancy
+    ? lang === 'fa'
+      ? tenancy.project.name_fa
+      : tenancy.project.name_en
+    : t('app.plantName');
+  const activeProjectShortName = tenancy
+    ? formatCompactPlantName(
+        tenancy.project.code,
+        tenancy.project.name_fa,
+        tenancy.project.name_en,
+        lang,
+      )
+    : t('app.plantShortName');
+  const activeOrgName = tenancy?.organization
+    ? lang === 'fa'
+      ? tenancy.organization.name_fa
+      : tenancy.organization.name_en
+    : t('app.orgName');
+  const activeRole = tenancy?.role ?? (user?.is_owner ? 'owner' : 'viewer');
+  const fullUserName = user ? getLocalizedUserName(user, lang) : t('app.demoUser');
+  const compactUserName = formatCompactUserName(fullUserName);
+
+  const handleQuickLockClick = () => {
+    if (!quickUnlock.pin_configured) {
+      onOpenAccountForPin();
+      return;
+    }
+    lockScreen();
+  };
+
   return (
     <header className="glass halo-top z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2 sm:flex-nowrap">
-      {/* Brand (Mobile) + Compact Active Plant Switcher */}
+      {/* Brand (Mobile) + Multi-Tenant Active Plant Switcher */}
       <div className="flex shrink-0 items-center gap-2">
         <div className="flex items-center gap-2 lg:hidden">
           <PowerCubeLogo
@@ -66,27 +156,91 @@ export function TopBar({
           <span className="text-sm font-extrabold text-fg">{t('app.name')}</span>
         </div>
 
-        <div
-          className="surface-inset hidden items-center gap-2 rounded-xl px-2.5 py-1.5 sm:inline-flex"
-          title={t('app.plantName')}
-        >
-          <CodePill code="NK" tone="accent" />
-          <span className="max-w-[116px] truncate text-xs font-semibold text-fg 2xl:max-w-[200px]">
-            {t('app.plantShortName')}
-          </span>
+        <div ref={switcherRef} className="relative hidden sm:block">
+          <button
+            type="button"
+            data-testid="project-switcher-button"
+            aria-expanded={switcherOpen}
+            onClick={() => setSwitcherOpen((v) => !v)}
+            title={`${activeOrgName} — ${activeProjectFullName}`}
+            className="surface-inset inline-flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-1.5 transition-colors duration-200 hover:bg-[rgb(var(--halo-1-rgb)/0.14)] focus-visible:outline-2 focus-visible:outline-accent"
+          >
+            <CodePill code={activeProjectCode} tone="accent" />
+            <span className="max-w-[116px] truncate whitespace-nowrap text-xs font-semibold text-fg 2xl:max-w-[180px]">
+              {activeProjectShortName}
+            </span>
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
+          </button>
+
+          {switcherOpen ? (
+            <div
+              data-testid="project-switcher-menu"
+              className="glass-panel absolute start-0 top-full z-50 mt-2 w-72 rounded-2xl p-2.5 shadow-xl"
+            >
+              <div className="flex items-center justify-between gap-2 border-b border-line px-2 pb-2">
+                <span className="text-[11px] font-bold text-muted">
+                  {t('tenancy.accessiblePlants')}
+                </span>
+                <StatusBadge tone="info" label={t(`roles.${activeRole}`)} />
+              </div>
+              <div className="mt-2 flex flex-col gap-1">
+                {(tenancy?.accessible_projects ?? []).map((proj) => {
+                  const isCurrent = proj.id === tenancy?.project.id;
+                  return (
+                    <button
+                      key={proj.id}
+                      type="button"
+                      data-testid={`switch-project-${proj.code}`}
+                      onClick={() => {
+                        setSwitcherOpen(false);
+                        if (!isCurrent) {
+                          void switchProject(proj.id);
+                        }
+                      }}
+                      className={`flex w-full cursor-pointer items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-start text-xs transition-colors duration-150 ${
+                        isCurrent
+                          ? 'nav-item-active font-bold text-fg'
+                          : 'text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.12)]'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        <span className="block truncate font-semibold">
+                          {stripRedundantCodeSuffix(
+                            lang === 'fa' ? proj.name_fa : proj.name_en,
+                            proj.code,
+                          )}
+                        </span>
+                        <span className="block truncate text-[11px] text-muted">
+                          {formatOrgWithCode(
+                            lang === 'fa' ? proj.organization_name_fa : proj.organization_name_en,
+                            proj.organization_code,
+                          )}
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5">
+                        <CodePill code={proj.code} tone={isCurrent ? 'accent' : 'default'} />
+                        {isCurrent ? <Check className="h-3.5 w-3.5 text-accent" /> : null}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
         </div>
 
-        {DEMO_MODE ? <StatusBadge tone="info" label={t('app.demoBadge')} /> : null}
+        {backendMode === 'demo' ? <StatusBadge tone="info" label={t('app.demoBadge')} /> : null}
       </div>
 
-      {/* Global Command Search (Ctrl+K) — Guaranteed un-crushed minimum width */}
-      <div className="relative order-3 w-full sm:order-2 sm:min-w-[210px] sm:max-w-md sm:flex-1">
+      {/* Global Command Search (Ctrl+K) — Guaranteed min-width 200px on desktop */}
+      <div className="relative order-3 w-full sm:order-2 sm:min-w-[200px] sm:max-w-md sm:flex-1">
         <Search
           className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
           aria-hidden="true"
         />
         <input
           ref={searchInputRef}
+          data-testid="global-search-input"
           type="search"
           value={searchQuery}
           onChange={(event) => onSearchChange(event.target.value)}
@@ -99,7 +253,7 @@ export function TopBar({
         </span>
       </div>
 
-      {/* Quick Comfort Controls + Sync + Profile */}
+      {/* Quick Comfort Controls + Quick Lock + Account Menu */}
       <div className="order-2 flex shrink-0 items-center gap-1 sm:order-3">
         <span
           className="topbar-status-pill surface-inset hidden items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-fg md:inline-flex"
@@ -184,6 +338,17 @@ export function TopBar({
         />
 
         <AppButton
+          variant="ghost"
+          size="sm"
+          className="topbar-util-btn"
+          data-testid="quick-lock-button"
+          onClick={handleQuickLockClick}
+          aria-label={t('lock.buttonLabel')}
+          title={t('lock.buttonLabel')}
+          icon={<Lock className="h-4 w-4" aria-hidden="true" />}
+        />
+
+        <AppButton
           variant="secondary"
           size="sm"
           className="topbar-util-btn"
@@ -194,20 +359,26 @@ export function TopBar({
           icon={<Palette className="h-4 w-4" aria-hidden="true" />}
         />
 
-        <div
-          className="surface-inset hidden items-center gap-2 rounded-xl px-2 py-1.5 lg:flex"
-          title={t('app.demoRole')}
+        <button
+          type="button"
+          data-testid="account-menu-button"
+          onClick={onOpenAccount}
+          title={`${fullUserName} — ${t(`roles.${activeRole}`)}`}
+          className="surface-inset hidden cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors duration-200 hover:bg-[rgb(var(--halo-1-rgb)/0.14)] focus-visible:outline-2 focus-visible:outline-accent lg:flex"
         >
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--halo-1-rgb)/0.2)] text-fg">
             <User className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
           <span
             data-sensitive="true"
-            className="privacy-sensitive max-w-[140px] truncate text-xs font-semibold text-fg 2xl:max-w-[180px]"
+            className="privacy-sensitive max-w-[126px] truncate whitespace-nowrap text-xs font-semibold text-fg 2xl:max-w-[168px]"
           >
-            {t('app.demoUser')}
+            {compactUserName}
           </span>
-        </div>
+          {user?.trusted_email_badge ? (
+            <Award className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+          ) : null}
+        </button>
       </div>
     </header>
   );

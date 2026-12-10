@@ -91,6 +91,18 @@ html[lang="en"] body {
   cursor: not-allowed;
 }
 
+/* Suppress Microsoft Edge / IE native password-reveal eye icon so custom toggles never collide */
+input::-ms-reveal,
+input::-ms-clear {
+  display: none;
+}
+
+/* Ensure native select dropdown options respect dark/light theme surface & text tokens */
+select option {
+  background-color: rgb(var(--surface-rgb));
+  color: rgb(var(--text-rgb));
+}
+
 /* Custom subtle scrollbars */
 * {
   scrollbar-width: thin;
@@ -193,6 +205,26 @@ html[dir="rtl"] .table-scroll-fade-trail {
     rgb(var(--surface-rgb) / 0.92) 0%,
     rgb(var(--surface-rgb) / 0) 100%
   );
+}
+
+@keyframes samaan-pin-shake {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20%,
+  60% {
+    transform: translate3d(-7px, 0, 0);
+  }
+  40%,
+  80% {
+    transform: translate3d(7px, 0, 0);
+  }
+}
+
+.samaan-pin-shake {
+  animation: samaan-pin-shake 320ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
 }
 
 @media (prefers-reduced-motion: reduce) {

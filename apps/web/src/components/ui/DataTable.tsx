@@ -1,6 +1,6 @@
 import { toExcelSafeTsv } from '@samaan/shared';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Copy } from 'lucide-react';
+import { Copy, Inbox } from 'lucide-react';
 import { type ReactNode, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useFormat } from '../../lib/useFormat';
@@ -27,6 +27,7 @@ export interface DataTableProps<T> {
   subtitle?: string;
   heightClass?: string;
   headerActions?: ReactNode;
+  emptyMessage?: string;
 }
 
 const DENSITY_ROW_HEIGHT = {
@@ -43,6 +44,7 @@ export function DataTable<T>({
   subtitle,
   heightClass = 'h-[440px]',
   headerActions,
+  emptyMessage,
 }: DataTableProps<T>) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
@@ -149,104 +151,121 @@ export function DataTable<T>({
       </div>
 
       <div className="relative">
-        <div
-          ref={scrollParentRef}
-          style={{ scrollbarGutter: 'stable' }}
-          className={`samaan-scroll-contain ${heightClass} overflow-auto pb-3.5 pe-2`}
-        >
-          <table
-            style={{ minWidth: `${totalMinWidth}px` }}
-            className="w-full table-fixed border-collapse border-b border-line/60 text-sm"
+        {rows.length === 0 ? (
+          <div
+            data-testid="data-table-empty"
+            className="flex min-h-[220px] flex-col items-center justify-center gap-3 px-6 py-10 text-center"
           >
-            <colgroup>
-              {columns.map((col) => (
-                <col key={col.key} style={{ width: `${col.widthPx ?? 130}px` }} />
-              ))}
-            </colgroup>
+            <span className="surface-inset flex h-12 w-12 items-center justify-center rounded-2xl text-muted">
+              <Inbox className="h-6 w-6" aria-hidden="true" />
+            </span>
+            <p className="max-w-md text-sm font-medium leading-relaxed text-muted">
+              {emptyMessage ?? t('common.emptyList')}
+            </p>
+          </div>
+        ) : (
+          <div
+            ref={scrollParentRef}
+            style={{ scrollbarGutter: 'stable' }}
+            className={`samaan-scroll-contain ${heightClass} overflow-auto pb-3.5 pe-2`}
+          >
+            <table
+              style={{ minWidth: `${totalMinWidth}px` }}
+              className="w-full table-fixed border-collapse border-b border-line/60 text-sm"
+            >
+              <colgroup>
+                {columns.map((col) => (
+                  <col key={col.key} style={{ width: `${col.widthPx ?? 130}px` }} />
+                ))}
+              </colgroup>
 
-            <thead className="table-header-opaque sticky top-0 z-30 border-b-2 border-line">
-              <tr>
-                {columns.map((col) => {
-                  const alignClass =
-                    col.align === 'center'
-                      ? 'text-center'
-                      : col.align === 'end'
-                        ? 'text-end'
-                        : 'text-start';
-                  const frozenClass = col.frozen
-                    ? 'table-header-opaque table-sticky-shadow sticky start-0 z-40 border-e border-line'
-                    : '';
+              <thead className="table-header-opaque sticky top-0 z-30 border-b-2 border-line">
+                <tr>
+                  {columns.map((col) => {
+                    const alignClass =
+                      col.align === 'center'
+                        ? 'text-center'
+                        : col.align === 'end'
+                          ? 'text-end'
+                          : 'text-start';
+                    const frozenClass = col.frozen
+                      ? 'table-header-opaque table-sticky-shadow sticky start-0 z-40 border-e border-line'
+                      : '';
+                    return (
+                      <th
+                        key={col.key}
+                        scope="col"
+                        className={`whitespace-nowrap px-3.5 py-2.5 text-xs font-bold text-muted ${alignClass} ${frozenClass} ${gridCellClass} ${col.widthClass ?? ''}`.trim()}
+                      >
+                        {col.header}
+                      </th>
+                    );
+                  })}
+                </tr>
+              </thead>
+
+              <tbody>
+                {paddingTop > 0 ? (
+                  <tr>
+                    <td
+                      colSpan={columns.length}
+                      style={{ height: `${paddingTop}px`, padding: 0 }}
+                    />
+                  </tr>
+                ) : null}
+
+                {virtualItems.map((virtualRow) => {
+                  const row = rows[virtualRow.index];
+                  if (!row) return null;
+                  const isZebra = prefs.zebra && virtualRow.index % 2 === 1;
                   return (
-                    <th
-                      key={col.key}
-                      scope="col"
-                      className={`whitespace-nowrap px-3.5 py-2.5 text-xs font-bold text-muted ${alignClass} ${frozenClass} ${gridCellClass} ${col.widthClass ?? ''}`.trim()}
+                    <tr
+                      key={getRowId(row)}
+                      style={{ height: `${rowHeight}px` }}
+                      className={`samaan-row-hover transition-colors duration-150 ease-out ${gridRowClass} ${isZebra ? 'samaan-zebra-row' : ''}`}
                     >
-                      {col.header}
-                    </th>
+                      {columns.map((col) => {
+                        const alignClass =
+                          col.align === 'center'
+                            ? 'text-center'
+                            : col.align === 'end'
+                              ? 'text-end'
+                              : 'text-start';
+                        const frozenClass = col.frozen
+                          ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow sticky start-0 z-20 border-e border-line`
+                          : '';
+                        return (
+                          <td
+                            key={col.key}
+                            className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass}`.trim()}
+                          >
+                            {col.sensitive ? (
+                              <div data-sensitive="true" className="privacy-sensitive min-w-0">
+                                {col.cell(row)}
+                              </div>
+                            ) : (
+                              col.cell(row)
+                            )}
+                          </td>
+                        );
+                      })}
+                    </tr>
                   );
                 })}
-              </tr>
-            </thead>
 
-            <tbody>
-              {paddingTop > 0 ? (
-                <tr>
-                  <td colSpan={columns.length} style={{ height: `${paddingTop}px`, padding: 0 }} />
-                </tr>
-              ) : null}
-
-              {virtualItems.map((virtualRow) => {
-                const row = rows[virtualRow.index];
-                if (!row) return null;
-                const isZebra = prefs.zebra && virtualRow.index % 2 === 1;
-                return (
-                  <tr
-                    key={getRowId(row)}
-                    style={{ height: `${rowHeight}px` }}
-                    className={`samaan-row-hover transition-colors duration-150 ease-out ${gridRowClass} ${isZebra ? 'samaan-zebra-row' : ''}`}
-                  >
-                    {columns.map((col) => {
-                      const alignClass =
-                        col.align === 'center'
-                          ? 'text-center'
-                          : col.align === 'end'
-                            ? 'text-end'
-                            : 'text-start';
-                      const frozenClass = col.frozen
-                        ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow sticky start-0 z-20 border-e border-line`
-                        : '';
-                      return (
-                        <td
-                          key={col.key}
-                          className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass}`.trim()}
-                        >
-                          {col.sensitive ? (
-                            <div data-sensitive="true" className="privacy-sensitive min-w-0">
-                              {col.cell(row)}
-                            </div>
-                          ) : (
-                            col.cell(row)
-                          )}
-                        </td>
-                      );
-                    })}
+                {paddingBottom > 0 ? (
+                  <tr>
+                    <td
+                      colSpan={columns.length}
+                      style={{ height: `${paddingBottom}px`, padding: 0 }}
+                    />
                   </tr>
-                );
-              })}
-
-              {paddingBottom > 0 ? (
-                <tr>
-                  <td
-                    colSpan={columns.length}
-                    style={{ height: `${paddingBottom}px`, padding: 0 }}
-                  />
-                </tr>
-              ) : null}
-            </tbody>
-          </table>
-        </div>
-        {hasTrailingOverflow ? (
+                ) : null}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {rows.length > 0 && hasTrailingOverflow ? (
           <div
             aria-hidden="true"
             className="table-scroll-fade-trail pointer-events-none absolute inset-y-0 end-2 z-20 w-7"

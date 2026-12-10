@@ -15,6 +15,7 @@
     "build": "pnpm -r run build",
     "dev": "pnpm --filter @samaan/web dev",
     "dev:api": "pnpm --filter @samaan/api dev",
+    "dev:all": "node scripts/dev-fullstack.mjs",
     "preview": "pnpm --filter @samaan/web preview",
     "build:demo": "pnpm --filter @samaan/web build:demo",
     "test:e2e": "playwright test",
@@ -23,6 +24,9 @@
     "db:generate": "pnpm --filter @samaan/api db:generate",
     "db:migrate": "pnpm --filter @samaan/api db:migrate",
     "db:push": "pnpm --filter @samaan/api db:push",
+    "db:seed": "pnpm --filter @samaan/api db:seed",
+    "samaan:create-owner": "pnpm --filter @samaan/api samaan:create-owner",
+    "samaan:reset-owner": "pnpm --filter @samaan/api samaan:reset-owner",
     "guard:privacy": "node scripts/privacy-guard.mjs"
   },
   "devDependencies": {

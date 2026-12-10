@@ -1,6 +1,12 @@
 import { z } from 'zod';
 import { UuidSchema } from '../ids.js';
-import { iranMobileSchema, isDisposableEmail } from '../validators.js';
+import {
+  devicePinSchema,
+  iranMobileSchema,
+  isCommonPassword,
+  isDisposableEmail,
+  otpCodeSchema,
+} from '../validators.js';
 import { IsoDateTimeSchema } from './tenancy.js';
 
 export const RoleSchema = z.enum([
@@ -73,10 +79,15 @@ export const UserSchema = z.object({
     .regex(/^[a-z0-9._-]{3,32}$/)
     .nullable()
     .optional(),
+  job_title: z.string().max(120).nullable().optional(),
+  organization_text: z.string().max(150).nullable().optional(),
   status: UserStatusSchema.default('pending_approval'),
+  is_owner: z.boolean().default(false),
   allow_multi_session: z.boolean().default(false),
   max_active_sessions: z.number().int().min(1).max(10).default(1),
   trusted_email_badge: z.boolean().default(false),
+  must_change_password: z.boolean().default(false),
+  deactivated_at: IsoDateTimeSchema.nullable().optional(),
   created_at: IsoDateTimeSchema,
   updated_at: IsoDateTimeSchema,
 });
@@ -122,6 +133,8 @@ export const SignUpSchema = z
     requested_role: SelfRequestableRoleSchema,
     terms: z.literal(true),
     website: z.string().max(0, 'Honeypot must remain empty').optional().default(''),
+    captcha_id: UuidSchema.optional(),
+    captcha_answer: z.string().trim().min(1).max(16).optional(),
   })
   .superRefine((data, ctx) => {
     if (data.password !== data.password_confirm) {
@@ -129,6 +142,13 @@ export const SignUpSchema = z
         code: z.ZodIssueCode.custom,
         path: ['password_confirm'],
         message: 'Password confirmation does not match',
+      });
+    }
+    if (isCommonPassword(data.password)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['password'],
+        message: 'Password is too common; choose a stronger passphrase',
       });
     }
     const lowerPw = data.password.toLowerCase();
@@ -158,11 +178,31 @@ export const SignUpSchema = z
   });
 export type SignUpInput = z.infer<typeof SignUpSchema>;
 
+export const RegisterApiRequestSchema = SignUpSchema.superRefine((data, ctx) => {
+  if (!data.captcha_id) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['captcha_id'],
+      message: 'Captcha challenge ID is required',
+    });
+  }
+  if (!data.captcha_answer) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['captcha_answer'],
+      message: 'Captcha answer is required',
+    });
+  }
+});
+export type RegisterApiRequest = z.infer<typeof RegisterApiRequestSchema>;
+
 export const LoginSchema = z.object({
   identifier: z.string().trim().min(3).max(150),
   password: z.string().min(1).max(128),
   remember_me: z.boolean().default(false),
   device_id: z.string().trim().min(4).max(128),
+  device_label: z.string().trim().max(120).optional(),
+  force_replace: z.boolean().default(false),
 });
 export type LoginInput = z.infer<typeof LoginSchema>;
 
@@ -227,3 +267,281 @@ export function decideSessionAdmission(
     revokeSessionIds: live.slice(0, excess).map((s) => s.id),
   };
 }
+
+export const SessionLimitReachedDetailsSchema = z.object({
+  max_active_sessions: z.number().int().min(1).max(10),
+  active_session_count: z.number().int().nonnegative(),
+  allow_multi_session: z.boolean(),
+  active_sessions: z.array(
+    z.object({
+      id: UuidSchema,
+      device_id: z.string(),
+      device_label: z.string().nullable().optional(),
+      last_seen_at: IsoDateTimeSchema,
+      created_at: IsoDateTimeSchema,
+    }),
+  ),
+});
+export type SessionLimitReachedDetails = z.infer<typeof SessionLimitReachedDetailsSchema>;
+
+export const CaptchaChallengeResponseSchema = z.object({
+  captcha_id: UuidSchema,
+  question_fa: z.string(),
+  question_en: z.string(),
+  expires_at: IsoDateTimeSchema,
+});
+export type CaptchaChallengeResponse = z.infer<typeof CaptchaChallengeResponseSchema>;
+
+export const OtpChannelSchema = z.enum(['email', 'sms']);
+export type OtpChannel = z.infer<typeof OtpChannelSchema>;
+
+export const OtpPurposeSchema = z.enum(['registration', 'password_reset', 'verify_contact']);
+export type OtpPurpose = z.infer<typeof OtpPurposeSchema>;
+
+export const OtpSendRequestSchema = z.object({
+  target: z.string().trim().min(3).max(150),
+  channel: OtpChannelSchema.default('email'),
+  purpose: OtpPurposeSchema.default('registration'),
+});
+export type OtpSendRequest = z.infer<typeof OtpSendRequestSchema>;
+
+export const OtpVerifyRequestSchema = z.object({
+  target: z.string().trim().min(3).max(150),
+  code: otpCodeSchema,
+  purpose: OtpPurposeSchema.default('registration'),
+});
+export type OtpVerifyRequest = z.infer<typeof OtpVerifyRequestSchema>;
+
+export const PasswordForgotRequestSchema = z.object({
+  identifier: z.string().trim().min(3).max(150),
+  channel: OtpChannelSchema.optional(),
+});
+export type PasswordForgotRequest = z.infer<typeof PasswordForgotRequestSchema>;
+
+export const PasswordResetRequestSchema = z
+  .object({
+    identifier: z.string().trim().min(3).max(150),
+    code: z.string().trim().min(6).max(32),
+    new_password: z.string().min(10, 'Password must be at least 10 characters').max(128),
+    new_password_confirm: z.string().min(10).max(128),
+  })
+  .superRefine((data, ctx) => {
+    if (data.new_password !== data.new_password_confirm) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['new_password_confirm'],
+        message: 'Password confirmation does not match',
+      });
+    }
+    if (isCommonPassword(data.new_password)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['new_password'],
+        message: 'Password is too common; choose a stronger passphrase',
+      });
+    }
+  });
+export type PasswordResetRequest = z.infer<typeof PasswordResetRequestSchema>;
+
+export const PasswordChangeRequestSchema = z
+  .object({
+    current_password: z.string().min(1).max(128),
+    new_password: z.string().min(10, 'Password must be at least 10 characters').max(128),
+    new_password_confirm: z.string().min(10).max(128),
+  })
+  .superRefine((data, ctx) => {
+    if (data.new_password !== data.new_password_confirm) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['new_password_confirm'],
+        message: 'Password confirmation does not match',
+      });
+    }
+    if (isCommonPassword(data.new_password)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['new_password'],
+        message: 'Password is too common; choose a stronger passphrase',
+      });
+    }
+  });
+export type PasswordChangeRequest = z.infer<typeof PasswordChangeRequestSchema>;
+
+export const PinSetupRequestSchema = z.object({
+  device_id: z.string().trim().min(4).max(128),
+  device_label: z.string().trim().max(120).optional(),
+  pin: devicePinSchema,
+});
+export type PinSetupRequest = z.infer<typeof PinSetupRequestSchema>;
+
+export const PinVerifyRequestSchema = z.object({
+  device_id: z.string().trim().min(4).max(128),
+  pin: devicePinSchema,
+});
+export type PinVerifyRequest = z.infer<typeof PinVerifyRequestSchema>;
+
+export const PasskeyRegisterRequestSchema = z.object({
+  device_id: z.string().trim().min(4).max(128),
+  credential_id: z.string().trim().min(8).max(512),
+  public_key: z.string().trim().min(16).max(4096),
+  device_label: z.string().trim().max(120).optional(),
+  transports: z.array(z.string().trim().max(32)).default([]),
+});
+export type PasskeyRegisterRequest = z.infer<typeof PasskeyRegisterRequestSchema>;
+
+export const RegistrationRequestStatusSchema = z.enum([
+  'pending',
+  'approved',
+  'rejected',
+  'cancelled',
+]);
+export type RegistrationRequestStatus = z.infer<typeof RegistrationRequestStatusSchema>;
+
+export const RegistrationRequestSchema = z.object({
+  id: UuidSchema,
+  user_id: UuidSchema,
+  project_id: UuidSchema,
+  invite_id: UuidSchema.nullable().optional(),
+  requested_role: SelfRequestableRoleSchema,
+  job_title: z.string().max(120).nullable().optional(),
+  organization_text: z.string().max(150).nullable().optional(),
+  status: RegistrationRequestStatusSchema,
+  reviewed_by: UuidSchema.nullable().optional(),
+  reviewed_at: IsoDateTimeSchema.nullable().optional(),
+  review_note: z.string().max(500).nullable().optional(),
+  created_at: IsoDateTimeSchema,
+  updated_at: IsoDateTimeSchema,
+});
+export type RegistrationRequest = z.infer<typeof RegistrationRequestSchema>;
+
+export const ProjectAssignmentInputSchema = z.object({
+  project_id: UuidSchema,
+  role: RoleSchema.refine((r) => r !== 'owner', {
+    message: 'Owner role cannot be assigned through UI approval',
+  }),
+  expires_at: IsoDateTimeSchema.nullable().optional(),
+});
+export type ProjectAssignmentInput = z.infer<typeof ProjectAssignmentInputSchema>;
+
+export const ApproveUserRequestSchema = z.object({
+  project_assignments: z.array(ProjectAssignmentInputSchema).min(1),
+  allow_multi_session: z.boolean().optional(),
+  max_active_sessions: z.number().int().min(1).max(10).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+export type ApproveUserRequest = z.infer<typeof ApproveUserRequestSchema>;
+
+export const RejectUserRequestSchema = z.object({
+  reason: z.string().trim().min(2).max(500),
+  project_id: UuidSchema.optional(),
+});
+export type RejectUserRequest = z.infer<typeof RejectUserRequestSchema>;
+
+export const UpdateSessionPolicyRequestSchema = z
+  .object({
+    allow_multi_session: z.boolean().optional(),
+    max_active_sessions: z.number().int().min(1).max(10).optional(),
+  })
+  .refine(
+    (data) => data.allow_multi_session !== undefined || data.max_active_sessions !== undefined,
+    {
+      message: 'Provide allow_multi_session and/or max_active_sessions',
+    },
+  );
+export type UpdateSessionPolicyRequest = z.infer<typeof UpdateSessionPolicyRequestSchema>;
+
+export const UpdateMembershipRequestSchema = z
+  .object({
+    role: RoleSchema.refine((r) => r !== 'owner', {
+      message: 'Owner role cannot be granted via membership update',
+    }).optional(),
+    status: MembershipStatusSchema.optional(),
+    expires_at: IsoDateTimeSchema.nullable().optional(),
+  })
+  .refine(
+    (data) => data.role !== undefined || data.status !== undefined || data.expires_at !== undefined,
+    { message: 'Provide at least one field to update' },
+  );
+export type UpdateMembershipRequest = z.infer<typeof UpdateMembershipRequestSchema>;
+
+export const DeactivateUserRequestSchema = z.object({
+  reason: z.string().trim().max(500).optional(),
+});
+export type DeactivateUserRequest = z.infer<typeof DeactivateUserRequestSchema>;
+
+export const CreateInviteRequestSchema = z.object({
+  project_id: UuidSchema,
+  role: SelfRequestableRoleSchema,
+  max_uses: z.number().int().min(1).max(1000).default(1),
+  expires_in_hours: z
+    .number()
+    .int()
+    .min(1)
+    .max(24 * 90)
+    .default(72),
+  auto_approve: z.boolean().default(false),
+  note: z.string().trim().max(300).optional(),
+});
+export type CreateInviteRequest = z.infer<typeof CreateInviteRequestSchema>;
+
+export const ProjectAccessRequestSchema = z.object({
+  project_id: UuidSchema,
+  requested_role: SelfRequestableRoleSchema,
+  note: z.string().trim().max(500).optional(),
+});
+export type ProjectAccessRequest = z.infer<typeof ProjectAccessRequestSchema>;
+
+export const AuthEventTypeSchema = z.enum([
+  'register_submitted',
+  'otp_sent',
+  'otp_verified',
+  'otp_failed',
+  'login_success',
+  'login_failed',
+  'login_locked',
+  'login_session_limit_blocked',
+  'login_session_replaced',
+  'logout',
+  'session_revoked',
+  'project_switched',
+  'cross_tenant_denied',
+  'pin_configured',
+  'pin_verified',
+  'pin_failed',
+  'pin_revoked',
+  'passkey_registered',
+  'passkey_revoked',
+  'password_reset_requested',
+  'password_reset_code_issued',
+  'password_reset_completed',
+  'password_changed',
+  'user_approved',
+  'user_rejected',
+  'user_deactivated',
+  'user_reactivated',
+  'session_policy_updated',
+  'membership_updated',
+  'invite_created',
+  'invite_revoked',
+  'organization_mutated',
+  'project_mutated',
+  'master_data_mutated',
+]);
+export type AuthEventType = z.infer<typeof AuthEventTypeSchema>;
+
+export const AuthAuditLogSchema = z.object({
+  id: UuidSchema,
+  event_type: AuthEventTypeSchema,
+  actor_user_id: UuidSchema.nullable().optional(),
+  target_user_id: UuidSchema.nullable().optional(),
+  project_id: UuidSchema.nullable().optional(),
+  session_id: UuidSchema.nullable().optional(),
+  device_id: z.string().max(128).nullable().optional(),
+  ip_address: z.string().max(64).nullable().optional(),
+  user_agent: z.string().max(512).nullable().optional(),
+  success: z.boolean(),
+  reason: z.string().max(500).nullable().optional(),
+  metadata: z.record(z.string(), z.unknown()).default({}),
+  created_at: IsoDateTimeSchema,
+});
+export type AuthAuditLog = z.infer<typeof AuthAuditLogSchema>;

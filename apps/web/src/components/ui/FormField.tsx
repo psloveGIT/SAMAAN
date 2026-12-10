@@ -9,6 +9,7 @@ export interface FormFieldProps {
   hint?: ReactNode;
   hintSensitive?: boolean;
   error?: string;
+  errorTestId?: string;
   required?: boolean;
   children: ReactNode;
   className?: string;
@@ -20,6 +21,7 @@ export function FormField({
   hint,
   hintSensitive = false,
   error,
+  errorTestId,
   required = false,
   children,
   className = '',
@@ -41,7 +43,7 @@ export function FormField({
       </label>
       {children}
       {error ? (
-        <p className="text-xs font-medium text-danger" role="alert">
+        <p data-testid={errorTestId} className="text-xs font-medium text-danger" role="alert">
           {error}
         </p>
       ) : hint ? (

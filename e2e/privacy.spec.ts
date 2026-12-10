@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
+import { gotoAuthenticatedDashboard } from './helpers.js';
 
 test('Alt+H toggles Privacy Blur Curtain cleanly', async ({ page }) => {
-  await page.goto('/', { waitUntil: 'networkidle' });
+  await gotoAuthenticatedDashboard(page);
 
   await expect(page.locator('html')).toHaveAttribute('data-privacy', 'off');
 

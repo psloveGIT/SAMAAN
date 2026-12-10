@@ -12,6 +12,7 @@ function resolveBasePath(): string {
 }
 
 const base = resolveBasePath();
+const apiTarget = process.env.VITE_API_TARGET?.trim() || 'http://127.0.0.1:3000';
 
 export default defineConfig({
   base,
@@ -20,6 +21,13 @@ export default defineConfig({
     host: '127.0.0.1',
     port: 5173,
     strictPort: true,
+    proxy: {
+      '/api': {
+        target: apiTarget,
+        changeOrigin: true,
+        secure: false,
+      },
+    },
   },
   preview: {
     host: '127.0.0.1',

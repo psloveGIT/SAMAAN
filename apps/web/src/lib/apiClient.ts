@@ -1,0 +1,1056 @@
+import type { AuthEventType, RegistrationMode, Role, SelfRequestableRole } from '@samaan/shared';
+import {
+  type AdminProjectDto,
+  type AdminUserDto,
+  ApiClientError,
+  type AuditLogDto,
+  type CaptchaResponseDto,
+  type InviteListItemDto,
+  type LocationDto,
+  type LoginResponseDto,
+  type MeResponseDto,
+  type OrganizationDto,
+  type OtpVerifyResponseDto,
+  type PublicProjectOptionDto,
+  type RegisterResponseDto,
+  type SafeUserDto,
+  type SessionSummaryDto,
+  type TenancyContextDto,
+  type UnitDto,
+  type WarehouseDto,
+} from './apiTypes';
+import { demoBackend } from './demoBackend';
+import { DEMO_MODE } from './demoMode';
+
+export type BackendMode = 'api' | 'demo';
+
+let activeMode: BackendMode = DEMO_MODE ? 'demo' : 'api';
+let cachedCsrfToken: string | null = null;
+let cachedProjectId: string | null = null;
+
+function readCookie(name: string): string | null {
+  if (typeof document === 'undefined') return null;
+  const parts = document.cookie.split(';');
+  for (const part of parts) {
+    const eq = part.indexOf('=');
+    if (eq <= 0) continue;
+    const key = part.slice(0, eq).trim();
+    if (key === name) {
+      try {
+        return decodeURIComponent(part.slice(eq + 1).trim());
+      } catch {
+        return part.slice(eq + 1).trim();
+      }
+    }
+  }
+  return null;
+}
+
+function getCsrfToken(): string | null {
+  return readCookie('samaan_csrf') ?? cachedCsrfToken;
+}
+
+export function getActiveBackendMode(): BackendMode {
+  return activeMode;
+}
+
+export function setClientProjectHeader(projectId: string | null): void {
+  cachedProjectId = projectId;
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE';
+  body?: unknown;
+  projectId?: string | null;
+}
+
+async function httpRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const method = options.method ?? 'GET';
+  const headers: Record<string, string> = {
+    Accept: 'application/json',
+  };
+
+  if (options.body !== undefined) {
+    headers['Content-Type'] = 'application/json';
+  }
+
+  const projectId = options.projectId ?? cachedProjectId;
+  if (projectId) {
+    headers['x-project-id'] = projectId;
+  }
+
+  if (method !== 'GET') {
+    const csrf = getCsrfToken();
+    if (csrf) {
+      headers['x-csrf-token'] = csrf;
+    }
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      method,
+      credentials: 'include',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new ApiClientError(0, 'NETWORK_UNREACHABLE', 'API server is unreachable');
+  }
+
+  const contentType = response.headers.get('content-type') ?? '';
+  if (!contentType.includes('application/json')) {
+    throw new ApiClientError(
+      response.status,
+      'NON_JSON_RESPONSE',
+      'Static preview without API backend',
+    );
+  }
+
+  const json = (await response.json()) as Record<string, unknown>;
+  if (!response.ok) {
+    const errObj =
+      json.error && typeof json.error === 'object'
+        ? (json.error as { code?: string; message?: string; details?: unknown })
+        : {};
+    throw new ApiClientError(
+      response.status,
+      errObj.code ?? `HTTP_${response.status}`,
+      errObj.message ?? 'خطا در ارتباط با سرور رخ داد.',
+      errObj.details,
+    );
+  }
+
+  return json as T;
+}
+
+function shouldFallbackToDemo(error: unknown): boolean {
+  if (!(error instanceof ApiClientError)) return false;
+  return (
+    error.code === 'NETWORK_UNREACHABLE' ||
+    error.code === 'NON_JSON_RESPONSE' ||
+    error.status === 502 ||
+    error.status === 503 ||
+    error.status === 504
+  );
+}
+
+async function withFallback<T>(apiFn: () => Promise<T>, demoFn: () => Promise<T>): Promise<T> {
+  if (activeMode === 'demo') {
+    return demoFn();
+  }
+  try {
+    return await apiFn();
+  } catch (error) {
+    if (shouldFallbackToDemo(error)) {
+      activeMode = 'demo';
+      return demoFn();
+    }
+    throw error;
+  }
+}
+
+export const samaanApi = {
+  async checkMode(): Promise<BackendMode> {
+    if (DEMO_MODE) {
+      activeMode = 'demo';
+      return 'demo';
+    }
+    try {
+      await httpRequest<{ status: string }>('/api/v1/health');
+      activeMode = 'api';
+      return 'api';
+    } catch {
+      activeMode = 'demo';
+      return 'demo';
+    }
+  },
+
+  getCaptcha(): Promise<CaptchaResponseDto> {
+    return withFallback(
+      () => httpRequest<CaptchaResponseDto>('/api/v1/auth/captcha'),
+      () => demoBackend.getCaptcha(),
+    );
+  },
+
+  getPublicProjects(): Promise<{ projects: PublicProjectOptionDto[] }> {
+    return withFallback(
+      () => httpRequest<{ projects: PublicProjectOptionDto[] }>('/api/v1/auth/projects'),
+      () => demoBackend.getPublicProjects(),
+    );
+  },
+
+  register(payload: Parameters<typeof demoBackend.register>[0]): Promise<RegisterResponseDto> {
+    return withFallback(
+      () =>
+        httpRequest<RegisterResponseDto>('/api/v1/auth/register', {
+          method: 'POST',
+          body: payload,
+        }),
+      () => demoBackend.register(payload),
+    );
+  },
+
+  sendOtp(payload: Parameters<typeof demoBackend.sendOtp>[0]) {
+    return withFallback(
+      () =>
+        httpRequest<{ sent: boolean; expires_at: string; dev_otp_hint?: string }>(
+          '/api/v1/auth/otp/send',
+          { method: 'POST', body: payload },
+        ),
+      () => demoBackend.sendOtp(payload),
+    );
+  },
+
+  verifyOtp(payload: Parameters<typeof demoBackend.verifyOtp>[0]): Promise<OtpVerifyResponseDto> {
+    return withFallback(
+      () =>
+        httpRequest<OtpVerifyResponseDto>('/api/v1/auth/otp/verify', {
+          method: 'POST',
+          body: payload,
+        }),
+      () => demoBackend.verifyOtp(payload),
+    );
+  },
+
+  async login(payload: Parameters<typeof demoBackend.login>[0]): Promise<LoginResponseDto> {
+    const res = await withFallback(
+      () =>
+        httpRequest<LoginResponseDto>('/api/v1/auth/login', {
+          method: 'POST',
+          body: payload,
+        }),
+      () => demoBackend.login(payload),
+    );
+    cachedCsrfToken = res.csrf_token;
+    cachedProjectId = res.session.active_project_id;
+    return res;
+  },
+
+  async logout(): Promise<{ logged_out: boolean }> {
+    try {
+      return await withFallback(
+        () => httpRequest<{ logged_out: boolean }>('/api/v1/auth/logout', { method: 'POST' }),
+        () => demoBackend.logout(),
+      );
+    } finally {
+      cachedCsrfToken = null;
+      cachedProjectId = null;
+    }
+  },
+
+  me(): Promise<MeResponseDto> {
+    return withFallback(
+      () => httpRequest<MeResponseDto>('/api/v1/me'),
+      () => demoBackend.me(),
+    );
+  },
+
+  listSessions(): Promise<{
+    allow_multi_session: boolean;
+    max_active_sessions: number;
+    sessions: SessionSummaryDto[];
+  }> {
+    return withFallback(
+      () =>
+        httpRequest<{
+          allow_multi_session: boolean;
+          max_active_sessions: number;
+          sessions: SessionSummaryDto[];
+        }>('/api/v1/auth/sessions'),
+      () => demoBackend.listSessions(),
+    );
+  },
+
+  revokeSession(sessionId: string): Promise<{ revoked: boolean }> {
+    return withFallback(
+      async () => {
+        await httpRequest(`/api/v1/auth/sessions/${encodeURIComponent(sessionId)}`, {
+          method: 'DELETE',
+        });
+        return { revoked: true };
+      },
+      () => demoBackend.revokeSession(sessionId),
+    );
+  },
+
+  forgotPassword(identifier: string): Promise<{ ok: boolean; dev_otp_hint?: string }> {
+    return withFallback(
+      () =>
+        httpRequest<{ ok: boolean; dev_otp_hint?: string }>('/api/v1/auth/password/forgot', {
+          method: 'POST',
+          body: { identifier },
+        }),
+      () => demoBackend.forgotPassword(identifier),
+    );
+  },
+
+  resetPassword(
+    payload: Parameters<typeof demoBackend.resetPassword>[0],
+  ): Promise<{ reset: boolean }> {
+    return withFallback(
+      () =>
+        httpRequest<{ reset: boolean }>('/api/v1/auth/password/reset', {
+          method: 'POST',
+          body: payload,
+        }),
+      () => demoBackend.resetPassword(payload),
+    );
+  },
+
+  setupPin(payload: {
+    device_id: string;
+    pin: string;
+    device_label?: string;
+  }): Promise<{ configured: boolean; pin_expires_at: string }> {
+    return withFallback(
+      () =>
+        httpRequest<{ configured: boolean; pin_expires_at: string }>('/api/v1/auth/pin/setup', {
+          method: 'POST',
+          body: payload,
+        }),
+      () => demoBackend.setupPin(payload),
+    );
+  },
+
+  verifyPin(payload: {
+    device_id: string;
+    pin: string;
+  }): Promise<{ unlocked: boolean; pin_expires_at: string }> {
+    return withFallback(
+      () =>
+        httpRequest<{ unlocked: boolean; pin_expires_at: string }>('/api/v1/auth/pin/verify', {
+          method: 'POST',
+          body: payload,
+        }),
+      () => demoBackend.verifyPin(payload),
+    );
+  },
+
+  removePin(): Promise<{ revoked: boolean }> {
+    return withFallback(
+      () => httpRequest<{ revoked: boolean }>('/api/v1/auth/pin', { method: 'DELETE' }),
+      () => demoBackend.removePin(),
+    );
+  },
+
+  registerPasskey(payload: {
+    device_id: string;
+    device_label?: string;
+  }): Promise<{ id: string; credential_id: string }> {
+    return withFallback(
+      async () => {
+        const challenge = await httpRequest<{ challenge: string }>(
+          '/api/v1/auth/passkeys/challenge',
+          { method: 'POST' },
+        );
+        return httpRequest<{ id: string; credential_id: string }>(
+          '/api/v1/auth/passkeys/register',
+          {
+            method: 'POST',
+            body: {
+              device_id: payload.device_id,
+              device_label: payload.device_label ?? 'Device Passkey',
+              credential_id: `webauthn_${challenge.challenge.slice(0, 24)}`,
+              public_key: `pk_${challenge.challenge}`,
+              transports: ['internal'],
+            },
+          },
+        );
+      },
+      () => demoBackend.registerPasskey(payload),
+    );
+  },
+
+  getTenancyContext(projectIdOverride?: string): Promise<TenancyContextDto> {
+    return withFallback(
+      () =>
+        httpRequest<TenancyContextDto>('/api/v1/tenancy/context', {
+          projectId: projectIdOverride,
+        }),
+      () => demoBackend.getTenancyContext(projectIdOverride),
+    );
+  },
+
+  async switchProject(projectId: string): Promise<{
+    switched: boolean;
+    active_project_id: string;
+    context: TenancyContextDto;
+  }> {
+    const res = await withFallback(
+      () =>
+        httpRequest<{ switched: boolean; active_project_id: string; context: TenancyContextDto }>(
+          '/api/v1/tenancy/switch-project',
+          { method: 'POST', body: { project_id: projectId } },
+        ),
+      () => demoBackend.switchProject(projectId),
+    );
+    cachedProjectId = res.active_project_id;
+    return res;
+  },
+
+  // --- Super Admin ---
+  adminListUsers(filters?: {
+    status?: string;
+    search?: string;
+  }): Promise<{ users: AdminUserDto[] }> {
+    const params = new URLSearchParams();
+    if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
+    if (filters?.search?.trim()) params.set('search', filters.search.trim());
+    const qs = params.toString();
+    return withFallback(
+      () => httpRequest<{ users: AdminUserDto[] }>(`/api/v1/admin/users${qs ? `?${qs}` : ''}`),
+      () => demoBackend.adminListUsers(filters),
+    );
+  },
+
+  adminApproveUser(
+    userId: string,
+    payload: {
+      project_assignments: Array<{ project_id: string; role: Exclude<Role, 'owner'> }>;
+      allow_multi_session?: boolean;
+      max_active_sessions?: number;
+      note?: string;
+    },
+  ): Promise<{ approved: boolean; user: SafeUserDto }> {
+    return withFallback(
+      () =>
+        httpRequest<{ approved: boolean; user: SafeUserDto }>(
+          `/api/v1/admin/users/${encodeURIComponent(userId)}/approve`,
+          { method: 'POST', body: payload },
+        ),
+      () => demoBackend.adminApproveUser(userId, payload),
+    );
+  },
+
+  adminRejectUser(userId: string, reason: string): Promise<{ rejected: boolean }> {
+    return withFallback(
+      () =>
+        httpRequest<{ rejected: boolean }>(
+          `/api/v1/admin/users/${encodeURIComponent(userId)}/reject`,
+          { method: 'POST', body: { reason } },
+        ),
+      () => demoBackend.adminRejectUser(userId, reason),
+    );
+  },
+
+  adminUpdateSessionPolicy(
+    userId: string,
+    payload: { allow_multi_session?: boolean; max_active_sessions?: number },
+  ): Promise<{ user: SafeUserDto }> {
+    return withFallback(
+      () =>
+        httpRequest<{ user: SafeUserDto }>(
+          `/api/v1/admin/users/${encodeURIComponent(userId)}/session-policy`,
+          { method: 'PATCH', body: payload },
+        ),
+      () => demoBackend.adminUpdateSessionPolicy(userId, payload),
+    );
+  },
+
+  adminUpsertMembership(
+    userId: string,
+    payload: { project_id: string; role: Exclude<Role, 'owner'> },
+  ): Promise<{ ok: boolean }> {
+    return withFallback(
+      async () => {
+        await httpRequest(`/api/v1/admin/users/${encodeURIComponent(userId)}/memberships`, {
+          method: 'POST',
+          body: payload,
+        });
+        return { ok: true };
+      },
+      () => demoBackend.adminUpsertMembership(userId, payload),
+    );
+  },
+
+  adminDeactivateUser(
+    userId: string,
+    reason?: string,
+  ): Promise<{ deactivated: boolean; revoked_sessions_count: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ deactivated: boolean; revoked_sessions_count: number }>(
+          `/api/v1/admin/users/${encodeURIComponent(userId)}/deactivate`,
+          { method: 'POST', body: { reason } },
+        ),
+      () => demoBackend.adminDeactivateUser(userId, reason),
+    );
+  },
+
+  adminReactivateUser(userId: string): Promise<{ reactivated: boolean }> {
+    return withFallback(
+      () =>
+        httpRequest<{ reactivated: boolean }>(
+          `/api/v1/admin/users/${encodeURIComponent(userId)}/reactivate`,
+          { method: 'POST' },
+        ),
+      () => demoBackend.adminReactivateUser(userId),
+    );
+  },
+
+  adminIssueResetCode(userId: string): Promise<{ reset_code: string; expires_at: string }> {
+    return withFallback(
+      () =>
+        httpRequest<{ reset_code: string; expires_at: string }>(
+          `/api/v1/admin/users/${encodeURIComponent(userId)}/reset-code`,
+          { method: 'POST' },
+        ),
+      () => demoBackend.adminIssueResetCode(userId),
+    );
+  },
+
+  adminListOrganizations(): Promise<{ organizations: OrganizationDto[] }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          organizations: Array<{ id: string; code: string; nameFa: string; nameEn: string }>;
+        }>('/api/v1/admin/organizations');
+        return {
+          organizations: res.organizations.map((o) => ({
+            id: o.id,
+            code: o.code,
+            name_fa: o.nameFa,
+            name_en: o.nameEn,
+          })),
+        };
+      },
+      () => demoBackend.adminListOrganizations(),
+    );
+  },
+
+  adminCreateOrganization(payload: {
+    code: string;
+    name_fa: string;
+    name_en: string;
+  }): Promise<{ organization: OrganizationDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          organization: { id: string; code: string; nameFa: string; nameEn: string };
+        }>('/api/v1/admin/organizations', { method: 'POST', body: payload });
+        return {
+          organization: {
+            id: res.organization.id,
+            code: res.organization.code,
+            name_fa: res.organization.nameFa,
+            name_en: res.organization.nameEn,
+          },
+        };
+      },
+      () => demoBackend.adminCreateOrganization(payload),
+    );
+  },
+
+  adminUpdateOrganization(
+    id: string,
+    payload: { code?: string; name_fa?: string; name_en?: string },
+  ): Promise<{ organization: OrganizationDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          organization: { id: string; code: string; nameFa: string; nameEn: string };
+        }>(`/api/v1/admin/organizations/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        return {
+          organization: {
+            id: res.organization.id,
+            code: res.organization.code,
+            name_fa: res.organization.nameFa,
+            name_en: res.organization.nameEn,
+          },
+        };
+      },
+      () => demoBackend.adminUpdateOrganization(id, payload),
+    );
+  },
+
+  adminListProjects(): Promise<{ projects: AdminProjectDto[] }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          projects: Array<{
+            id: string;
+            organizationId: string;
+            organizationCode: string;
+            organizationNameFa: string;
+            code: string;
+            nameFa: string;
+            nameEn: string;
+            status: 'active' | 'archived_readonly';
+            registrationMode: RegistrationMode;
+            trustedEmailDomains: string[];
+          }>;
+        }>('/api/v1/admin/projects');
+        return {
+          projects: res.projects.map((p) => ({
+            id: p.id,
+            organization_id: p.organizationId,
+            organization_code: p.organizationCode,
+            organization_name_fa: p.organizationNameFa,
+            code: p.code,
+            name_fa: p.nameFa,
+            name_en: p.nameEn,
+            status: p.status,
+            registration_mode: p.registrationMode,
+            trusted_email_domains: p.trustedEmailDomains,
+          })),
+        };
+      },
+      () => demoBackend.adminListProjects(),
+    );
+  },
+
+  adminCreateProject(payload: {
+    organization_id: string;
+    code: string;
+    name_fa: string;
+    name_en: string;
+    registration_mode: RegistrationMode;
+    seed_standard_units: boolean;
+  }): Promise<{ project: AdminProjectDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          project: {
+            id: string;
+            organizationId: string;
+            code: string;
+            nameFa: string;
+            nameEn: string;
+            status: 'active' | 'archived_readonly';
+            registrationMode: RegistrationMode;
+            trustedEmailDomains: string[];
+          };
+        }>('/api/v1/admin/projects', { method: 'POST', body: payload });
+        return {
+          project: {
+            id: res.project.id,
+            organization_id: res.project.organizationId,
+            organization_code: '',
+            organization_name_fa: '',
+            code: res.project.code,
+            name_fa: res.project.nameFa,
+            name_en: res.project.nameEn,
+            status: res.project.status,
+            registration_mode: res.project.registrationMode,
+            trusted_email_domains: res.project.trustedEmailDomains,
+          },
+        };
+      },
+      () => demoBackend.adminCreateProject(payload),
+    );
+  },
+
+  adminUpdateProject(
+    id: string,
+    payload: {
+      code?: string;
+      name_fa?: string;
+      name_en?: string;
+      registration_mode?: RegistrationMode;
+      status?: 'active' | 'archived_readonly';
+    },
+  ): Promise<{ project: AdminProjectDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          project: {
+            id: string;
+            organizationId: string;
+            code: string;
+            nameFa: string;
+            nameEn: string;
+            status: 'active' | 'archived_readonly';
+            registrationMode: RegistrationMode;
+            trustedEmailDomains: string[];
+          };
+        }>(`/api/v1/admin/projects/${encodeURIComponent(id)}`, {
+          method: 'PATCH',
+          body: payload,
+        });
+        return {
+          project: {
+            id: res.project.id,
+            organization_id: res.project.organizationId,
+            organization_code: '',
+            organization_name_fa: '',
+            code: res.project.code,
+            name_fa: res.project.nameFa,
+            name_en: res.project.nameEn,
+            status: res.project.status,
+            registration_mode: res.project.registrationMode,
+            trusted_email_domains: res.project.trustedEmailDomains,
+          },
+        };
+      },
+      () => demoBackend.adminUpdateProject(id, payload),
+    );
+  },
+
+  adminGetProjectDetails(projectId: string): Promise<{
+    units: UnitDto[];
+    warehouses: WarehouseDto[];
+    locations: LocationDto[];
+  }> {
+    return withFallback(
+      async () => {
+        const [uRes, wRes, lRes] = await Promise.all([
+          httpRequest<{
+            units: Array<{
+              id: string;
+              code: string;
+              nameFa: string;
+              nameEn: string;
+              sortOrder: number;
+            }>;
+          }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/units`),
+          httpRequest<{
+            warehouses: Array<{
+              id: string;
+              code: string;
+              nameFa: string;
+              nameEn: string;
+              type: WarehouseDto['type'];
+            }>;
+          }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/warehouses`),
+          httpRequest<{
+            locations: Array<{
+              id: string;
+              warehouseId: string;
+              parentId: string | null;
+              code: string;
+              levelLabel: string | null;
+              storageClassMapna: LocationDto['storage_class_mapna'];
+              storageClassTuga: LocationDto['storage_class_tuga'];
+              capacityNotes: string | null;
+              active: boolean;
+            }>;
+          }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/locations`),
+        ]);
+        return {
+          units: uRes.units.map((u) => ({
+            id: u.id,
+            code: u.code,
+            name_fa: u.nameFa,
+            name_en: u.nameEn,
+            sort_order: u.sortOrder,
+          })),
+          warehouses: wRes.warehouses.map((w) => ({
+            id: w.id,
+            code: w.code,
+            name_fa: w.nameFa,
+            name_en: w.nameEn,
+            type: w.type,
+          })),
+          locations: lRes.locations.map((l) => ({
+            id: l.id,
+            warehouse_id: l.warehouseId,
+            parent_id: l.parentId,
+            code: l.code,
+            level_label: l.levelLabel,
+            storage_class_mapna: l.storageClassMapna,
+            storage_class_tuga: l.storageClassTuga,
+            capacity_notes: l.capacityNotes,
+            active: l.active,
+          })),
+        };
+      },
+      () => demoBackend.adminGetProjectDetails(projectId),
+    );
+  },
+
+  adminAddUnit(
+    projectId: string,
+    payload: { code: string; name_fa: string; name_en: string; sort_order?: number },
+  ): Promise<{ unit: UnitDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          unit: { id: string; code: string; nameFa: string; nameEn: string; sortOrder: number };
+        }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/units`, {
+          method: 'POST',
+          body: payload,
+        });
+        return {
+          unit: {
+            id: res.unit.id,
+            code: res.unit.code,
+            name_fa: res.unit.nameFa,
+            name_en: res.unit.nameEn,
+            sort_order: res.unit.sortOrder,
+          },
+        };
+      },
+      () => demoBackend.adminAddUnit(projectId, payload),
+    );
+  },
+
+  adminUpdateUnit(
+    projectId: string,
+    unitId: string,
+    payload: { code?: string; name_fa?: string; name_en?: string; sort_order?: number },
+  ): Promise<{ unit: UnitDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          unit: { id: string; code: string; nameFa: string; nameEn: string; sortOrder: number };
+        }>(
+          `/api/v1/admin/projects/${encodeURIComponent(projectId)}/units/${encodeURIComponent(unitId)}`,
+          { method: 'PATCH', body: payload },
+        );
+        return {
+          unit: {
+            id: res.unit.id,
+            code: res.unit.code,
+            name_fa: res.unit.nameFa,
+            name_en: res.unit.nameEn,
+            sort_order: res.unit.sortOrder,
+          },
+        };
+      },
+      () => demoBackend.adminUpdateUnit(projectId, unitId, payload),
+    );
+  },
+
+  adminDeleteUnit(projectId: string, unitId: string): Promise<{ deleted: boolean }> {
+    return withFallback(
+      () =>
+        httpRequest<{ deleted: boolean }>(
+          `/api/v1/admin/projects/${encodeURIComponent(projectId)}/units/${encodeURIComponent(unitId)}`,
+          { method: 'DELETE' },
+        ),
+      () => demoBackend.adminDeleteUnit(projectId, unitId),
+    );
+  },
+
+  adminCreateWarehouse(
+    projectId: string,
+    payload: { code: string; name_fa: string; name_en: string; type: WarehouseDto['type'] },
+  ): Promise<{ warehouse: WarehouseDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          warehouse: {
+            id: string;
+            code: string;
+            nameFa: string;
+            nameEn: string;
+            type: WarehouseDto['type'];
+          };
+        }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/warehouses`, {
+          method: 'POST',
+          body: payload,
+        });
+        return {
+          warehouse: {
+            id: res.warehouse.id,
+            code: res.warehouse.code,
+            name_fa: res.warehouse.nameFa,
+            name_en: res.warehouse.nameEn,
+            type: res.warehouse.type,
+          },
+        };
+      },
+      () => demoBackend.adminCreateWarehouse(projectId, payload),
+    );
+  },
+
+  adminUpdateWarehouse(
+    projectId: string,
+    warehouseId: string,
+    payload: { code?: string; name_fa?: string; name_en?: string; type?: WarehouseDto['type'] },
+  ): Promise<{ warehouse: WarehouseDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          warehouse: {
+            id: string;
+            code: string;
+            nameFa: string;
+            nameEn: string;
+            type: WarehouseDto['type'];
+          };
+        }>(
+          `/api/v1/admin/projects/${encodeURIComponent(projectId)}/warehouses/${encodeURIComponent(warehouseId)}`,
+          { method: 'PATCH', body: payload },
+        );
+        return {
+          warehouse: {
+            id: res.warehouse.id,
+            code: res.warehouse.code,
+            name_fa: res.warehouse.nameFa,
+            name_en: res.warehouse.nameEn,
+            type: res.warehouse.type,
+          },
+        };
+      },
+      () => demoBackend.adminUpdateWarehouse(projectId, warehouseId, payload),
+    );
+  },
+
+  adminDeleteWarehouse(projectId: string, warehouseId: string): Promise<{ deleted: boolean }> {
+    return withFallback(
+      () =>
+        httpRequest<{ deleted: boolean }>(
+          `/api/v1/admin/projects/${encodeURIComponent(projectId)}/warehouses/${encodeURIComponent(warehouseId)}`,
+          { method: 'DELETE' },
+        ),
+      () => demoBackend.adminDeleteWarehouse(projectId, warehouseId),
+    );
+  },
+
+  adminCreateLocation(
+    projectId: string,
+    payload: {
+      warehouse_id: string;
+      code: string;
+      level_label?: string | null;
+      storage_class_mapna: LocationDto['storage_class_mapna'];
+      capacity_notes?: string | null;
+    },
+  ): Promise<{ location: LocationDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          location: {
+            id: string;
+            warehouseId: string;
+            parentId: string | null;
+            code: string;
+            levelLabel: string | null;
+            storageClassMapna: LocationDto['storage_class_mapna'];
+            storageClassTuga: LocationDto['storage_class_tuga'];
+            capacityNotes: string | null;
+            active: boolean;
+          };
+        }>(`/api/v1/admin/projects/${encodeURIComponent(projectId)}/locations`, {
+          method: 'POST',
+          body: payload,
+        });
+        return {
+          location: {
+            id: res.location.id,
+            warehouse_id: res.location.warehouseId,
+            parent_id: res.location.parentId,
+            code: res.location.code,
+            level_label: res.location.levelLabel,
+            storage_class_mapna: res.location.storageClassMapna,
+            storage_class_tuga: res.location.storageClassTuga,
+            capacity_notes: res.location.capacityNotes,
+            active: res.location.active,
+          },
+        };
+      },
+      () => demoBackend.adminCreateLocation(projectId, payload),
+    );
+  },
+
+  adminUpdateLocation(
+    projectId: string,
+    locationId: string,
+    payload: {
+      warehouse_id?: string;
+      code?: string;
+      level_label?: string | null;
+      storage_class_mapna?: LocationDto['storage_class_mapna'];
+      capacity_notes?: string | null;
+    },
+  ): Promise<{ location: LocationDto }> {
+    return withFallback(
+      async () => {
+        const res = await httpRequest<{
+          location: {
+            id: string;
+            warehouseId: string;
+            parentId: string | null;
+            code: string;
+            levelLabel: string | null;
+            storageClassMapna: LocationDto['storage_class_mapna'];
+            storageClassTuga: LocationDto['storage_class_tuga'];
+            capacityNotes: string | null;
+            active: boolean;
+          };
+        }>(
+          `/api/v1/admin/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(locationId)}`,
+          { method: 'PATCH', body: payload },
+        );
+        return {
+          location: {
+            id: res.location.id,
+            warehouse_id: res.location.warehouseId,
+            parent_id: res.location.parentId,
+            code: res.location.code,
+            level_label: res.location.levelLabel,
+            storage_class_mapna: res.location.storageClassMapna,
+            storage_class_tuga: res.location.storageClassTuga,
+            capacity_notes: res.location.capacityNotes,
+            active: res.location.active,
+          },
+        };
+      },
+      () => demoBackend.adminUpdateLocation(projectId, locationId, payload),
+    );
+  },
+
+  adminDeleteLocation(projectId: string, locationId: string): Promise<{ deleted: boolean }> {
+    return withFallback(
+      () =>
+        httpRequest<{ deleted: boolean }>(
+          `/api/v1/admin/projects/${encodeURIComponent(projectId)}/locations/${encodeURIComponent(locationId)}`,
+          { method: 'DELETE' },
+        ),
+      () => demoBackend.adminDeleteLocation(projectId, locationId),
+    );
+  },
+
+  adminListInvites(): Promise<{ invites: InviteListItemDto[] }> {
+    return withFallback(
+      () => httpRequest<{ invites: InviteListItemDto[] }>('/api/v1/admin/invites'),
+      () => demoBackend.adminListInvites(),
+    );
+  },
+
+  adminCreateInvite(payload: {
+    project_id: string;
+    role: SelfRequestableRole;
+    max_uses: number;
+    expires_in_hours: number;
+    auto_approve: boolean;
+    note?: string;
+  }): Promise<{ id: string; code: string; expires_at: string }> {
+    return withFallback(
+      () =>
+        httpRequest<{ id: string; code: string; expires_at: string }>('/api/v1/admin/invites', {
+          method: 'POST',
+          body: payload,
+        }),
+      () => demoBackend.adminCreateInvite(payload),
+    );
+  },
+
+  adminRevokeInvite(inviteId: string): Promise<{ revoked: boolean }> {
+    return withFallback(
+      () =>
+        httpRequest<{ revoked: boolean }>(`/api/v1/admin/invites/${encodeURIComponent(inviteId)}`, {
+          method: 'DELETE',
+        }),
+      () => demoBackend.adminRevokeInvite(inviteId),
+    );
+  },
+
+  adminListAuditLogs(filters?: { event_type?: AuthEventType | 'all' }): Promise<{
+    logs: AuditLogDto[];
+  }> {
+    const qs =
+      filters?.event_type && filters.event_type !== 'all'
+        ? `?event_type=${encodeURIComponent(filters.event_type)}`
+        : '';
+    return withFallback(
+      () => httpRequest<{ logs: AuditLogDto[] }>(`/api/v1/admin/audit-logs${qs}`),
+      () => demoBackend.adminListAuditLogs(filters),
+    );
+  },
+};
