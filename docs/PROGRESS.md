@@ -136,7 +136,7 @@ _(Read before every task. Update after every completed task.)_
   - **Fastify Import/Export API (`apps/api/src/routes/imports.ts`, wired in `app.ts`):**
     - Implemented 10 authenticated, CSRF-protected, tenant-isolated (`403 CROSS_TENANT_ACCESS_DENIED`), RBAC-guarded endpoints: `GET/POST /api/v1/imports/profiles`, `POST /api/v1/imports/stage` (multipart, raw binary, and base64 JSON with strict extension, 25 MB limit & `PK\x03\x04` magic-byte checks), `GET /api/v1/imports/batches`, `GET /api/v1/imports/batches/:batchId`, `GET /api/v1/imports/batches/:batchId/rows`, `PATCH /api/v1/imports/batches/:batchId/issues/:issueId` (accept with 1-click plate/waybill swap, override, skip, reopen), transactional idempotent `POST /api/v1/imports/batches/:batchId/commit` (blocks on open errors unless skipped, idempotent `legacy_row_hash` upsert, split `stock_lot_legacy_mivs`, append-only `stock_moves` deltas, immutable `audit_log`), `GET /api/v1/imports/records` (with `canViewFinancials` redaction, derived ledger balances & MIVs), and `GET /api/v1/exports/legacy-workbook` (strict server-side financial redaction ignoring client escalation).
   - **Phase 2 Turn 1 Automated Verification (All 6 Sequential `samaan-checks` MCP Gates GREEN):**
-    - `guard:privacy`: Exit 0 (571 tracked files checked, zero forbidden data/secrets)
+    - `guard:privacy`: Exit 0 (593 tracked files checked, zero forbidden data/secrets)
     - `check`: Exit 0 (Biome: 183 files checked, 0 errors, 0 warnings)
     - `typecheck`: Exit 0 (root + all 5 workspace packages)
     - `test`: Exit 0 (Vitest: 27 test files, **79/79 tests passed** — 48 `@samaan/shared`, 1 `@samaan/forms`, 2 `@samaan/web`, 9 `@samaan/importer`, 19 `@samaan/api` including live PGlite stage/review/commit, incremental upsert idempotency, 4-line MIV splitting, append-only ledger integrity, RBAC Option 2 redaction, per-project override, CSRF/tenant guards, and full 4-sheet RTL export round-trip)
@@ -164,7 +164,7 @@ _(Read before every task. Update after every completed task.)_
   - **Desktop & Mobile Playwright E2E Suite (`e2e/phase2-import-export.spec.ts`, `playwright.config.ts`):**
     - Added 3 comprehensive E2E tests covering Desktop `1366×768` full 3-stage synthetic pipeline, EN LTR purity (zero Persian chars/digits, zero `.font-mono`, zero TUGA), Sunlight toggle, 1-click swap & override, ledger/4-MIV drawer, real `.xlsx` download (`PK\x03\x04`), idempotent re-import (0 duplicates), PDF auto-matcher, Owner vs Storekeeper Option 2 RBAC financial masking + redacted export, and Mobile `390×844` zero horizontal overflow with zero console errors & zero external origins. Tuned `playwright.config.ts` (`workers: isCi ? 2 : 3`, `timeout: 45_000`, `trace: isCi ? 'on-first-retry' : 'off'`, plus JSON report output).
   - **Phase 2 Final Automated Verification (All 6 Sequential `samaan-checks` MCP Gates GREEN):**
-    - `guard:privacy`: Exit 0 (571 tracked files checked, zero forbidden data/secrets)
+    - `guard:privacy`: Exit 0 (593 tracked files checked, zero forbidden data/secrets)
     - `check`: Exit 0 (Biome: 193 files checked, 0 errors, 0 warnings)
     - `typecheck`: Exit 0 (root + all 5 workspace packages)
     - `test`: Exit 0 (Vitest: 27 test files, **81/81 tests passed** — 48 `@samaan/shared`, 1 `@samaan/forms`, 2 `@samaan/web`, 10 `@samaan/importer`, 20 `@samaan/api`)
