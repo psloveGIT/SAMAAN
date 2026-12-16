@@ -1,5 +1,16 @@
 import type {
   AuthEventType,
+  EntityAlias,
+  ImportBatch,
+  ImportCommitResult,
+  ImportIssue,
+  ImportMappingProfile,
+  ImportSheetType,
+  ImportStageSummary,
+  ImportStagingRow,
+  ImportStagingRowStatus,
+  LegacyPdfAttachment,
+  LegacyPdfMatchCandidate,
   MapnaStorageClass,
   PartyRole,
   Permission,
@@ -291,3 +302,181 @@ export class ApiClientError extends Error {
 }
 
 export type QuickDemoAccountKey = 'owner' | 'storekeeper' | 'viewer';
+
+// --- Phase 2: Legacy Excel Import & Export DTOs ---
+export interface ImportProfilesResponseDto {
+  profiles: ImportMappingProfile[];
+  aliases: EntityAlias[];
+}
+
+export interface ImportStageResponseDto {
+  batch: ImportBatch;
+  summary: ImportStageSummary;
+}
+
+export interface ImportRowsResponseDto {
+  page: number;
+  page_size: number;
+  total: number;
+  financials_redacted: boolean;
+  rows: ImportStagingRow[];
+}
+
+export interface ResolveImportIssueResponseDto {
+  issue: ImportIssue | null;
+  row_status: ImportStagingRowStatus | null;
+  batch: ImportBatch | null;
+}
+
+export interface LegacyInTransitRecordDto {
+  id: string;
+  project_id: string;
+  source_row_no: number | null;
+  release_no: string | null;
+  release_date: string | null;
+  supplier_name: string | null;
+  dispatch_origin: string | null;
+  packing_list_no: string | null;
+  package_no: string | null;
+  description: string | null;
+  system_name: string | null;
+  subsystem_name: string | null;
+  unit_code: string | null;
+  carrier_name: string | null;
+  waybill_no: string | null;
+  vehicle_plate: string | null;
+  freight_amount_irr: string | null;
+  status: string;
+  custom_fields: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface LegacyGeneralRecordDto {
+  id: string;
+  project_id: string;
+  source_row_no: number | null;
+  arrival_date: string | null;
+  release_no: string | null;
+  arrival_notice_no: string | null;
+  is_hand_carry: boolean;
+  supplier_name: string | null;
+  packing_list_no: string | null;
+  package_count: number | null;
+  packaging_type: string | null;
+  shipment_gross_weight_kg: string | null;
+  shipment_net_weight_kg: string | null;
+  scale_weight_kg: string | null;
+  length_mm: string | null;
+  width_mm: string | null;
+  height_mm: string | null;
+  strategy_doc_no: string | null;
+  invoice_no: string | null;
+  remarks: string | null;
+  custom_fields: Record<string, unknown>;
+  created_at: string;
+}
+
+export interface LegacyMivChildDto {
+  id: string;
+  entry_type: 'issue' | 'return';
+  seq_no: number;
+  doc_no: string;
+  doc_date: string | null;
+  doc_date_raw: string | null;
+  qty: string | null;
+  is_legacy_aggregated: boolean;
+  pairing_warning: boolean;
+}
+
+export interface LegacyDetailRecordDto {
+  id: string;
+  project_id: string;
+  source_row_no: number | null;
+  unit_code: string | null;
+  system_name: string | null;
+  subsystem_name: string | null;
+  location_code: string | null;
+  storage_class: MapnaStorageClass | null;
+  supplier_name: string | null;
+  dispatch_origin: string | null;
+  contract_no: string | null;
+  release_no: string | null;
+  arrival_notice_no: string | null;
+  arrival_date: string | null;
+  packing_list_no: string | null;
+  package_no: string | null;
+  item_no: string | null;
+  tag_kks: string | null;
+  material_code: string | null;
+  drawing_no: string | null;
+  description_en: string | null;
+  description_fa: string | null;
+  technical_info: string | null;
+  uom: string | null;
+  qty_packing_list: string | null;
+  qty_received: string | null;
+  qty_damaged: string | null;
+  qty_gcv: string | null;
+  qty_miv: string | null;
+  qty_smr: string | null;
+  qty_balance: string | null;
+  opi_status: string | null;
+  opi_no: string | null;
+  opi_date: string | null;
+  mer_status: string | null;
+  mer_no: string | null;
+  contractor_name: string | null;
+  gcv_no: string | null;
+  gcv_date: string | null;
+  miv_no_raw: string | null;
+  miv_date_raw: string | null;
+  smr_no_raw: string | null;
+  bmr_no: string | null;
+  balance_status: string | null;
+  remarks: string | null;
+  custom_fields: Record<string, unknown>;
+  legacy_mivs: LegacyMivChildDto[];
+  ledger_balances: Record<string, string>;
+  created_at: string;
+}
+
+export interface LegacyLiquidityRecordDto {
+  id: string;
+  project_id: string;
+  source_row_no: number | null;
+  request_no: string | null;
+  request_date: string | null;
+  shipment_no: string | null;
+  payee_name: string | null;
+  freight_amount_irr: string | null;
+  unloading_amount_irr: string | null;
+  total_amount_irr: string | null;
+  settlement_date: string | null;
+  remarks: string | null;
+  custom_fields: Record<string, unknown>;
+  created_at: string;
+}
+
+export type LegacyRecordBySheet = {
+  in_transit: LegacyInTransitRecordDto;
+  general: LegacyGeneralRecordDto;
+  detail: LegacyDetailRecordDto;
+  freight_liquidity: LegacyLiquidityRecordDto;
+};
+
+export interface ImportRecordsResponseDto<S extends ImportSheetType = ImportSheetType> {
+  sheet: S;
+  page: number;
+  page_size: number;
+  total: number;
+  financials_redacted: boolean;
+  records: Array<LegacyRecordBySheet[S]>;
+}
+
+export interface ExportLegacyWorkbookResultDto {
+  blob: Blob;
+  filename: string;
+  financials_included: boolean;
+}
+
+export type { ImportCommitResult, LegacyPdfAttachment, LegacyPdfMatchCandidate };

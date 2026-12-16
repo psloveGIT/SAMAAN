@@ -1,15 +1,20 @@
 import {
   type AuthEventType,
+  type CreateImportMappingProfileInput,
   canViewFinancials,
   DEFAULT_TRUSTED_EMAIL_DOMAINS,
   decideSessionAdmission,
   effectiveSessionLimit,
   evaluatePasswordStrength,
   getEffectivePermissions,
+  type ImportResolutionInput,
+  type ImportSheetType,
   isAllowedEmailDomain,
   isDisposableEmail,
   isTrustedEmail,
   isValidStrictEmail,
+  type LegacyPdfFileInput,
+  type LegacyPdfMatchCandidate,
   type MapnaStorageClass,
   matchesSearch,
   normalizeCode,
@@ -17,6 +22,7 @@ import {
   normalizeIranMobile,
   normalizeOtpCode,
   type PartyRole,
+  ProjectPermissionOverridesSchema,
   type ProjectStatus,
   type RegistrationMode,
   type Role,
@@ -54,6 +60,7 @@ import {
   type UserMembershipDto,
   type WarehouseDto,
 } from './apiTypes';
+import { type DemoImportContext, demoImports } from './demoImports';
 
 const DEMO_DB_STORAGE_KEY = 'samaan.demo.db.v1';
 const DEMO_SESSION_STORAGE_KEY = 'samaan.demo.session.v1';
@@ -748,6 +755,11 @@ function buildDemoTenancyContext(
       };
     });
 
+  const parsedOverrides = ProjectPermissionOverridesSchema.safeParse(
+    project.settings?.permission_overrides,
+  );
+  const overrides = parsedOverrides.success ? parsedOverrides.data : undefined;
+
   return {
     user_id: user.id,
     organization: org,
@@ -764,8 +776,8 @@ function buildDemoTenancyContext(
       settings: project.settings,
     },
     role: membership.role,
-    permissions: getEffectivePermissions(membership.role),
-    can_view_financials: canViewFinancials(membership.role),
+    permissions: getEffectivePermissions(membership.role, overrides),
+    can_view_financials: canViewFinancials(membership.role, overrides),
     units: db.units
       .filter((u) => u.project_id === projectId && !u.deleted)
       .sort((a, b) => a.sort_order - b.sort_order),
@@ -773,6 +785,22 @@ function buildDemoTenancyContext(
     locations: db.locations.filter((l) => l.project_id === projectId && !l.deleted),
     parties: db.parties.filter((p) => p.project_id === projectId),
     accessible_projects: accessible,
+  };
+}
+
+function buildDemoImportContext(db: DemoDatabaseState): DemoImportContext {
+  const { user, session } = requireActiveDemoSession(db, false);
+  const projectId = session.active_project_id;
+  if (!projectId) {
+    throw new ApiClientError(400, 'PROJECT_CONTEXT_REQUIRED', 'پروژه فعال یافت نشد.');
+  }
+  const tenancy = buildDemoTenancyContext(db, user, projectId);
+  return {
+    userId: user.id,
+    projectId: tenancy.project.id,
+    projectCode: tenancy.project.code,
+    permissions: tenancy.permissions,
+    canViewFinancials: tenancy.can_view_financials,
   };
 }
 
@@ -2792,5 +2820,55 @@ export const demoBackend = {
         };
       }),
     };
+  },
+
+  // --- Phase 2: Legacy Excel Import & Export ---
+  async importListProfiles() {
+    return demoImports.listProfiles(buildDemoImportContext(loadDb()));
+  },
+  async importSaveProfile(input: CreateImportMappingProfileInput) {
+    return demoImports.saveProfile(buildDemoImportContext(loadDb()), input);
+  },
+  async importStageFiles(files: readonly File[], profileId?: string) {
+    return demoImports.stageFiles(buildDemoImportContext(loadDb()), files, profileId);
+  },
+  async importStageSynthetic(profileId?: string) {
+    return demoImports.stageSynthetic(buildDemoImportContext(loadDb()), profileId);
+  },
+  async importListBatches() {
+    return demoImports.listBatches(buildDemoImportContext(loadDb()));
+  },
+  async importGetBatch(batchId: string) {
+    return demoImports.getBatch(buildDemoImportContext(loadDb()), batchId);
+  },
+  async importGetBatchRows(
+    batchId: string,
+    opts?: { sheet?: string; severity?: string; page?: number; page_size?: number },
+  ) {
+    return demoImports.getBatchRows(buildDemoImportContext(loadDb()), batchId, opts);
+  },
+  async importResolveIssue(batchId: string, issueId: string, input: ImportResolutionInput) {
+    return demoImports.resolveIssue(buildDemoImportContext(loadDb()), batchId, issueId, input);
+  },
+  async importCommitBatch(batchId: string) {
+    return demoImports.commitBatch(buildDemoImportContext(loadDb()), batchId);
+  },
+  async importListRecords<S extends ImportSheetType>(
+    sheet: S,
+    opts?: { search?: string; page?: number; page_size?: number },
+  ) {
+    return demoImports.listRecords(buildDemoImportContext(loadDb()), sheet, opts);
+  },
+  async importExportWorkbook(opts?: { includeFinancials?: boolean }) {
+    return demoImports.exportWorkbook(buildDemoImportContext(loadDb()), opts);
+  },
+  async importListPdfLinks() {
+    return demoImports.listPdfLinks(buildDemoImportContext(loadDb()));
+  },
+  async importMatchPdfFiles(files: readonly LegacyPdfFileInput[]) {
+    return demoImports.matchPdfFiles(buildDemoImportContext(loadDb()), files);
+  },
+  async importSavePdfLinks(links: readonly LegacyPdfMatchCandidate[]) {
+    return demoImports.savePdfLinks(buildDemoImportContext(loadDb()), links);
   },
 };

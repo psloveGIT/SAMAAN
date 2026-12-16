@@ -15,6 +15,7 @@ export const PERMISSIONS = [
   'liquidity.view',
   'liquidity.edit',
   'purchase_request.create',
+  'legacy_import.stage',
   'legacy_import.commit',
   'forms.manage',
   'export.excel_and_forms',
@@ -54,6 +55,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
     'liquidity.view',
     'liquidity.edit',
     'purchase_request.create',
+    'legacy_import.stage',
     'legacy_import.commit',
     'forms.manage',
     'export.excel_and_forms',
@@ -74,6 +76,7 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
     'liquidity.view',
     'liquidity.edit',
     'purchase_request.create',
+    'legacy_import.stage',
     'forms.manage',
     'export.excel_and_forms',
     'export.labels_only',
@@ -98,7 +101,6 @@ export const ROLE_PERMISSIONS: Readonly<Record<Role, readonly Permission[]>> = {
     'field_draft.create',
     'document.draft',
     'document.post',
-    'liquidity.view',
     'purchase_request.create',
     'export.excel_and_forms',
     'export.labels_only',
@@ -144,7 +146,8 @@ export function getEffectivePermissions(
 
 /**
  * Financial visibility guards (`liquidity.view` / `liquidity.edit`).
- * `worker` and `viewer` cannot see financial/liquidity IRR figures by default.
+ * `storekeeper`, `worker`, and `viewer` cannot see financial/liquidity IRR figures by default
+ * (per-project grant/revoke remains available via `permission_overrides`).
  */
 export function canViewFinancials(role: Role, overrides?: ProjectPermissionOverrides): boolean {
   return hasPermission(role, 'liquidity.view', overrides);

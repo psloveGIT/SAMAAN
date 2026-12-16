@@ -1,7 +1,8 @@
-import type { ModuleKey } from '@samaan/shared';
+import type { ModuleKey, Permission } from '@samaan/shared';
 import {
   Boxes,
   ClipboardList,
+  FileSpreadsheet,
   FileText,
   LayoutDashboard,
   PackageCheck,
@@ -21,8 +22,9 @@ export interface NavItemConfig {
   moduleKey: ModuleKey;
   icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
   implemented: boolean;
-  action?: 'dashboard' | 'admin' | 'settings';
+  action?: 'dashboard' | 'admin' | 'imports' | 'settings';
   ownerOnly?: boolean;
+  anyPermission?: readonly Permission[];
 }
 
 export const NAV_GROUP_ORDER: readonly NavGroupKey[] = [
@@ -52,6 +54,16 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     implemented: true,
     action: 'admin',
     ownerOnly: true,
+  },
+  {
+    id: 'imports',
+    group: 'general',
+    labelKey: 'nav.items.imports',
+    moduleKey: 'core.inventory',
+    icon: FileSpreadsheet,
+    implemented: true,
+    action: 'imports',
+    anyPermission: ['legacy_import.stage', 'export.excel_and_forms', 'operational.view'],
   },
   {
     id: 'in-transit',

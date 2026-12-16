@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell } from './components/layout/AppShell';
 import type { AppRoute } from './components/layout/Sidebar';
 import { GlassCard, GlassSkeleton } from './components/ui';
@@ -9,9 +9,20 @@ import { PendingApprovalView } from './features/auth/PendingApprovalView';
 import { DashboardPage } from './features/dashboard/DashboardPage';
 import { PreferencesProvider } from './preferences/PreferencesProvider';
 
+const LegacyImportPage = lazy(() => import('./features/imports/LegacyImportPage'));
+
 function readHashRoute(): AppRoute {
   if (typeof window === 'undefined') return 'dashboard';
-  return window.location.hash.replace(/^#\/?/, '').startsWith('admin') ? 'admin' : 'dashboard';
+  const clean = window.location.hash.replace(/^#\/?/, '');
+  if (clean.startsWith('admin')) return 'admin';
+  if (clean.startsWith('imports')) return 'imports';
+  return 'dashboard';
+}
+
+function hashForRoute(route: AppRoute): string {
+  if (route === 'admin') return '#/admin';
+  if (route === 'imports') return '#/imports';
+  return '#/dashboard';
 }
 
 function SamaanRootContent() {
@@ -45,7 +56,7 @@ function SamaanRootContent() {
         );
       }
     } else if (!prevId || window.location.hash === '#/login') {
-      const targetHash = activeRoute === 'admin' ? '#/admin' : '#/dashboard';
+      const targetHash = hashForRoute(activeRoute);
       if (window.location.hash !== targetHash) {
         window.history.replaceState(
           null,
@@ -61,7 +72,7 @@ function SamaanRootContent() {
   const handleSelectRoute = useCallback((route: AppRoute) => {
     setActiveRoute(route);
     if (typeof window !== 'undefined') {
-      const targetHash = route === 'admin' ? '#/admin' : '#/dashboard';
+      const targetHash = hashForRoute(route);
       if (window.location.hash !== targetHash) {
         window.history.replaceState(
           null,
@@ -112,6 +123,16 @@ function SamaanRootContent() {
           onTabChange={setAdminTab}
           onBackToDashboard={() => handleSelectRoute('dashboard')}
         />
+      ) : activeRoute === 'imports' ? (
+        <Suspense
+          fallback={
+            <GlassCard halo className="p-6">
+              <GlassSkeleton lines={6} />
+            </GlassCard>
+          }
+        >
+          <LegacyImportPage onBackToDashboard={() => handleSelectRoute('dashboard')} />
+        </Suspense>
       ) : (
         <DashboardPage searchQuery={searchQuery} />
       )}

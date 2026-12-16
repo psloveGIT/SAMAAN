@@ -21,20 +21,29 @@ import {
 } from './rbac.js';
 
 describe('RBAC permission matrix (docs/07-roles-permissions.md)', () => {
-  it('enforces financial visibility and masking for worker and viewer roles', () => {
+  it('enforces financial visibility and masking for storekeeper, worker, and viewer roles', () => {
     expect(canViewFinancials('owner')).toBe(true);
     expect(canViewFinancials('supply_manager')).toBe(true);
     expect(canViewFinancials('supervisor')).toBe(true);
     expect(canViewFinancials('specialist')).toBe(true);
-    expect(canViewFinancials('storekeeper')).toBe(true);
+    expect(canViewFinancials('storekeeper')).toBe(false);
     expect(canViewFinancials('worker')).toBe(false);
     expect(canViewFinancials('viewer')).toBe(false);
+
+    // Per-project override can grant/revoke liquidity.view on non-owner roles
+    expect(canViewFinancials('storekeeper', { storekeeper: { 'liquidity.view': true } })).toBe(
+      true,
+    );
+    expect(canViewFinancials('specialist', { specialist: { 'liquidity.view': false } })).toBe(
+      false,
+    );
 
     expect(canEditFinancials('specialist')).toBe(true);
     expect(canEditFinancials('storekeeper')).toBe(false);
     expect(canEditFinancials('worker')).toBe(false);
 
-    expect(maskFinancialValue('15000000', 'storekeeper')).toBe('15000000');
+    expect(maskFinancialValue('15000000', 'supervisor')).toBe('15000000');
+    expect(maskFinancialValue('15000000', 'storekeeper')).toBeNull();
     expect(maskFinancialValue('15000000', 'worker')).toBeNull();
     expect(maskFinancialValue('15000000', 'viewer')).toBeNull();
 
@@ -45,9 +54,22 @@ describe('RBAC permission matrix (docs/07-roles-permissions.md)', () => {
       amount_irr: null,
       unit_price_irr: null,
     });
-    expect(redactFinancialFields(doc, ['amount_irr', 'unit_price_irr'], 'storekeeper')).toEqual(
-      doc,
-    );
+    expect(redactFinancialFields(doc, ['amount_irr', 'unit_price_irr'], 'storekeeper')).toEqual({
+      id: 'liq-1',
+      payee: 'Carrier A',
+      amount_irr: null,
+      unit_price_irr: null,
+    });
+    expect(redactFinancialFields(doc, ['amount_irr', 'unit_price_irr'], 'specialist')).toEqual(doc);
+
+    // Legacy import stage/commit and export permissions
+    expect(hasPermission('owner', 'legacy_import.stage')).toBe(true);
+    expect(hasPermission('supply_manager', 'legacy_import.commit')).toBe(true);
+    expect(hasPermission('supervisor', 'legacy_import.stage')).toBe(true);
+    expect(hasPermission('supervisor', 'legacy_import.commit')).toBe(false);
+    expect(hasPermission('storekeeper', 'legacy_import.stage')).toBe(false);
+    expect(hasPermission('storekeeper', 'export.excel_and_forms')).toBe(true);
+    expect(hasPermission('viewer', 'export.excel_and_forms')).toBe(false);
   });
 
   it('enforces scoped role approval, invites, reset codes, and zero escalation', () => {

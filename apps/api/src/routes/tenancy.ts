@@ -115,6 +115,14 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
       'standard',
       proj.featureFlags as Partial<Record<ModuleKey, boolean>>,
     );
+    const settingsObj =
+      proj.settings && typeof proj.settings === 'object'
+        ? (proj.settings as Record<string, unknown>)
+        : {};
+    const parsedOverrides = ProjectPermissionOverridesSchema.safeParse(
+      settingsObj.permission_overrides,
+    );
+    const permissionOverrides = parsedOverrides.success ? parsedOverrides.data : undefined;
 
     return {
       user_id: userId,
@@ -140,7 +148,7 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
       },
       role,
       permissions,
-      can_view_financials: canViewFinancials(role),
+      can_view_financials: canViewFinancials(role, permissionOverrides),
       units: projectUnits.map((u) => ({
         id: u.id,
         code: u.code,

@@ -12,9 +12,11 @@
     "build": "tsc --noEmit"
   },
   "dependencies": {
-    "@samaan/shared": "workspace:*"
+    "@samaan/shared": "workspace:*",
+    "exceljs": "^4.4.0"
   },
   "devDependencies": {
+    "@types/node": "^24.19.4",
     "typescript": "^5.8.0",
     "vitest": "^3.2.4"
   }

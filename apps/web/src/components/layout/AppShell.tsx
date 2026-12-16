@@ -1,4 +1,13 @@
-import { Building2, Info, Link2, Lock, Search, ShieldCheck, User } from 'lucide-react';
+import {
+  Building2,
+  FileSpreadsheet,
+  Info,
+  Link2,
+  Lock,
+  Search,
+  ShieldCheck,
+  User,
+} from 'lucide-react';
 import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
@@ -84,6 +93,11 @@ export function AppShell({
     mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [onSelectRoute]);
 
+  const handleSelectImports = useCallback(() => {
+    onSelectRoute('imports');
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [onSelectRoute]);
+
   useHotkeys({
     onTogglePrivacy: handleTogglePrivacy,
     onFocusSearch: handleFocusSearch,
@@ -103,6 +117,7 @@ export function AppShell({
         onOpenSettings={() => setSettingsOpen(true)}
         onSelectDashboard={handleSelectDashboard}
         onSelectAdmin={handleSelectAdmin}
+        onSelectImports={handleSelectImports}
       />
 
       {/* Main Workspace Column */}
@@ -162,6 +177,10 @@ export function AppShell({
           onSelectAdmin={() => {
             setMobileMenuOpen(false);
             handleSelectAdmin();
+          }}
+          onSelectImports={() => {
+            setMobileMenuOpen(false);
+            handleSelectImports();
           }}
         />
       </AppDrawer>
@@ -257,6 +276,27 @@ export function AppShell({
           <div className="flex flex-col gap-2">
             <p className="text-xs font-bold text-muted">{t('quickActions.generalSection')}</p>
             <div className="flex flex-col gap-2">
+              <button
+                type="button"
+                data-testid="quick-action-imports"
+                onClick={() => {
+                  setQuickActionsOpen(false);
+                  handleSelectImports();
+                }}
+                className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                  <FileSpreadsheet className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-bold text-fg">
+                    {t('quickActions.openImports')}
+                  </span>
+                  <span className="block text-xs text-muted">
+                    {t('quickActions.openImportsDesc')}
+                  </span>
+                </span>
+              </button>
               <button
                 type="button"
                 data-testid="quick-action-search"

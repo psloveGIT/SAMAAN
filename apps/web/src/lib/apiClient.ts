@@ -1,10 +1,29 @@
-import type { AuthEventType, RegistrationMode, Role, SelfRequestableRole } from '@samaan/shared';
+import type {
+  AuthEventType,
+  CreateImportMappingProfileInput,
+  ImportBatch,
+  ImportCommitResult,
+  ImportMappingProfile,
+  ImportResolutionInput,
+  ImportSheetType,
+  LegacyPdfAttachment,
+  LegacyPdfFileInput,
+  LegacyPdfMatchCandidate,
+  RegistrationMode,
+  Role,
+  SelfRequestableRole,
+} from '@samaan/shared';
 import {
   type AdminProjectDto,
   type AdminUserDto,
   ApiClientError,
   type AuditLogDto,
   type CaptchaResponseDto,
+  type ExportLegacyWorkbookResultDto,
+  type ImportProfilesResponseDto,
+  type ImportRecordsResponseDto,
+  type ImportRowsResponseDto,
+  type ImportStageResponseDto,
   type InviteListItemDto,
   type LocationDto,
   type LoginResponseDto,
@@ -13,6 +32,7 @@ import {
   type OtpVerifyResponseDto,
   type PublicProjectOptionDto,
   type RegisterResponseDto,
+  type ResolveImportIssueResponseDto,
   type SafeUserDto,
   type SessionProbeResponseDto,
   type SessionSummaryDto,
@@ -1053,6 +1073,235 @@ export const samaanApi = {
     return withFallback(
       () => httpRequest<{ logs: AuditLogDto[] }>(`/api/v1/admin/audit-logs${qs}`),
       () => demoBackend.adminListAuditLogs(filters),
+    );
+  },
+
+  // --- Phase 2: Legacy Excel Import & Export ---
+  importListProfiles(): Promise<ImportProfilesResponseDto> {
+    return withFallback(
+      () => httpRequest<ImportProfilesResponseDto>('/api/v1/imports/profiles'),
+      () => demoBackend.importListProfiles(),
+    );
+  },
+
+  importSaveProfile(
+    payload: CreateImportMappingProfileInput,
+  ): Promise<{ profile: ImportMappingProfile; aliases_upserted: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ profile: ImportMappingProfile; aliases_upserted: number }>(
+          '/api/v1/imports/profiles',
+          { method: 'POST', body: payload },
+        ),
+      () => demoBackend.importSaveProfile(payload),
+    );
+  },
+
+  importStageFiles(files: readonly File[], profileId?: string): Promise<ImportStageResponseDto> {
+    return withFallback(
+      async () => {
+        const form = new FormData();
+        if (profileId) form.append('profile_id', profileId);
+        for (const f of files) {
+          form.append('file', f, f.name);
+        }
+        const headers: Record<string, string> = { Accept: 'application/json' };
+        if (cachedProjectId) headers['x-project-id'] = cachedProjectId;
+        const csrf = getCsrfToken();
+        if (csrf) headers['x-csrf-token'] = csrf;
+
+        let response: Response;
+        try {
+          response = await fetch('/api/v1/imports/stage', {
+            method: 'POST',
+            credentials: 'include',
+            headers,
+            body: form,
+          });
+        } catch {
+          throw new ApiClientError(0, 'NETWORK_UNREACHABLE', 'API server is unreachable');
+        }
+        const ct = response.headers.get('content-type') ?? '';
+        if (!ct.includes('application/json')) {
+          throw new ApiClientError(response.status, 'NON_JSON_RESPONSE', 'Static preview');
+        }
+        const json = (await response.json()) as Record<string, unknown>;
+        if (!response.ok) {
+          const errObj =
+            json.error && typeof json.error === 'object'
+              ? (json.error as { code?: string; message?: string; details?: unknown })
+              : {};
+          throw new ApiClientError(
+            response.status,
+            errObj.code ?? `HTTP_${response.status}`,
+            errObj.message ?? 'بارگذاری فایل اکسل ناموفق بود.',
+            errObj.details,
+          );
+        }
+        return json as unknown as ImportStageResponseDto;
+      },
+      () => demoBackend.importStageFiles(files, profileId),
+    );
+  },
+
+  importStageSynthetic(profileId?: string): Promise<ImportStageResponseDto> {
+    return withFallback(
+      () =>
+        httpRequest<ImportStageResponseDto>('/api/v1/imports/stage-synthetic', {
+          method: 'POST',
+          body: profileId ? { profile_id: profileId } : {},
+        }),
+      () => demoBackend.importStageSynthetic(profileId),
+    );
+  },
+
+  importListBatches(): Promise<{ batches: ImportBatch[] }> {
+    return withFallback(
+      () => httpRequest<{ batches: ImportBatch[] }>('/api/v1/imports/batches'),
+      () => demoBackend.importListBatches(),
+    );
+  },
+
+  importGetBatch(batchId: string): Promise<{ batch: ImportBatch }> {
+    return withFallback(
+      () =>
+        httpRequest<{ batch: ImportBatch }>(
+          `/api/v1/imports/batches/${encodeURIComponent(batchId)}`,
+        ),
+      () => demoBackend.importGetBatch(batchId),
+    );
+  },
+
+  importGetBatchRows(
+    batchId: string,
+    opts?: { sheet?: string; severity?: string; page?: number; page_size?: number },
+  ): Promise<ImportRowsResponseDto> {
+    const params = new URLSearchParams();
+    if (opts?.sheet && opts.sheet !== 'all') params.set('sheet', opts.sheet);
+    if (opts?.severity && opts.severity !== 'all') params.set('severity', opts.severity);
+    if (opts?.page) params.set('page', String(opts.page));
+    if (opts?.page_size) params.set('page_size', String(opts.page_size));
+    const qs = params.toString();
+    return withFallback(
+      () =>
+        httpRequest<ImportRowsResponseDto>(
+          `/api/v1/imports/batches/${encodeURIComponent(batchId)}/rows${qs ? `?${qs}` : ''}`,
+        ),
+      () => demoBackend.importGetBatchRows(batchId, opts),
+    );
+  },
+
+  importResolveIssue(
+    batchId: string,
+    issueId: string,
+    payload: ImportResolutionInput,
+  ): Promise<ResolveImportIssueResponseDto> {
+    return withFallback(
+      () =>
+        httpRequest<ResolveImportIssueResponseDto>(
+          `/api/v1/imports/batches/${encodeURIComponent(batchId)}/issues/${encodeURIComponent(issueId)}`,
+          { method: 'PATCH', body: payload },
+        ),
+      () => demoBackend.importResolveIssue(batchId, issueId, payload),
+    );
+  },
+
+  importCommitBatch(batchId: string): Promise<ImportCommitResult> {
+    return withFallback(
+      () =>
+        httpRequest<ImportCommitResult>(
+          `/api/v1/imports/batches/${encodeURIComponent(batchId)}/commit`,
+          { method: 'POST', body: {} },
+        ),
+      () => demoBackend.importCommitBatch(batchId),
+    );
+  },
+
+  importListRecords<S extends ImportSheetType>(
+    sheet: S,
+    opts?: { search?: string; page?: number; page_size?: number },
+  ): Promise<ImportRecordsResponseDto<S>> {
+    const params = new URLSearchParams({ sheet });
+    if (opts?.search?.trim()) params.set('search', opts.search.trim());
+    if (opts?.page) params.set('page', String(opts.page));
+    if (opts?.page_size) params.set('page_size', String(opts.page_size));
+    return withFallback(
+      () =>
+        httpRequest<ImportRecordsResponseDto<S>>(`/api/v1/imports/records?${params.toString()}`),
+      () => demoBackend.importListRecords(sheet, opts),
+    );
+  },
+
+  importExportWorkbook(opts?: {
+    includeFinancials?: boolean;
+  }): Promise<ExportLegacyWorkbookResultDto> {
+    return withFallback(
+      async () => {
+        const qs = opts?.includeFinancials === false ? '?include_financials=false' : '';
+        const headers: Record<string, string> = {};
+        if (cachedProjectId) headers['x-project-id'] = cachedProjectId;
+        let response: Response;
+        try {
+          response = await fetch(`/api/v1/exports/legacy-workbook${qs}`, {
+            method: 'GET',
+            credentials: 'include',
+            headers,
+          });
+        } catch {
+          throw new ApiClientError(0, 'NETWORK_UNREACHABLE', 'API server is unreachable');
+        }
+        const ct = response.headers.get('content-type') ?? '';
+        if (ct.includes('text/html')) {
+          throw new ApiClientError(response.status, 'NON_JSON_RESPONSE', 'Static preview');
+        }
+        if (!response.ok) {
+          throw new ApiClientError(
+            response.status,
+            `HTTP_${response.status}`,
+            'خروجی اکسل ناموفق بود.',
+          );
+        }
+        const blob = await response.blob();
+        const disp = response.headers.get('content-disposition') ?? '';
+        const fnMatch = /filename="([^"]+)"/i.exec(disp);
+        const filename = fnMatch?.[1] ?? 'SAMAAN-legacy.xlsx';
+        const financialsIncluded = response.headers.get('x-samaan-financials-included') === 'true';
+        return { blob, filename, financials_included: financialsIncluded };
+      },
+      () => demoBackend.importExportWorkbook(opts),
+    );
+  },
+
+  importListPdfLinks(): Promise<{ links: LegacyPdfAttachment[] }> {
+    return withFallback(
+      () => httpRequest<{ links: LegacyPdfAttachment[] }>('/api/v1/imports/pdf-links'),
+      () => demoBackend.importListPdfLinks(),
+    );
+  },
+
+  importMatchPdfFiles(
+    files: readonly LegacyPdfFileInput[],
+  ): Promise<{ candidates: LegacyPdfMatchCandidate[] }> {
+    return withFallback(
+      () =>
+        httpRequest<{ candidates: LegacyPdfMatchCandidate[] }>('/api/v1/imports/pdf-links/match', {
+          method: 'POST',
+          body: { files },
+        }),
+      () => demoBackend.importMatchPdfFiles(files),
+    );
+  },
+
+  importSavePdfLinks(
+    links: readonly LegacyPdfMatchCandidate[],
+  ): Promise<{ saved_count: number; links: LegacyPdfAttachment[] }> {
+    return withFallback(
+      () =>
+        httpRequest<{ saved_count: number; links: LegacyPdfAttachment[] }>(
+          '/api/v1/imports/pdf-links',
+          { method: 'POST', body: { links } },
+        ),
+      () => demoBackend.importSavePdfLinks(links),
     );
   },
 };

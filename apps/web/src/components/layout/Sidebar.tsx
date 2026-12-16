@@ -9,7 +9,7 @@ import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppButton } from '../ui';
 import { NAV_GROUP_ORDER, NAV_ITEMS } from './navConfig';
 
-export type AppRoute = 'dashboard' | 'admin';
+export type AppRoute = 'dashboard' | 'admin' | 'imports';
 
 export interface SidebarContentProps {
   collapsed: boolean;
@@ -18,6 +18,7 @@ export interface SidebarContentProps {
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
   onSelectAdmin: () => void;
+  onSelectImports: () => void;
 }
 
 export function SidebarNavContent({
@@ -27,11 +28,13 @@ export function SidebarNavContent({
   onOpenSettings,
   onSelectDashboard,
   onSelectAdmin,
+  onSelectImports,
 }: SidebarContentProps) {
   const { t } = useTranslation();
-  const { user, pendingUsersCount } = useAuth();
+  const { user, tenancy, pendingUsersCount } = useAuth();
   const { num } = useFormat();
   const isOwner = Boolean(user?.is_owner);
+  const perms = tenancy?.permissions ?? [];
 
   const flags = useMemo(() => resolveFeatureFlags('standard'), []);
   const visibleItems = useMemo(
@@ -40,9 +43,10 @@ export function SidebarNavContent({
         (item) =>
           isModuleEnabled(flags, item.moduleKey) &&
           !(excludeSettings && item.action === 'settings') &&
-          !(item.ownerOnly && !isOwner),
+          !(item.ownerOnly && !isOwner) &&
+          (!item.anyPermission || item.anyPermission.some((p) => perms.includes(p))),
       ),
-    [excludeSettings, flags, isOwner],
+    [excludeSettings, flags, isOwner, perms],
   );
 
   return (
@@ -68,10 +72,12 @@ export function SidebarNavContent({
               const Icon = item.icon;
               const isDashboard = item.action === 'dashboard';
               const isAdmin = item.action === 'admin';
+              const isImports = item.action === 'imports';
               const isSettings = item.action === 'settings';
               const isActive =
                 (isDashboard && activeRoute === 'dashboard') ||
-                (isAdmin && activeRoute === 'admin');
+                (isAdmin && activeRoute === 'admin') ||
+                (isImports && activeRoute === 'imports');
               const label = t(item.labelKey);
 
               return (
@@ -88,6 +94,8 @@ export function SidebarNavContent({
                       onSelectDashboard();
                     } else if (isAdmin) {
                       onSelectAdmin();
+                    } else if (isImports) {
+                      onSelectImports();
                     }
                   }}
                   className={`flex w-full items-center gap-2 rounded-xl px-2.5 py-[var(--density-nav-py)] text-start text-[13px] font-medium transition-colors duration-200 ease-out focus-visible:outline-2 focus-visible:outline-accent ${
@@ -131,6 +139,7 @@ export interface DesktopSidebarProps {
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
   onSelectAdmin: () => void;
+  onSelectImports: () => void;
 }
 
 function formatOrgWithCode(name: string, code?: string): string {
@@ -147,6 +156,7 @@ export function DesktopSidebar({
   onOpenSettings,
   onSelectDashboard,
   onSelectAdmin,
+  onSelectImports,
 }: DesktopSidebarProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
@@ -231,6 +241,7 @@ export function DesktopSidebar({
         onOpenSettings={onOpenSettings}
         onSelectDashboard={onSelectDashboard}
         onSelectAdmin={onSelectAdmin}
+        onSelectImports={onSelectImports}
       />
 
       {/* Always-pinned 1-click Settings gear right above footer */}

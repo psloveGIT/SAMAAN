@@ -331,10 +331,386 @@ CREATE INDEX IF NOT EXISTS audit_log_project_idx ON audit_log (project_id);
 ALTER TABLE locations DROP COLUMN IF EXISTS storage_class_tuga;
 `;
 
+const PHASE2_SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS import_mapping_profiles (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  name text NOT NULL,
+  description text,
+  sheet_aliases jsonb NOT NULL DEFAULT '{}'::jsonb,
+  column_mappings jsonb NOT NULL DEFAULT '{}'::jsonb,
+  header_row_hints jsonb NOT NULL DEFAULT '{}'::jsonb,
+  options jsonb NOT NULL DEFAULT '{}'::jsonb,
+  is_default boolean NOT NULL DEFAULT false,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS import_mapping_profiles_project_name_uidx
+  ON import_mapping_profiles (project_id, name);
+CREATE INDEX IF NOT EXISTS import_mapping_profiles_project_idx
+  ON import_mapping_profiles (project_id);
+
+CREATE TABLE IF NOT EXISTS entity_aliases (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  alias_type text NOT NULL,
+  source_value text NOT NULL,
+  source_value_norm text NOT NULL,
+  canonical_value text NOT NULL,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS entity_aliases_project_type_source_uidx
+  ON entity_aliases (project_id, alias_type, source_value_norm);
+CREATE INDEX IF NOT EXISTS entity_aliases_project_idx
+  ON entity_aliases (project_id);
+
+CREATE TABLE IF NOT EXISTS import_batches (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  profile_id uuid REFERENCES import_mapping_profiles(id) ON DELETE SET NULL,
+  filename text NOT NULL,
+  file_sha256 text NOT NULL,
+  file_size_bytes integer NOT NULL,
+  status text NOT NULL DEFAULT 'staged',
+  total_rows integer NOT NULL DEFAULT 0,
+  error_count integer NOT NULL DEFAULT 0,
+  warning_count integer NOT NULL DEFAULT 0,
+  info_count integer NOT NULL DEFAULT 0,
+  summary_json jsonb NOT NULL,
+  commit_result_json jsonb,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  committed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  committed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS import_batches_project_created_idx
+  ON import_batches (project_id, created_at);
+CREATE INDEX IF NOT EXISTS import_batches_project_status_idx
+  ON import_batches (project_id, status);
+
+CREATE TABLE IF NOT EXISTS import_staging_rows (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  batch_id uuid NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+  sheet_type text NOT NULL,
+  sheet_name text NOT NULL,
+  source_row_no integer NOT NULL,
+  row_hash text NOT NULL,
+  status text NOT NULL DEFAULT 'valid',
+  raw_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  normalized_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  custom_fields jsonb NOT NULL DEFAULT '{}'::jsonb,
+  error_count integer NOT NULL DEFAULT 0,
+  warning_count integer NOT NULL DEFAULT 0,
+  info_count integer NOT NULL DEFAULT 0,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS import_staging_rows_batch_sheet_row_idx
+  ON import_staging_rows (batch_id, sheet_type, source_row_no);
+CREATE INDEX IF NOT EXISTS import_staging_rows_project_batch_idx
+  ON import_staging_rows (project_id, batch_id);
+
+CREATE TABLE IF NOT EXISTS import_issues (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  batch_id uuid NOT NULL REFERENCES import_batches(id) ON DELETE CASCADE,
+  staging_row_id uuid NOT NULL REFERENCES import_staging_rows(id) ON DELETE CASCADE,
+  sheet_type text NOT NULL,
+  source_row_no integer NOT NULL,
+  column_key text,
+  column_letter text,
+  rule_code text NOT NULL,
+  severity text NOT NULL,
+  message_fa text NOT NULL,
+  message_en text NOT NULL,
+  raw_value text,
+  suggested_value text,
+  resolution text NOT NULL DEFAULT 'open',
+  override_field text,
+  override_value text,
+  resolution_note text,
+  resolved_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  resolved_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS import_issues_batch_sev_res_idx
+  ON import_issues (batch_id, severity, resolution);
+CREATE INDEX IF NOT EXISTS import_issues_row_idx
+  ON import_issues (staging_row_id);
+CREATE INDEX IF NOT EXISTS import_issues_project_batch_idx
+  ON import_issues (project_id, batch_id);
+
+CREATE TABLE IF NOT EXISTS in_transit_records (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  source_row_no integer,
+  release_no text,
+  release_no_norm text,
+  release_date date,
+  supplier_name text,
+  dispatch_origin text,
+  packing_list_no text,
+  packing_list_no_norm text,
+  package_no text,
+  package_no_norm text,
+  description text,
+  system_name text,
+  subsystem_name text,
+  unit_code text,
+  carrier_name text,
+  waybill_no text,
+  waybill_no_norm text,
+  vehicle_plate text,
+  freight_amount_irr numeric(18,0),
+  status text,
+  legacy_row_hash text NOT NULL,
+  last_import_batch_id uuid REFERENCES import_batches(id) ON DELETE SET NULL,
+  custom_fields jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS in_transit_records_project_hash_uidx
+  ON in_transit_records (project_id, legacy_row_hash);
+CREATE INDEX IF NOT EXISTS in_transit_records_project_idx
+  ON in_transit_records (project_id);
+CREATE INDEX IF NOT EXISTS in_transit_records_release_idx
+  ON in_transit_records (project_id, release_no_norm);
+
+CREATE TABLE IF NOT EXISTS general_arrivals (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  source_row_no integer,
+  arrival_date date,
+  release_no text,
+  release_no_norm text,
+  arrival_notice_no text,
+  arrival_notice_no_norm text,
+  is_hand_carry boolean NOT NULL DEFAULT false,
+  supplier_name text,
+  packing_list_no text,
+  packing_list_no_norm text,
+  package_count integer,
+  packaging_type text,
+  shipment_gross_weight_kg numeric(14,3),
+  shipment_net_weight_kg numeric(14,3),
+  scale_weight_kg numeric(14,3),
+  length_mm numeric(10,1),
+  width_mm numeric(10,1),
+  height_mm numeric(10,1),
+  strategy_doc_no text,
+  invoice_no text,
+  remarks text,
+  legacy_row_hash text NOT NULL,
+  last_import_batch_id uuid REFERENCES import_batches(id) ON DELETE SET NULL,
+  custom_fields jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS general_arrivals_project_hash_uidx
+  ON general_arrivals (project_id, legacy_row_hash);
+CREATE INDEX IF NOT EXISTS general_arrivals_project_idx
+  ON general_arrivals (project_id);
+CREATE INDEX IF NOT EXISTS general_arrivals_an_idx
+  ON general_arrivals (project_id, arrival_notice_no_norm);
+
+CREATE TABLE IF NOT EXISTS stock_lots (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  source_row_no integer,
+  unit_code text,
+  system_name text,
+  subsystem_name text,
+  location_code text,
+  storage_class text,
+  supplier_name text,
+  dispatch_origin text,
+  contract_no text,
+  release_no text,
+  arrival_notice_no text,
+  arrival_date date,
+  packing_list_no text,
+  packing_list_no_norm text,
+  package_no text,
+  package_no_norm text,
+  item_no text,
+  item_no_norm text,
+  tag_kks text,
+  tag_kks_norm text,
+  material_code text,
+  drawing_no text,
+  description_en text,
+  description_fa text,
+  technical_info text,
+  uom text,
+  qty_packing_list numeric(18,3),
+  qty_received numeric(18,3),
+  qty_damaged numeric(18,3),
+  qty_gcv numeric(18,3),
+  qty_miv numeric(18,3),
+  qty_smr numeric(18,3),
+  qty_balance numeric(18,3),
+  net_weight_kg numeric(14,3),
+  gross_weight_kg numeric(14,3),
+  heat_batch_no text,
+  expiry_date date,
+  is_spare_part boolean NOT NULL DEFAULT false,
+  opi_status text,
+  opi_no text,
+  opi_date date,
+  mer_status text,
+  mer_no text,
+  contractor_name text,
+  gcv_no text,
+  gcv_date date,
+  miv_no_raw text,
+  miv_date_raw text,
+  smr_no_raw text,
+  bmr_no text,
+  balance_status text,
+  smr_contractor_status text,
+  smr_org_status text,
+  smr_condition_grade text,
+  remarks text,
+  legacy_row_hash text NOT NULL,
+  last_import_batch_id uuid REFERENCES import_batches(id) ON DELETE SET NULL,
+  custom_fields jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT stock_lots_storage_class_md1_chk
+    CHECK (storage_class IS NULL OR storage_class IN ('A', 'B', 'C', 'D'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS stock_lots_project_hash_uidx
+  ON stock_lots (project_id, legacy_row_hash);
+CREATE INDEX IF NOT EXISTS stock_lots_project_idx
+  ON stock_lots (project_id);
+CREATE INDEX IF NOT EXISTS stock_lots_packing_idx
+  ON stock_lots (project_id, packing_list_no_norm, package_no_norm);
+CREATE INDEX IF NOT EXISTS stock_lots_tag_idx
+  ON stock_lots (project_id, tag_kks_norm);
+
+CREATE TABLE IF NOT EXISTS stock_lot_legacy_mivs (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  lot_id uuid NOT NULL REFERENCES stock_lots(id) ON DELETE CASCADE,
+  entry_type text NOT NULL DEFAULT 'issue',
+  seq_no integer NOT NULL,
+  doc_no text NOT NULL,
+  doc_no_norm text NOT NULL,
+  doc_date date,
+  doc_date_raw text,
+  qty numeric(18,3),
+  is_legacy_aggregated boolean NOT NULL DEFAULT false,
+  pairing_warning boolean NOT NULL DEFAULT false,
+  import_batch_id uuid REFERENCES import_batches(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS stock_lot_legacy_mivs_lot_type_seq_uidx
+  ON stock_lot_legacy_mivs (project_id, lot_id, entry_type, seq_no);
+CREATE INDEX IF NOT EXISTS stock_lot_legacy_mivs_lot_idx
+  ON stock_lot_legacy_mivs (lot_id);
+
+CREATE TABLE IF NOT EXISTS stock_moves (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  lot_id uuid NOT NULL REFERENCES stock_lots(id) ON DELETE RESTRICT,
+  move_type text NOT NULL,
+  owner_bucket text NOT NULL,
+  quality_bucket text NOT NULL,
+  qty_delta numeric(18,3) NOT NULL,
+  ref_doc_type text,
+  ref_doc_no text,
+  is_legacy_baseline boolean NOT NULL DEFAULT false,
+  import_batch_id uuid REFERENCES import_batches(id) ON DELETE SET NULL,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT stock_moves_owner_bucket_chk
+    CHECK (owner_bucket IN ('org', 'contractor', 'site_installed')),
+  CONSTRAINT stock_moves_quality_bucket_chk
+    CHECK (quality_bucket IN ('unopened', 'good', 'quarantine')),
+  CONSTRAINT stock_moves_qty_delta_nonzero_chk
+    CHECK (qty_delta <> 0)
+);
+CREATE INDEX IF NOT EXISTS stock_moves_project_lot_idx
+  ON stock_moves (project_id, lot_id);
+CREATE INDEX IF NOT EXISTS stock_moves_project_bucket_idx
+  ON stock_moves (project_id, owner_bucket, quality_bucket);
+CREATE INDEX IF NOT EXISTS stock_moves_batch_idx
+  ON stock_moves (import_batch_id);
+
+CREATE TABLE IF NOT EXISTS freight_liquidity_records (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  source_row_no integer,
+  request_no text,
+  request_no_norm text,
+  request_date date,
+  shipment_no text,
+  shipment_no_norm text,
+  payee_name text,
+  freight_amount_irr numeric(18,0),
+  unloading_amount_irr numeric(18,0),
+  total_amount_irr numeric(18,0),
+  settlement_date date,
+  remarks text,
+  legacy_row_hash text NOT NULL,
+  last_import_batch_id uuid REFERENCES import_batches(id) ON DELETE SET NULL,
+  custom_fields jsonb NOT NULL DEFAULT '{}'::jsonb,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS freight_liquidity_records_project_hash_uidx
+  ON freight_liquidity_records (project_id, legacy_row_hash);
+CREATE INDEX IF NOT EXISTS freight_liquidity_records_project_idx
+  ON freight_liquidity_records (project_id);
+CREATE INDEX IF NOT EXISTS freight_liquidity_records_req_idx
+  ON freight_liquidity_records (project_id, request_no_norm);
+
+CREATE TABLE IF NOT EXISTS legacy_pdf_attachments (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  filename text NOT NULL,
+  file_size_bytes integer NOT NULL DEFAULT 0,
+  matched_doc_type text NOT NULL DEFAULT 'unknown',
+  matched_doc_no text,
+  matched_record_id uuid,
+  matched_sheet_type text,
+  matched_label text,
+  confidence integer NOT NULL DEFAULT 0,
+  status text NOT NULL DEFAULT 'linked',
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT legacy_pdf_attachments_doc_type_chk
+    CHECK (matched_doc_type IN ('an', 'opi', 'miv', 'smr', 'packing', 'unknown')),
+  CONSTRAINT legacy_pdf_attachments_status_chk
+    CHECK (status IN ('matched', 'unmatched', 'linked')),
+  CONSTRAINT legacy_pdf_attachments_confidence_chk
+    CHECK (confidence >= 0 AND confidence <= 100)
+);
+CREATE UNIQUE INDEX IF NOT EXISTS legacy_pdf_attachments_project_filename_uidx
+  ON legacy_pdf_attachments (project_id, filename);
+CREATE INDEX IF NOT EXISTS legacy_pdf_attachments_project_idx
+  ON legacy_pdf_attachments (project_id);
+
+-- Additive idempotency guards for pre-existing Phase 2 staging tables
+ALTER TABLE import_batches ADD COLUMN IF NOT EXISTS commit_result_json jsonb;
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS contract_no text;
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS qty_balance numeric(18,3);
+ALTER TABLE freight_liquidity_records ADD COLUMN IF NOT EXISTS payee_name text;
+`;
+
 /**
- * Ensures all Phase 1 relational tables and indexes exist cleanly on both
+ * Ensures all Phase 1 & Phase 2 relational tables and indexes exist cleanly on both
  * embedded PGlite (local dev / Vitest) and PostgreSQL 16 (production).
  */
 export async function ensureSchema(db: DbHandle): Promise<void> {
   await db.execSql(PHASE1_SCHEMA_SQL);
+  await db.execSql(PHASE2_SCHEMA_SQL);
 }

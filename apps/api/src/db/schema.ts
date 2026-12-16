@@ -1,11 +1,15 @@
-import type { PartyRole } from '@samaan/shared';
+import type { ImportCommitResult, ImportStageSummary, PartyRole } from '@samaan/shared';
+import { sql } from 'drizzle-orm';
 import {
   bigint,
   boolean,
+  check,
+  date,
   doublePrecision,
   index,
   integer,
   jsonb,
+  numeric,
   pgTable,
   text,
   timestamp,
@@ -447,5 +451,497 @@ export const auditLog = pgTable(
   (table) => [
     index('audit_log_created_at_idx').on(table.createdAt),
     index('audit_log_project_idx').on(table.projectId),
+  ],
+);
+
+// ============================================================================
+// Phase 2 — Legacy Excel Import Pipeline, Core Operational & Stock Ledger
+// ============================================================================
+
+export const importMappingProfiles = pgTable(
+  'import_mapping_profiles',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    name: text('name').notNull(),
+    description: text('description'),
+    sheetAliases: jsonb('sheet_aliases').$type<Record<string, string[]>>().default({}).notNull(),
+    columnMappings: jsonb('column_mappings')
+      .$type<Record<string, Record<string, string>>>()
+      .default({})
+      .notNull(),
+    headerRowHints: jsonb('header_row_hints')
+      .$type<Record<string, { header_rows?: number; start_row?: number }>>()
+      .default({})
+      .notNull(),
+    options: jsonb('options')
+      .$type<{ date_pivot?: number; max_rows_per_sheet?: number }>()
+      .default({})
+      .notNull(),
+    isDefault: boolean('is_default').default(false).notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('import_mapping_profiles_project_name_uidx').on(table.projectId, table.name),
+    index('import_mapping_profiles_project_idx').on(table.projectId),
+  ],
+);
+
+export const entityAliases = pgTable(
+  'entity_aliases',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    aliasType: text('alias_type').notNull(),
+    sourceValue: text('source_value').notNull(),
+    sourceValueNorm: text('source_value_norm').notNull(),
+    canonicalValue: text('canonical_value').notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('entity_aliases_project_type_source_uidx').on(
+      table.projectId,
+      table.aliasType,
+      table.sourceValueNorm,
+    ),
+    index('entity_aliases_project_idx').on(table.projectId),
+  ],
+);
+
+export const importBatches = pgTable(
+  'import_batches',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    profileId: uuid('profile_id').references(() => importMappingProfiles.id, {
+      onDelete: 'set null',
+    }),
+    filename: text('filename').notNull(),
+    fileSha256: text('file_sha256').notNull(),
+    fileSizeBytes: integer('file_size_bytes').notNull(),
+    status: text('status').default('staged').notNull(),
+    totalRows: integer('total_rows').default(0).notNull(),
+    errorCount: integer('error_count').default(0).notNull(),
+    warningCount: integer('warning_count').default(0).notNull(),
+    infoCount: integer('info_count').default(0).notNull(),
+    summaryJson: jsonb('summary_json').$type<ImportStageSummary>().notNull(),
+    commitResultJson: jsonb('commit_result_json').$type<ImportCommitResult | null>(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    committedBy: uuid('committed_by').references(() => users.id, { onDelete: 'set null' }),
+    committedAt: timestamp('committed_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('import_batches_project_created_idx').on(table.projectId, table.createdAt),
+    index('import_batches_project_status_idx').on(table.projectId, table.status),
+  ],
+);
+
+export const importStagingRows = pgTable(
+  'import_staging_rows',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    batchId: uuid('batch_id')
+      .notNull()
+      .references(() => importBatches.id, { onDelete: 'cascade' }),
+    sheetType: text('sheet_type').notNull(),
+    sheetName: text('sheet_name').notNull(),
+    sourceRowNo: integer('source_row_no').notNull(),
+    rowHash: text('row_hash').notNull(),
+    status: text('status').default('valid').notNull(),
+    rawJson: jsonb('raw_json').$type<Record<string, unknown>>().default({}).notNull(),
+    normalizedJson: jsonb('normalized_json').$type<Record<string, unknown>>().default({}).notNull(),
+    customFields: jsonb('custom_fields').$type<Record<string, unknown>>().default({}).notNull(),
+    errorCount: integer('error_count').default(0).notNull(),
+    warningCount: integer('warning_count').default(0).notNull(),
+    infoCount: integer('info_count').default(0).notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('import_staging_rows_batch_sheet_row_idx').on(
+      table.batchId,
+      table.sheetType,
+      table.sourceRowNo,
+    ),
+    index('import_staging_rows_project_batch_idx').on(table.projectId, table.batchId),
+  ],
+);
+
+export const importIssues = pgTable(
+  'import_issues',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    batchId: uuid('batch_id')
+      .notNull()
+      .references(() => importBatches.id, { onDelete: 'cascade' }),
+    stagingRowId: uuid('staging_row_id')
+      .notNull()
+      .references(() => importStagingRows.id, { onDelete: 'cascade' }),
+    sheetType: text('sheet_type').notNull(),
+    sourceRowNo: integer('source_row_no').notNull(),
+    columnKey: text('column_key'),
+    columnLetter: text('column_letter'),
+    ruleCode: text('rule_code').notNull(),
+    severity: text('severity').notNull(),
+    messageFa: text('message_fa').notNull(),
+    messageEn: text('message_en').notNull(),
+    rawValue: text('raw_value'),
+    suggestedValue: text('suggested_value'),
+    resolution: text('resolution').default('open').notNull(),
+    overrideField: text('override_field'),
+    overrideValue: text('override_value'),
+    resolutionNote: text('resolution_note'),
+    resolvedBy: uuid('resolved_by').references(() => users.id, { onDelete: 'set null' }),
+    resolvedAt: timestamp('resolved_at', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('import_issues_batch_sev_res_idx').on(table.batchId, table.severity, table.resolution),
+    index('import_issues_row_idx').on(table.stagingRowId),
+    index('import_issues_project_batch_idx').on(table.projectId, table.batchId),
+  ],
+);
+
+export const inTransitRecords = pgTable(
+  'in_transit_records',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    sourceRowNo: integer('source_row_no'),
+    releaseNo: text('release_no'),
+    releaseNoNorm: text('release_no_norm'),
+    releaseDate: date('release_date'),
+    supplierName: text('supplier_name'),
+    dispatchOrigin: text('dispatch_origin'),
+    packingListNo: text('packing_list_no'),
+    packingListNoNorm: text('packing_list_no_norm'),
+    packageNo: text('package_no'),
+    packageNoNorm: text('package_no_norm'),
+    description: text('description'),
+    systemName: text('system_name'),
+    subsystemName: text('subsystem_name'),
+    unitCode: text('unit_code'),
+    carrierName: text('carrier_name'),
+    waybillNo: text('waybill_no'),
+    waybillNoNorm: text('waybill_no_norm'),
+    vehiclePlate: text('vehicle_plate'),
+    freightAmountIrr: numeric('freight_amount_irr', { precision: 18, scale: 0 }),
+    status: text('status'),
+    legacyRowHash: text('legacy_row_hash').notNull(),
+    lastImportBatchId: uuid('last_import_batch_id').references(() => importBatches.id, {
+      onDelete: 'set null',
+    }),
+    customFields: jsonb('custom_fields').$type<Record<string, unknown>>().default({}).notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('in_transit_records_project_hash_uidx').on(table.projectId, table.legacyRowHash),
+    index('in_transit_records_project_idx').on(table.projectId),
+    index('in_transit_records_release_idx').on(table.projectId, table.releaseNoNorm),
+  ],
+);
+
+export const generalArrivals = pgTable(
+  'general_arrivals',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    sourceRowNo: integer('source_row_no'),
+    arrivalDate: date('arrival_date'),
+    releaseNo: text('release_no'),
+    releaseNoNorm: text('release_no_norm'),
+    arrivalNoticeNo: text('arrival_notice_no'),
+    arrivalNoticeNoNorm: text('arrival_notice_no_norm'),
+    isHandCarry: boolean('is_hand_carry').default(false).notNull(),
+    supplierName: text('supplier_name'),
+    packingListNo: text('packing_list_no'),
+    packingListNoNorm: text('packing_list_no_norm'),
+    packageCount: integer('package_count'),
+    packagingType: text('packaging_type'),
+    shipmentGrossWeightKg: numeric('shipment_gross_weight_kg', { precision: 14, scale: 3 }),
+    shipmentNetWeightKg: numeric('shipment_net_weight_kg', { precision: 14, scale: 3 }),
+    scaleWeightKg: numeric('scale_weight_kg', { precision: 14, scale: 3 }),
+    lengthMm: numeric('length_mm', { precision: 10, scale: 1 }),
+    widthMm: numeric('width_mm', { precision: 10, scale: 1 }),
+    heightMm: numeric('height_mm', { precision: 10, scale: 1 }),
+    strategyDocNo: text('strategy_doc_no'),
+    invoiceNo: text('invoice_no'),
+    remarks: text('remarks'),
+    legacyRowHash: text('legacy_row_hash').notNull(),
+    lastImportBatchId: uuid('last_import_batch_id').references(() => importBatches.id, {
+      onDelete: 'set null',
+    }),
+    customFields: jsonb('custom_fields').$type<Record<string, unknown>>().default({}).notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('general_arrivals_project_hash_uidx').on(table.projectId, table.legacyRowHash),
+    index('general_arrivals_project_idx').on(table.projectId),
+    index('general_arrivals_an_idx').on(table.projectId, table.arrivalNoticeNoNorm),
+  ],
+);
+
+export const stockLots = pgTable(
+  'stock_lots',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    sourceRowNo: integer('source_row_no'),
+    unitCode: text('unit_code'),
+    systemName: text('system_name'),
+    subsystemName: text('subsystem_name'),
+    locationCode: text('location_code'),
+    storageClass: text('storage_class'),
+    supplierName: text('supplier_name'),
+    dispatchOrigin: text('dispatch_origin'),
+    contractNo: text('contract_no'),
+    releaseNo: text('release_no'),
+    arrivalNoticeNo: text('arrival_notice_no'),
+    arrivalDate: date('arrival_date'),
+    packingListNo: text('packing_list_no'),
+    packingListNoNorm: text('packing_list_no_norm'),
+    packageNo: text('package_no'),
+    packageNoNorm: text('package_no_norm'),
+    itemNo: text('item_no'),
+    itemNoNorm: text('item_no_norm'),
+    tagKks: text('tag_kks'),
+    tagKksNorm: text('tag_kks_norm'),
+    materialCode: text('material_code'),
+    drawingNo: text('drawing_no'),
+    descriptionEn: text('description_en'),
+    descriptionFa: text('description_fa'),
+    technicalInfo: text('technical_info'),
+    uom: text('uom'),
+    qtyPackingList: numeric('qty_packing_list', { precision: 18, scale: 3 }),
+    qtyReceived: numeric('qty_received', { precision: 18, scale: 3 }),
+    qtyDamaged: numeric('qty_damaged', { precision: 18, scale: 3 }),
+    qtyGcv: numeric('qty_gcv', { precision: 18, scale: 3 }),
+    qtyMiv: numeric('qty_miv', { precision: 18, scale: 3 }),
+    qtySmr: numeric('qty_smr', { precision: 18, scale: 3 }),
+    qtyBalance: numeric('qty_balance', { precision: 18, scale: 3 }),
+    netWeightKg: numeric('net_weight_kg', { precision: 14, scale: 3 }),
+    grossWeightKg: numeric('gross_weight_kg', { precision: 14, scale: 3 }),
+    heatBatchNo: text('heat_batch_no'),
+    expiryDate: date('expiry_date'),
+    isSparePart: boolean('is_spare_part').default(false).notNull(),
+    opiStatus: text('opi_status'),
+    opiNo: text('opi_no'),
+    opiDate: date('opi_date'),
+    merStatus: text('mer_status'),
+    merNo: text('mer_no'),
+    contractorName: text('contractor_name'),
+    gcvNo: text('gcv_no'),
+    gcvDate: date('gcv_date'),
+    mivNoRaw: text('miv_no_raw'),
+    mivDateRaw: text('miv_date_raw'),
+    smrNoRaw: text('smr_no_raw'),
+    bmrNo: text('bmr_no'),
+    balanceStatus: text('balance_status'),
+    smrContractorStatus: text('smr_contractor_status'),
+    smrOrgStatus: text('smr_org_status'),
+    smrConditionGrade: text('smr_condition_grade'),
+    remarks: text('remarks'),
+    legacyRowHash: text('legacy_row_hash').notNull(),
+    lastImportBatchId: uuid('last_import_batch_id').references(() => importBatches.id, {
+      onDelete: 'set null',
+    }),
+    customFields: jsonb('custom_fields').$type<Record<string, unknown>>().default({}).notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('stock_lots_project_hash_uidx').on(table.projectId, table.legacyRowHash),
+    index('stock_lots_project_idx').on(table.projectId),
+    index('stock_lots_packing_idx').on(
+      table.projectId,
+      table.packingListNoNorm,
+      table.packageNoNorm,
+    ),
+    index('stock_lots_tag_idx').on(table.projectId, table.tagKksNorm),
+    check(
+      'stock_lots_storage_class_md1_chk',
+      sql`${table.storageClass} IS NULL OR ${table.storageClass} IN ('A', 'B', 'C', 'D')`,
+    ),
+  ],
+);
+
+export const stockLotLegacyMivs = pgTable(
+  'stock_lot_legacy_mivs',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    lotId: uuid('lot_id')
+      .notNull()
+      .references(() => stockLots.id, { onDelete: 'cascade' }),
+    entryType: text('entry_type').default('issue').notNull(),
+    seqNo: integer('seq_no').notNull(),
+    docNo: text('doc_no').notNull(),
+    docNoNorm: text('doc_no_norm').notNull(),
+    docDate: date('doc_date'),
+    docDateRaw: text('doc_date_raw'),
+    qty: numeric('qty', { precision: 18, scale: 3 }),
+    isLegacyAggregated: boolean('is_legacy_aggregated').default(false).notNull(),
+    pairingWarning: boolean('pairing_warning').default(false).notNull(),
+    importBatchId: uuid('import_batch_id').references(() => importBatches.id, {
+      onDelete: 'set null',
+    }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('stock_lot_legacy_mivs_lot_type_seq_uidx').on(
+      table.projectId,
+      table.lotId,
+      table.entryType,
+      table.seqNo,
+    ),
+    index('stock_lot_legacy_mivs_lot_idx').on(table.lotId),
+  ],
+);
+
+export const stockMoves = pgTable(
+  'stock_moves',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    lotId: uuid('lot_id')
+      .notNull()
+      .references(() => stockLots.id, { onDelete: 'restrict' }),
+    moveType: text('move_type').notNull(),
+    ownerBucket: text('owner_bucket').notNull(),
+    qualityBucket: text('quality_bucket').notNull(),
+    qtyDelta: numeric('qty_delta', { precision: 18, scale: 3 }).notNull(),
+    refDocType: text('ref_doc_type'),
+    refDocNo: text('ref_doc_no'),
+    isLegacyBaseline: boolean('is_legacy_baseline').default(false).notNull(),
+    importBatchId: uuid('import_batch_id').references(() => importBatches.id, {
+      onDelete: 'set null',
+    }),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('stock_moves_project_lot_idx').on(table.projectId, table.lotId),
+    index('stock_moves_project_bucket_idx').on(
+      table.projectId,
+      table.ownerBucket,
+      table.qualityBucket,
+    ),
+    index('stock_moves_batch_idx').on(table.importBatchId),
+    check(
+      'stock_moves_owner_bucket_chk',
+      sql`${table.ownerBucket} IN ('org', 'contractor', 'site_installed')`,
+    ),
+    check(
+      'stock_moves_quality_bucket_chk',
+      sql`${table.qualityBucket} IN ('unopened', 'good', 'quarantine')`,
+    ),
+    check('stock_moves_qty_delta_nonzero_chk', sql`${table.qtyDelta} <> 0`),
+  ],
+);
+
+export const freightLiquidityRecords = pgTable(
+  'freight_liquidity_records',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    sourceRowNo: integer('source_row_no'),
+    requestNo: text('request_no'),
+    requestNoNorm: text('request_no_norm'),
+    requestDate: date('request_date'),
+    shipmentNo: text('shipment_no'),
+    shipmentNoNorm: text('shipment_no_norm'),
+    payeeName: text('payee_name'),
+    freightAmountIrr: numeric('freight_amount_irr', { precision: 18, scale: 0 }),
+    unloadingAmountIrr: numeric('unloading_amount_irr', { precision: 18, scale: 0 }),
+    totalAmountIrr: numeric('total_amount_irr', { precision: 18, scale: 0 }),
+    settlementDate: date('settlement_date'),
+    remarks: text('remarks'),
+    legacyRowHash: text('legacy_row_hash').notNull(),
+    lastImportBatchId: uuid('last_import_batch_id').references(() => importBatches.id, {
+      onDelete: 'set null',
+    }),
+    customFields: jsonb('custom_fields').$type<Record<string, unknown>>().default({}).notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('freight_liquidity_records_project_hash_uidx').on(
+      table.projectId,
+      table.legacyRowHash,
+    ),
+    index('freight_liquidity_records_project_idx').on(table.projectId),
+    index('freight_liquidity_records_req_idx').on(table.projectId, table.requestNoNorm),
+  ],
+);
+
+export const legacyPdfAttachments = pgTable(
+  'legacy_pdf_attachments',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    filename: text('filename').notNull(),
+    fileSizeBytes: integer('file_size_bytes').default(0).notNull(),
+    matchedDocType: text('matched_doc_type').default('unknown').notNull(),
+    matchedDocNo: text('matched_doc_no'),
+    matchedRecordId: uuid('matched_record_id'),
+    matchedSheetType: text('matched_sheet_type'),
+    matchedLabel: text('matched_label'),
+    confidence: integer('confidence').default(0).notNull(),
+    status: text('status').default('linked').notNull(),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('legacy_pdf_attachments_project_filename_uidx').on(table.projectId, table.filename),
+    index('legacy_pdf_attachments_project_idx').on(table.projectId),
+    check(
+      'legacy_pdf_attachments_doc_type_chk',
+      sql`${table.matchedDocType} IN ('an', 'opi', 'miv', 'smr', 'packing', 'unknown')`,
+    ),
+    check(
+      'legacy_pdf_attachments_status_chk',
+      sql`${table.status} IN ('matched', 'unmatched', 'linked')`,
+    ),
+    check(
+      'legacy_pdf_attachments_confidence_chk',
+      sql`${table.confidence} >= 0 AND ${table.confidence} <= 100`,
+    ),
   ],
 );

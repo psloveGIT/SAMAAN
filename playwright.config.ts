@@ -6,12 +6,18 @@ const isCi = Boolean(process.env.CI);
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
+  workers: isCi ? 2 : 3,
+  timeout: 45_000,
   forbidOnly: isCi,
   retries: isCi ? 1 : 0,
-  reporter: [['list'], ['html', { open: 'never' }]],
+  reporter: [
+    ['list'],
+    ['html', { open: 'never' }],
+    ['json', { outputFile: 'test-results/results.json' }],
+  ],
   use: {
     baseURL: 'http://127.0.0.1:4173',
-    trace: 'retain-on-failure',
+    trace: isCi ? 'on-first-retry' : 'off',
     viewport: { width: 1440, height: 900 },
   },
   projects: [

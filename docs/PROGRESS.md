@@ -4,7 +4,7 @@ _(Read before every task. Update after every completed task.)_
 
 ## Current Phase
 
-**Phase 1 — Complete & All 6 Automated Gates Verified GREEN (Stop Point: Awaiting Owner Review & Approval Before Phase 2)**
+**Phase 2 — Turn 1 Complete & All 6 Automated Gates Verified GREEN (Stop Point: Awaiting Owner Review of `docs/legacy-mapping.md` & Streaming Smoke-Test Before Phase 2 Turn 2 UI)**
 
 ## Workflow Ownership (Locked — 100% Gemini 4 Neon)
 
@@ -122,9 +122,30 @@ _(Read before every task. Update after every completed task.)_
       - `build`: Exit 0 (`apps/api/dist/server.js` + `apps/web/dist/`)
       - `test:e2e`: Exit 0 (Playwright / MS Edge: **27/27 tests passed** — covering all 17 Phase 0 tests, all 6 Phase 1 Auth/CRUD/Admin specs, and all 5 `390×844` mobile specs including fake-domain/Persian-login validation, unchecked Terms modal flow, zero `Level_A`–`Level_D`/`توگا` DOM occurrences, Quick Actions modal, non-sticky mobile first column, zero console errors on `/#/login` & `/#/dashboard`, and zero external origins)
 
+- **Phase 2 — Turn 1: Legacy Mapping Spec, Operational & Staging Schema, Anti-OOM Streaming Importer/Exporter, Fastify API & Synthetic Test Suite:**
+  - **RBAC Option 2 (Storekeeper Financial Restriction) & Shared Contracts (`docs/07-roles-permissions.md`, `packages/shared/src/schemas/rbac.ts`, `rbac.test.ts`, `packages/shared/src/importer.ts`, `index.ts`):**
+    - Removed `liquidity.view` from default `storekeeper` permissions so only `owner`, `supply_manager`, `supervisor`, and `specialist` view monetary freight IRR figures and the `نقدینگی حمل` sheet by default (while preserving per-project grant/revoke via `permission_overrides`). Added `legacy_import.stage` (`owner`, `supply_manager`, `supervisor`) alongside `legacy_import.commit` (`owner`, `supply_manager`).
+    - Added complete Zod contracts and TypeScript types in `packages/shared/src/importer.ts` (`ImportSheetType`, `ImportBatchStatus`, `ImportIssueSeverity`, `ImportMappingProfile`, `ImportStageSummary`, `ImportStagingRow`, `ImportIssue`, `ImportResolutionInput`, `ImportCommitResult`, `LegacyExportOptions`, `LEGACY_SHEET_NAMES`, financial field lists). Left locked `packages/shared/src/aiConfig.ts` untouched.
+  - **Legacy Mapping Specification (`docs/legacy-mapping.md`):**
+    - Documented the canonical 4-sheet mapping (`در راه` 16 cols, `جنرال` 18 cols, `دیتیل` exact 49 cols `A–AW` with 2-row merged headers, `نقدینگی حمل` 10 cols), auxiliary sheet handling (`صورت وضعیت AN`, `Tag`, `SMR Tag`), JSONB `custom_fields` preservation for unmapped columns, multi-row streaming header inference, and 27 deterministic data-hygiene & anomaly rules using **100% synthetic examples only** (zero real confidential data, MD1 storage classes `A`–`D` only).
+  - **Database Schema & Idempotent Migrations (`apps/api/src/db/schema.ts`, `migrate.ts`):**
+    - Added 11 project-scoped relational tables compatible with both **PGlite** and **PostgreSQL 16** (`import_mapping_profiles`, `entity_aliases`, `import_batches`, `import_staging_rows`, `import_issues`, `in_transit_records`, `general_arrivals`, `stock_lots` with MD1 `A`–`D` CHECK constraint, `stock_lot_legacy_mivs`, append-only `stock_moves` with `owner_bucket` / `quality_bucket` / `qty_delta <> 0` CHECK constraints, `freight_liquidity_records`) plus idempotent `CREATE TABLE IF NOT EXISTS` / additive `ALTER TABLE` DDL in `ensureSchema`.
+  - **Anti-OOM Streaming Importer & Exact 4-Sheet Exporter (`packages/importer`, `scripts/inspect-sample-headers.mjs`):**
+    - Installed pure-JS `exceljs` (`^4.4.0`, zero C++ native deps) and built `parser.ts` strictly on `ExcelJS.stream.xlsx.WorkbookReader` (`sharedStrings: 'cache'`, `hyperlinks: 'ignore'`, `styles: 'ignore'`, `worksheets: 'emit'`, `entries: 'ignore'`) with `zipMeta.ts` O(1)-RAM ZIP Central Directory metadata pre-loading (preventing the ExcelJS 4.4.0 `this.model` undefined race on out-of-order ZIP entries), `normalizers.ts`, `schema.ts`, `ledger.ts`, and streaming `exporter.ts` (`ExcelJS.stream.xlsx.WorkbookWriter` outputting exact 4 RTL sheets, 2-row merged Detail headers, real Excel-summable numeric cells, Jalali dates, and strict `includeFinancials` redaction).
+    - Refactored `scripts/inspect-sample-headers.mjs` to use the same streaming `WorkbookReader` + O(1)-RAM ZIP metadata reader so 21K-row workbooks inspect without OOM, outputting only headers and anonymized counters to git-ignored `samples/_headers-schema.json`.
+  - **Fastify Import/Export API (`apps/api/src/routes/imports.ts`, wired in `app.ts`):**
+    - Implemented 10 authenticated, CSRF-protected, tenant-isolated (`403 CROSS_TENANT_ACCESS_DENIED`), RBAC-guarded endpoints: `GET/POST /api/v1/imports/profiles`, `POST /api/v1/imports/stage` (multipart, raw binary, and base64 JSON with strict extension, 25 MB limit & `PK\x03\x04` magic-byte checks), `GET /api/v1/imports/batches`, `GET /api/v1/imports/batches/:batchId`, `GET /api/v1/imports/batches/:batchId/rows`, `PATCH /api/v1/imports/batches/:batchId/issues/:issueId` (accept with 1-click plate/waybill swap, override, skip, reopen), transactional idempotent `POST /api/v1/imports/batches/:batchId/commit` (blocks on open errors unless skipped, idempotent `legacy_row_hash` upsert, split `stock_lot_legacy_mivs`, append-only `stock_moves` deltas, immutable `audit_log`), `GET /api/v1/imports/records` (with `canViewFinancials` redaction, derived ledger balances & MIVs), and `GET /api/v1/exports/legacy-workbook` (strict server-side financial redaction ignoring client escalation).
+  - **Phase 2 Turn 1 Automated Verification (All 6 Sequential `samaan-checks` MCP Gates GREEN):**
+    - `guard:privacy`: Exit 0 (571 tracked files checked, zero forbidden data/secrets)
+    - `check`: Exit 0 (Biome: 183 files checked, 0 errors, 0 warnings)
+    - `typecheck`: Exit 0 (root + all 5 workspace packages)
+    - `test`: Exit 0 (Vitest: 27 test files, **79/79 tests passed** — 48 `@samaan/shared`, 1 `@samaan/forms`, 2 `@samaan/web`, 9 `@samaan/importer`, 19 `@samaan/api` including live PGlite stage/review/commit, incremental upsert idempotency, 4-line MIV splitting, append-only ledger integrity, RBAC Option 2 redaction, per-project override, CSRF/tenant guards, and full 4-sheet RTL export round-trip)
+    - `build`: Exit 0 (`apps/api/dist/server.js` + `apps/web/dist/`)
+    - `test:e2e`: Exit 0 (Playwright / MS Edge: **27/27 tests passed** — all Phase 0/1 E2E & zero-external-origin specs green)
+
 ## Next
 
-- **Phase 1 Stop Point (Awaiting Owner Review & Approval):** Owner previews full-stack local mode (`pnpm dev:all`) and static Demo Mode, commits & pushes Phase 1 to `main` (updating GitHub Pages automatically), and confirms readiness to start **Phase 2 (Legacy Excel Import & Exact 4-Sheet Export + `docs/legacy-mapping.md`)**.
+- **Phase 2 Turn 1 Stop Point:** Owner reviews `docs/legacy-mapping.md`, optionally runs `node scripts/inspect-sample-headers.mjs` in `cmd.exe` against the real local workbook (streaming anti-OOM) to confirm exact sheet headers, commits Phase 2 Turn 1, and approves starting **Phase 2 — Turn 2 (Frontend 3-Stage Import Wizard UI, Interactive Issue Review, Committed Legacy Records Viewer, Bulk Legacy PDF Auto-Matcher & E2E Suite)**.
 
 ## Known Issues
 
@@ -156,3 +177,6 @@ _(Read before every task. Update after every completed task.)_
 - **1405/09/25 (Phase 1 Final Polish — Locked Owner Decisions):**
   - **MAPNA MD1 Storage Classes Only (`A`–`D`):** Removed TUGA storage classes (`Level_A`–`Level_D`, `توگا`, `mapnaToTuga`, `storage_class_tuga`) completely across shared contracts, database schema (with idempotent column drop), API, UI, tests, and docs to prevent field confusion. Supersedes earlier 1405/09/18 MAPNA ⇄ TUGA translator decision.
   - **Strict Email Domain Allowlist & Explicit Terms Acceptance:** Registration and email-based login enforce corporate power-plant domains (`@mapnagroup.com`, `moshanir.co`, `tavanir.org.ir`, `tpph.ir`, `mapna.com`, etc.) + trusted personal providers (`gmail.com`, `yahoo.com`, `outlook.com`, `hotmail.com`, `live.com`, `icloud.com`, `me.com`, `proton.me`, `protonmail.com`, `zoho.com`, `gmx.com`, `aol.com`, `yandex.com`, `mail.ru`, `chmail.ir`, `iran.ir`), rejecting fake/unknown, typo, and disposable domains (plus optional offline-safe `AUTH_CHECK_EMAIL_MX`). Registration terms start unchecked and require reading/accepting the 6-point confidentiality modal.
+- **1405/09/25 (Phase 2 Turn 1 — Locked Owner Decisions):**
+  - **RBAC Option 2 (`storekeeper` Financial Restriction):** Removed `liquidity.view` from default `storekeeper` permissions (`docs/07-roles-permissions.md`, `packages/shared/src/schemas/rbac.ts`, `rbac.test.ts`). Only `owner`, `supply_manager`, `supervisor`, and `specialist` view monetary freight amounts and `نقدینگی حمل` figures by default; per-project grant/revoke remains available via `permission_overrides`.
+  - **Mandatory Anti-OOM Streaming for `exceljs`:** Non-streaming `exceljs` OOMed on the real ~21,777-row × 49-column Neka workbook due to loading styles and >1M cells into RAM. All `.xlsx` parsing MUST use `ExcelJS.stream.xlsx.WorkbookReader` (`sharedStrings: 'cache'`, `hyperlinks: 'ignore'`, `styles: 'ignore'`, `worksheets: 'emit'`, `entries: 'ignore'`) paired with O(1)-RAM ZIP Central Directory metadata pre-loading (`zipMeta.ts`), and all exports MUST use `ExcelJS.stream.xlsx.WorkbookWriter`.

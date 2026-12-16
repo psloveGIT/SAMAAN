@@ -1,0 +1,739 @@
+import { IMPORT_SHEET_TYPES, type ImportSheetType } from '@samaan/shared';
+import { Download, Eye, Lock, Search } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import {
+  AppButton,
+  AppDrawer,
+  CodePill,
+  DataTable,
+  type DataTableColumn,
+  GlassCard,
+  GlassSkeleton,
+  StatusBadge,
+  TextInput,
+} from '../../components/ui';
+import { samaanApi } from '../../lib/apiClient';
+import type {
+  LegacyDetailRecordDto,
+  LegacyGeneralRecordDto,
+  LegacyInTransitRecordDto,
+  LegacyLiquidityRecordDto,
+} from '../../lib/apiTypes';
+import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
+import { formatCustomFieldKey, isPureLatinCode, triggerBlobDownload } from './importHelpers';
+
+export interface RecordsExplorerTabProps {
+  canViewFinancials: boolean;
+  canExport: boolean;
+  refreshSignal: number;
+}
+
+type AnyLegacyRecord =
+  | LegacyInTransitRecordDto
+  | LegacyGeneralRecordDto
+  | LegacyDetailRecordDto
+  | LegacyLiquidityRecordDto;
+
+function renderCodeOrText(val: string | null | undefined) {
+  if (!val) return <span className="text-muted">-</span>;
+  return isPureLatinCode(val) ? <CodePill code={val} /> : <span>{val}</span>;
+}
+
+export function RecordsExplorerTab({
+  canViewFinancials,
+  canExport,
+  refreshSignal,
+}: RecordsExplorerTabProps) {
+  const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const { num, qty, date } = useFormat();
+  const isFa = prefs.language === 'fa';
+
+  const visibleSheets = useMemo(
+    () =>
+      canViewFinancials
+        ? IMPORT_SHEET_TYPES
+        : IMPORT_SHEET_TYPES.filter((s) => s !== 'freight_liquidity'),
+    [canViewFinancials],
+  );
+
+  const [sheet, setSheet] = useState<ImportSheetType>('detail');
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(1);
+  const [loading, setLoading] = useState(false);
+  const [records, setRecords] = useState<AnyLegacyRecord[]>([]);
+  const [total, setTotal] = useState(0);
+  const [exporting, setExporting] = useState(false);
+  const [exportDone, setExportDone] = useState(false);
+  const [drawerRecord, setDrawerRecord] = useState<{
+    sheet: ImportSheetType;
+    record: AnyLegacyRecord;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!canViewFinancials && sheet === 'freight_liquidity') {
+      setSheet('detail');
+    }
+  }, [canViewFinancials, sheet]);
+
+  const loadRecords = useCallback(async () => {
+    if (!canViewFinancials && sheet === 'freight_liquidity') {
+      setRecords([]);
+      setTotal(0);
+      return;
+    }
+    setLoading(true);
+    try {
+      const res = await samaanApi.importListRecords(sheet, { search, page, page_size: 25 });
+      setRecords(res.records as AnyLegacyRecord[]);
+      setTotal(res.total);
+    } finally {
+      setLoading(false);
+    }
+  }, [canViewFinancials, page, search, sheet]);
+
+  useEffect(() => {
+    if (refreshSignal >= 0) {
+      void loadRecords();
+    }
+  }, [loadRecords, refreshSignal]);
+
+  const handleExport = async () => {
+    setExporting(true);
+    setExportDone(false);
+    try {
+      const res = await samaanApi.importExportWorkbook({ includeFinancials: canViewFinancials });
+      triggerBlobDownload(res.blob, res.filename);
+      setExportDone(true);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  const renderMoney = useCallback(
+    (raw: string | null | undefined) => {
+      if (!canViewFinancials || raw === null || raw === undefined || raw === '') {
+        if (!canViewFinancials) {
+          return (
+            <StatusBadge tone="neutral" showDot={false} label={t('imports.records.redactedCell')} />
+          );
+        }
+        return <span className="text-muted">-</span>;
+      }
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return <span>{raw}</span>;
+      return (
+        <span className="tabular-nums font-semibold">
+          {num(parsed)} {t('imports.records.irrUnit')}
+        </span>
+      );
+    },
+    [canViewFinancials, num, t],
+  );
+
+  const formatDateCell = useCallback(
+    (iso: string | null | undefined) => {
+      if (!iso) return <span className="text-muted">-</span>;
+      const d = date(iso);
+      return (
+        <span className="tabular-nums" title={isFa ? d.gregorian : d.jalali}>
+          {d.text}
+        </span>
+      );
+    },
+    [date, isFa],
+  );
+
+  const detailColumns = useMemo<DataTableColumn<LegacyDetailRecordDto>[]>(
+    () => [
+      {
+        key: 'packing',
+        header: t('imports.records.cols.packingList'),
+        widthPx: 145,
+        cell: (r) => renderCodeOrText(r.packing_list_no),
+        exportValue: (r) => r.packing_list_no ?? '',
+      },
+      {
+        key: 'pkg',
+        header: t('imports.records.cols.packageNo'),
+        widthPx: 110,
+        cell: (r) => renderCodeOrText(r.package_no),
+        exportValue: (r) => r.package_no ?? '',
+      },
+      {
+        key: 'tag',
+        header: t('imports.records.cols.tagKks'),
+        widthPx: 145,
+        cell: (r) => renderCodeOrText(r.tag_kks),
+        exportValue: (r) => r.tag_kks ?? '',
+      },
+      {
+        key: 'desc',
+        header: t('imports.records.cols.description'),
+        widthPx: 210,
+        cell: (r) => (
+          <span className="line-clamp-1">
+            {isFa ? r.description_fa || r.description_en || '-' : r.description_en || '-'}
+          </span>
+        ),
+        exportValue: (r) => r.description_en ?? '',
+      },
+      {
+        key: 'unit',
+        header: t('imports.records.cols.unit'),
+        widthPx: 95,
+        cell: (r) => renderCodeOrText(r.unit_code),
+        exportValue: (r) => r.unit_code ?? '',
+      },
+      {
+        key: 'sc',
+        header: t('imports.records.cols.storageClass'),
+        widthPx: 95,
+        cell: (r) =>
+          r.storage_class ? (
+            <StatusBadge tone="info" showDot={false} label={`MD1 ${r.storage_class}`} />
+          ) : (
+            <span className="text-muted">-</span>
+          ),
+        exportValue: (r) => r.storage_class ?? '',
+      },
+      {
+        key: 'qty',
+        header: t('imports.records.cols.qtyReceived'),
+        widthPx: 110,
+        align: 'end',
+        cell: (r) => (
+          <span className="tabular-nums font-semibold">
+            {r.qty_received ? qty(r.qty_received) : '-'} {r.uom ?? ''}
+          </span>
+        ),
+        exportValue: (r) => r.qty_received ?? '',
+      },
+      {
+        key: 'opi',
+        header: t('imports.records.cols.opiNo'),
+        widthPx: 125,
+        cell: (r) => renderCodeOrText(r.opi_no),
+        exportValue: (r) => r.opi_no ?? '',
+      },
+      {
+        key: 'actions',
+        header: t('imports.records.cols.actions'),
+        widthPx: 120,
+        cell: (r) => (
+          <AppButton
+            variant="secondary"
+            size="xs"
+            data-testid={`open-record-${r.tag_kks || r.packing_list_no || r.id}`}
+            icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => setDrawerRecord({ sheet: 'detail', record: r })}
+          >
+            {t('imports.records.openDetails')}
+          </AppButton>
+        ),
+      },
+    ],
+    [isFa, qty, t],
+  );
+
+  const transitColumns = useMemo<DataTableColumn<LegacyInTransitRecordDto>[]>(
+    () => [
+      {
+        key: 'rel',
+        header: t('imports.records.cols.releaseNo'),
+        widthPx: 135,
+        cell: (r) => renderCodeOrText(r.release_no),
+      },
+      {
+        key: 'pl',
+        header: t('imports.records.cols.packingList'),
+        widthPx: 140,
+        cell: (r) => renderCodeOrText(r.packing_list_no),
+      },
+      {
+        key: 'desc',
+        header: t('imports.records.cols.description'),
+        widthPx: 200,
+        cell: (r) => <span className="line-clamp-1">{r.description ?? '-'}</span>,
+      },
+      {
+        key: 'unit',
+        header: t('imports.records.cols.unit'),
+        widthPx: 95,
+        cell: (r) => renderCodeOrText(r.unit_code),
+      },
+      {
+        key: 'wb',
+        header: t('imports.records.cols.waybill'),
+        widthPx: 135,
+        cell: (r) => renderCodeOrText(r.waybill_no),
+      },
+      {
+        key: 'freight',
+        header: t('imports.records.cols.freightIrr'),
+        widthPx: 155,
+        align: 'end',
+        sensitive: true,
+        cell: (r) => renderMoney(r.freight_amount_irr),
+      },
+      {
+        key: 'status',
+        header: t('imports.records.cols.status'),
+        widthPx: 120,
+        cell: (r) => <StatusBadge tone="info" showDot={false} label={r.status} />,
+      },
+      {
+        key: 'actions',
+        header: t('imports.records.cols.actions'),
+        widthPx: 115,
+        cell: (r) => (
+          <AppButton
+            variant="secondary"
+            size="xs"
+            icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => setDrawerRecord({ sheet: 'in_transit', record: r })}
+          >
+            {t('imports.records.openDetails')}
+          </AppButton>
+        ),
+      },
+    ],
+    [renderMoney, t],
+  );
+
+  const generalColumns = useMemo<DataTableColumn<LegacyGeneralRecordDto>[]>(
+    () => [
+      {
+        key: 'an',
+        header: t('imports.records.cols.arrivalNo'),
+        widthPx: 145,
+        cell: (r) => (
+          <div className="flex items-center gap-1">
+            {renderCodeOrText(r.arrival_notice_no)}
+            {r.is_hand_carry ? <StatusBadge tone="pending" showDot={false} label="HC" /> : null}
+          </div>
+        ),
+      },
+      {
+        key: 'date',
+        header: t('imports.records.cols.arrivalDate'),
+        widthPx: 120,
+        cell: (r) => formatDateCell(r.arrival_date),
+      },
+      {
+        key: 'pl',
+        header: t('imports.records.cols.packingList'),
+        widthPx: 140,
+        cell: (r) => renderCodeOrText(r.packing_list_no),
+      },
+      {
+        key: 'sup',
+        header: t('imports.records.cols.supplier'),
+        widthPx: 185,
+        sensitive: true,
+        cell: (r) => <span className="line-clamp-1">{r.supplier_name ?? '-'}</span>,
+      },
+      {
+        key: 'gross',
+        header: t('imports.records.cols.grossWeight'),
+        widthPx: 120,
+        align: 'end',
+        cell: (r) => (
+          <span className="tabular-nums">
+            {r.shipment_gross_weight_kg ? qty(r.shipment_gross_weight_kg) : '-'}
+          </span>
+        ),
+      },
+      {
+        key: 'freight',
+        header: t('imports.records.cols.freightIrr'),
+        widthPx: 155,
+        align: 'end',
+        sensitive: true,
+        cell: (r) => {
+          const val = r.custom_fields?.['مبلغ کرایه حمل'];
+          return renderMoney(val !== null && val !== undefined ? String(val) : null);
+        },
+      },
+      {
+        key: 'actions',
+        header: t('imports.records.cols.actions'),
+        widthPx: 115,
+        cell: (r) => (
+          <AppButton
+            variant="secondary"
+            size="xs"
+            icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => setDrawerRecord({ sheet: 'general', record: r })}
+          >
+            {t('imports.records.openDetails')}
+          </AppButton>
+        ),
+      },
+    ],
+    [formatDateCell, qty, renderMoney, t],
+  );
+
+  const liquidityColumns = useMemo<DataTableColumn<LegacyLiquidityRecordDto>[]>(
+    () => [
+      {
+        key: 'req',
+        header: t('imports.records.cols.requestNo'),
+        widthPx: 145,
+        cell: (r) => renderCodeOrText(r.request_no),
+      },
+      {
+        key: 'reqDate',
+        header: t('imports.records.cols.requestDate'),
+        widthPx: 120,
+        cell: (r) => formatDateCell(r.request_date),
+      },
+      {
+        key: 'ship',
+        header: t('imports.records.cols.shipmentNo'),
+        widthPx: 165,
+        cell: (r) => <span className="whitespace-pre-line text-xs">{r.shipment_no ?? '-'}</span>,
+      },
+      {
+        key: 'freight',
+        header: t('imports.records.cols.freightIrr'),
+        widthPx: 150,
+        align: 'end',
+        sensitive: true,
+        cell: (r) => renderMoney(r.freight_amount_irr),
+      },
+      {
+        key: 'unload',
+        header: t('imports.records.cols.unloadingIrr'),
+        widthPx: 150,
+        align: 'end',
+        sensitive: true,
+        cell: (r) => renderMoney(r.unloading_amount_irr),
+      },
+      {
+        key: 'total',
+        header: t('imports.records.cols.totalIrr'),
+        widthPx: 155,
+        align: 'end',
+        sensitive: true,
+        cell: (r) => renderMoney(r.total_amount_irr),
+      },
+      {
+        key: 'settle',
+        header: t('imports.records.cols.settlementDate'),
+        widthPx: 120,
+        cell: (r) => formatDateCell(r.settlement_date),
+      },
+    ],
+    [formatDateCell, renderMoney, t],
+  );
+
+  const totalPages = Math.max(1, Math.ceil(total / 25));
+
+  const ledgerEntries = (balances: Record<string, string>) => [
+    {
+      key: 'org_unopened',
+      label: t('imports.records.bucketOrgUnopened'),
+      val: balances.org_unopened,
+    },
+    { key: 'org_good', label: t('imports.records.bucketOrgGood'), val: balances.org_good },
+    {
+      key: 'org_quarantine',
+      label: t('imports.records.bucketOrgQuarantine'),
+      val: balances.org_quarantine,
+    },
+    {
+      key: 'contractor_good',
+      label: t('imports.records.bucketContractorGood'),
+      val: balances.contractor_good,
+    },
+    {
+      key: 'site_installed_good',
+      label: t('imports.records.bucketSiteInstalled'),
+      val: balances.site_installed_good,
+    },
+  ];
+
+  return (
+    <div className="flex min-w-0 flex-col gap-4">
+      <GlassCard className="flex min-w-0 flex-col gap-3 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap">
+            {visibleSheets.map((st) => (
+              <button
+                key={st}
+                type="button"
+                data-testid={`records-sheet-tab-${st}`}
+                onClick={() => {
+                  setSheet(st);
+                  setPage(1);
+                }}
+                className={`shrink-0 cursor-pointer whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors ${
+                  sheet === st
+                    ? 'bg-accent text-on-accent'
+                    : 'surface-inset text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.14)]'
+                }`}
+              >
+                {t(`imports.sheets.${st}`)}
+              </button>
+            ))}
+            {!canViewFinancials ? (
+              <span
+                data-testid="financial-redacted-badge"
+                className="surface-inset inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-1.5 text-xs font-semibold text-warning"
+              >
+                <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+                {t('imports.records.financialRedactedBadge')}
+              </span>
+            ) : null}
+          </div>
+
+          {canExport ? (
+            <AppButton
+              variant="primary"
+              size="sm"
+              data-testid="export-legacy-workbook-btn"
+              disabled={exporting}
+              icon={<Download className="h-4 w-4" aria-hidden="true" />}
+              onClick={() => void handleExport()}
+            >
+              {exporting ? t('imports.records.exporting') : t('imports.records.exportBtn')}
+            </AppButton>
+          ) : null}
+        </div>
+
+        <div className="relative max-w-md">
+          <Search
+            className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+            aria-hidden="true"
+          />
+          <TextInput
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
+            placeholder={t('imports.records.searchPlaceholder')}
+            className="ps-9"
+          />
+        </div>
+
+        {exportDone ? (
+          <p className="text-xs font-semibold text-success" role="status">
+            {t('imports.records.exportSuccess')}
+          </p>
+        ) : null}
+      </GlassCard>
+
+      {loading ? (
+        <GlassCard className="p-5">
+          <GlassSkeleton lines={6} />
+        </GlassCard>
+      ) : sheet === 'detail' ? (
+        <DataTable<LegacyDetailRecordDto>
+          rows={records as LegacyDetailRecordDto[]}
+          getRowId={(r) => r.id}
+          columns={detailColumns}
+          title={t('imports.sheets.detail')}
+          heightClass="h-[420px]"
+        />
+      ) : sheet === 'in_transit' ? (
+        <DataTable<LegacyInTransitRecordDto>
+          rows={records as LegacyInTransitRecordDto[]}
+          getRowId={(r) => r.id}
+          columns={transitColumns}
+          title={t('imports.sheets.in_transit')}
+          heightClass="h-[420px]"
+        />
+      ) : sheet === 'general' ? (
+        <DataTable<LegacyGeneralRecordDto>
+          rows={records as LegacyGeneralRecordDto[]}
+          getRowId={(r) => r.id}
+          columns={generalColumns}
+          title={t('imports.sheets.general')}
+          heightClass="h-[420px]"
+        />
+      ) : (
+        <DataTable<LegacyLiquidityRecordDto>
+          rows={records as LegacyLiquidityRecordDto[]}
+          getRowId={(r) => r.id}
+          columns={liquidityColumns}
+          title={t('imports.sheets.freight_liquidity')}
+          heightClass="h-[420px]"
+        />
+      )}
+
+      {totalPages > 1 ? (
+        <div className="flex items-center justify-center gap-2 text-xs text-muted">
+          <AppButton
+            variant="secondary"
+            size="xs"
+            disabled={page <= 1}
+            onClick={() => setPage((p) => Math.max(1, p - 1))}
+          >
+            {t('imports.records.prevPage')}
+          </AppButton>
+          <span className="tabular-nums">
+            {t('imports.records.pageLabel')} {num(page)} {t('imports.records.ofLabel')}{' '}
+            {num(totalPages)}
+          </span>
+          <AppButton
+            variant="secondary"
+            size="xs"
+            disabled={page >= totalPages}
+            onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+          >
+            {t('imports.records.nextPage')}
+          </AppButton>
+        </div>
+      ) : null}
+
+      {/* Detail & Ledger Drawer */}
+      <AppDrawer
+        open={Boolean(drawerRecord)}
+        onClose={() => setDrawerRecord(null)}
+        side="end"
+        widthClass="max-w-lg"
+        title={t('imports.records.drawerTitle')}
+        subtitle={drawerRecord ? t(`imports.sheets.${drawerRecord.sheet}`) : undefined}
+        testId="record-detail-drawer"
+      >
+        {drawerRecord ? (
+          <div className="flex flex-col gap-4 p-4">
+            {drawerRecord.sheet === 'detail'
+              ? (() => {
+                  const lot = drawerRecord.record as LegacyDetailRecordDto;
+                  return (
+                    <>
+                      <div className="surface-inset flex flex-col gap-2 rounded-2xl p-3.5">
+                        <p className="text-sm font-bold text-fg">
+                          {isFa
+                            ? lot.description_fa || lot.description_en || '-'
+                            : lot.description_en || '-'}
+                        </p>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {lot.packing_list_no ? <CodePill code={lot.packing_list_no} /> : null}
+                          {lot.package_no ? <CodePill code={lot.package_no} /> : null}
+                          {lot.tag_kks ? <CodePill code={lot.tag_kks} tone="accent" /> : null}
+                          {lot.location_code ? <CodePill code={lot.location_code} /> : null}
+                          {lot.storage_class ? (
+                            <StatusBadge
+                              tone="info"
+                              showDot={false}
+                              label={`${t('imports.records.storageClassLabel')}: ${lot.storage_class}`}
+                            />
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {/* Ledger Balances */}
+                      <div className="flex flex-col gap-2" data-testid="drawer-ledger-balances">
+                        <h4 className="text-xs font-bold text-fg">
+                          {t('imports.records.ledgerSection')}
+                        </h4>
+                        <div className="grid grid-cols-2 gap-2">
+                          {ledgerEntries(lot.ledger_balances)
+                            .filter((e) => e.val !== undefined)
+                            .map((entry) => (
+                              <div
+                                key={entry.key}
+                                data-testid={`ledger-bucket-${entry.key}`}
+                                className="surface-inset rounded-xl p-2.5"
+                              >
+                                <p className="text-[11px] text-muted">{entry.label}</p>
+                                <p className="mt-0.5 text-sm font-extrabold tabular-nums text-fg">
+                                  {qty(entry.val ?? '0')} {lot.uom ?? ''}
+                                </p>
+                              </div>
+                            ))}
+                          <div className="surface-inset rounded-xl border border-accent/40 p-2.5">
+                            <p className="text-[11px] text-muted">
+                              {t('imports.records.bucketTotal')}
+                            </p>
+                            <p className="mt-0.5 text-sm font-extrabold tabular-nums text-accent">
+                              {qty(lot.ledger_balances.total ?? '0')} {lot.uom ?? ''}
+                            </p>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Split Multi-line MIV History */}
+                      <div className="flex flex-col gap-2" data-testid="drawer-miv-history">
+                        <h4 className="text-xs font-bold text-fg">
+                          {t('imports.records.mivHistorySection')}
+                        </h4>
+                        {lot.legacy_mivs.length === 0 ? (
+                          <p className="text-xs text-muted">{t('imports.records.noMivHistory')}</p>
+                        ) : (
+                          <ul className="flex flex-col gap-1.5">
+                            {lot.legacy_mivs.map((m) => (
+                              <li
+                                key={m.id}
+                                data-testid={`miv-child-${m.entry_type}`}
+                                className="surface-inset flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                              >
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <StatusBadge
+                                    tone={m.entry_type === 'return' ? 'warning' : 'info'}
+                                    showDot={false}
+                                    label={
+                                      m.entry_type === 'return'
+                                        ? t('imports.records.mivReturn')
+                                        : t('imports.records.mivIssue')
+                                    }
+                                  />
+                                  <CodePill code={m.doc_no} />
+                                  {m.is_legacy_aggregated ? (
+                                    <StatusBadge
+                                      tone="pending"
+                                      showDot={false}
+                                      label={t('imports.records.legacyAggregatedBadge')}
+                                    />
+                                  ) : null}
+                                </div>
+                                <span className="tabular-nums text-muted">
+                                  {m.doc_date ? date(m.doc_date).text : (m.doc_date_raw ?? '-')}
+                                </span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </>
+                  );
+                })()
+              : null}
+
+            {/* Custom Fields */}
+            <div className="flex flex-col gap-2">
+              <h4 className="text-xs font-bold text-fg">
+                {t('imports.records.customFieldsSection')}
+              </h4>
+              {Object.keys(drawerRecord.record.custom_fields ?? {}).length === 0 ? (
+                <p className="text-xs text-muted">{t('imports.records.noCustomFields')}</p>
+              ) : (
+                <dl className="grid grid-cols-1 gap-1.5">
+                  {Object.entries(drawerRecord.record.custom_fields).map(([k, v]) => (
+                    <div
+                      key={k}
+                      className="surface-inset flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                    >
+                      <dt className="font-semibold text-muted">{formatCustomFieldKey(k, isFa)}</dt>
+                      <dd className="break-words text-fg">
+                        {v === null || v === undefined
+                          ? t('imports.records.redactedCell')
+                          : String(v)}
+                      </dd>
+                    </div>
+                  ))}
+                </dl>
+              )}
+            </div>
+          </div>
+        ) : null}
+      </AppDrawer>
+    </div>
+  );
+}
