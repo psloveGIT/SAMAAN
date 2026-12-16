@@ -143,30 +143,30 @@ export function TopBar({
   };
 
   return (
-    <header className="glass halo-top z-30 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-3 py-2 sm:flex-nowrap">
+    <header className="glass halo-top z-30 flex w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-2.5 py-2 sm:flex-nowrap sm:px-3">
       {/* Brand (Mobile) + Multi-Tenant Active Plant Switcher */}
-      <div className="flex shrink-0 items-center gap-2">
-        <div className="flex items-center gap-2 lg:hidden">
+      <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
+        <div className="flex shrink-0 items-center gap-1.5 lg:hidden">
           <PowerCubeLogo
             theme={resolvedTheme}
             sunlight={prefs.sunlight}
-            size={28}
+            size={26}
             title={t('app.name')}
           />
-          <span className="text-sm font-extrabold text-fg">{t('app.name')}</span>
+          <span className="hidden text-sm font-extrabold text-fg sm:inline">{t('app.name')}</span>
         </div>
 
-        <div ref={switcherRef} className="relative hidden sm:block">
+        <div ref={switcherRef} className="relative">
           <button
             type="button"
             data-testid="project-switcher-button"
             aria-expanded={switcherOpen}
             onClick={() => setSwitcherOpen((v) => !v)}
             title={`${activeOrgName} — ${activeProjectFullName}`}
-            className="surface-inset inline-flex cursor-pointer items-center gap-2 rounded-xl px-2.5 py-1.5 transition-colors duration-200 hover:bg-[rgb(var(--halo-1-rgb)/0.14)] focus-visible:outline-2 focus-visible:outline-accent"
+            className="surface-inset inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors duration-200 hover:bg-[rgb(var(--halo-1-rgb)/0.14)] focus-visible:outline-2 focus-visible:outline-accent sm:gap-2 sm:px-2.5"
           >
             <CodePill code={activeProjectCode} tone="accent" />
-            <span className="max-w-[116px] truncate whitespace-nowrap text-xs font-semibold text-fg 2xl:max-w-[180px]">
+            <span className="hidden max-w-[116px] truncate whitespace-nowrap text-xs font-semibold text-fg sm:inline 2xl:max-w-[180px]">
               {activeProjectShortName}
             </span>
             <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted" aria-hidden="true" />
@@ -229,11 +229,15 @@ export function TopBar({
           ) : null}
         </div>
 
-        {backendMode === 'demo' ? <StatusBadge tone="info" label={t('app.demoBadge')} /> : null}
+        {backendMode === 'demo' ? (
+          <span className="hidden md:inline-flex">
+            <StatusBadge tone="info" label={t('app.demoBadge')} />
+          </span>
+        ) : null}
       </div>
 
       {/* Global Command Search (Ctrl+K) — Guaranteed min-width 200px on desktop */}
-      <div className="relative order-3 w-full sm:order-2 sm:min-w-[200px] sm:max-w-md sm:flex-1">
+      <div className="relative order-3 w-full min-w-0 sm:order-2 sm:min-w-[200px] sm:max-w-md sm:flex-1">
         <Search
           className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
           aria-hidden="true"
@@ -246,7 +250,7 @@ export function TopBar({
           onChange={(event) => onSearchChange(event.target.value)}
           placeholder={t('common.searchPlaceholder')}
           aria-label={t('common.searchPlaceholder')}
-          className="surface-inset min-h-[var(--control-h)] w-full rounded-xl py-1.5 pe-14 ps-8 text-xs text-fg placeholder:text-muted/80 transition-colors duration-200 ease-out focus-visible:outline-2 focus-visible:outline-accent sm:text-sm"
+          className="surface-inset min-h-[var(--control-h)] w-full rounded-xl py-1.5 pe-3 ps-8 text-xs text-fg placeholder:text-muted/80 transition-colors duration-200 ease-out focus-visible:outline-2 focus-visible:outline-accent sm:pe-14 sm:text-sm"
         />
         <span className="pointer-events-none absolute end-1.5 top-1/2 hidden -translate-y-1/2 sm:inline-flex">
           <CodePill code="Ctrl+K" className="px-1.5 text-[11px]" />
@@ -294,48 +298,50 @@ export function TopBar({
           icon={<Sun className="h-4 w-4" aria-hidden="true" />}
         />
 
-        <AppButton
-          variant={prefs.eyeCare.enabled ? 'primary' : 'ghost'}
-          size="sm"
-          className="topbar-util-btn"
-          data-testid="eyecare-toggle"
-          onClick={() => setPrefs({ eyeCare: { enabled: !prefs.eyeCare.enabled } })}
-          aria-label={t('common.eyeCareToggle')}
-          aria-pressed={prefs.eyeCare.enabled}
-          title={t('common.eyeCareToggle')}
-          icon={<Glasses className="h-4 w-4" aria-hidden="true" />}
-        />
+        <div className="hidden items-center gap-1 md:flex">
+          <AppButton
+            variant={prefs.eyeCare.enabled ? 'primary' : 'ghost'}
+            size="sm"
+            className="topbar-util-btn"
+            data-testid="eyecare-toggle"
+            onClick={() => setPrefs({ eyeCare: { enabled: !prefs.eyeCare.enabled } })}
+            aria-label={t('common.eyeCareToggle')}
+            aria-pressed={prefs.eyeCare.enabled}
+            title={t('common.eyeCareToggle')}
+            icon={<Glasses className="h-4 w-4" aria-hidden="true" />}
+          />
 
-        <AppButton
-          variant={prefs.glassEnabled && !prefs.sunlight ? 'secondary' : 'ghost'}
-          size="sm"
-          className="topbar-util-btn"
-          data-testid="glass-toggle"
-          disabled={prefs.sunlight}
-          onClick={() => setPrefs({ glassEnabled: !prefs.glassEnabled })}
-          aria-label={t('common.glassToggle')}
-          aria-pressed={prefs.glassEnabled && !prefs.sunlight}
-          title={t('common.glassToggle')}
-          icon={<Layers className="h-4 w-4" aria-hidden="true" />}
-        />
+          <AppButton
+            variant={prefs.glassEnabled && !prefs.sunlight ? 'secondary' : 'ghost'}
+            size="sm"
+            className="topbar-util-btn"
+            data-testid="glass-toggle"
+            disabled={prefs.sunlight}
+            onClick={() => setPrefs({ glassEnabled: !prefs.glassEnabled })}
+            aria-label={t('common.glassToggle')}
+            aria-pressed={prefs.glassEnabled && !prefs.sunlight}
+            title={t('common.glassToggle')}
+            icon={<Layers className="h-4 w-4" aria-hidden="true" />}
+          />
 
-        <AppButton
-          variant={prefs.privacyBlur ? 'primary' : 'ghost'}
-          size="sm"
-          className="topbar-util-btn"
-          data-testid="privacy-toggle"
-          onClick={() => setPrefs({ privacyBlur: !prefs.privacyBlur })}
-          aria-label={t('common.privacyToggle')}
-          aria-pressed={prefs.privacyBlur}
-          title={t('common.privacyToggle')}
-          icon={
-            prefs.privacyBlur ? (
-              <EyeOff className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Eye className="h-4 w-4" aria-hidden="true" />
-            )
-          }
-        />
+          <AppButton
+            variant={prefs.privacyBlur ? 'primary' : 'ghost'}
+            size="sm"
+            className="topbar-util-btn"
+            data-testid="privacy-toggle"
+            onClick={() => setPrefs({ privacyBlur: !prefs.privacyBlur })}
+            aria-label={t('common.privacyToggle')}
+            aria-pressed={prefs.privacyBlur}
+            title={t('common.privacyToggle')}
+            icon={
+              prefs.privacyBlur ? (
+                <EyeOff className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Eye className="h-4 w-4" aria-hidden="true" />
+              )
+            }
+          />
+        </div>
 
         <AppButton
           variant="ghost"
@@ -363,20 +369,24 @@ export function TopBar({
           type="button"
           data-testid="account-menu-button"
           onClick={onOpenAccount}
+          aria-label={`${fullUserName} — ${t(`roles.${activeRole}`)}`}
           title={`${fullUserName} — ${t(`roles.${activeRole}`)}`}
-          className="surface-inset hidden cursor-pointer items-center gap-1.5 rounded-xl px-2 py-1.5 transition-colors duration-200 hover:bg-[rgb(var(--halo-1-rgb)/0.14)] focus-visible:outline-2 focus-visible:outline-accent lg:flex"
+          className="surface-inset inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-xl px-1.5 py-1.5 transition-colors duration-200 hover:bg-[rgb(var(--halo-1-rgb)/0.14)] focus-visible:outline-2 focus-visible:outline-accent lg:px-2"
         >
           <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--halo-1-rgb)/0.2)] text-fg">
             <User className="h-3.5 w-3.5" aria-hidden="true" />
           </span>
           <span
             data-sensitive="true"
-            className="privacy-sensitive max-w-[126px] truncate whitespace-nowrap text-xs font-semibold text-fg 2xl:max-w-[168px]"
+            className="privacy-sensitive hidden max-w-[126px] truncate whitespace-nowrap text-xs font-semibold text-fg lg:inline 2xl:max-w-[168px]"
           >
             {compactUserName}
           </span>
           {user?.trusted_email_badge ? (
-            <Award className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
+            <Award
+              className="hidden h-3.5 w-3.5 shrink-0 text-warning lg:inline"
+              aria-hidden="true"
+            />
           ) : null}
         </button>
       </div>

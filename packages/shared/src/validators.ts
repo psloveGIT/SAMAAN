@@ -276,3 +276,90 @@ export function isDisposableEmail(
   }
   return false;
 }
+
+const PERSIAN_LETTER_REGEX = /[\u0600-\u06FF]/;
+const LATIN_OR_DIGIT_REGEX = /[A-Za-z0-9\u06F0-\u06F9\u0660-\u0669]/;
+const LATIN_FULL_NAME_REGEX = /^[A-Za-z\s.'-]+$/;
+const STRICT_ASCII_EMAIL_REGEX =
+  /^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)+$/;
+
+export const EMAIL_DOMAIN_TYPO_MAP: Readonly<Record<string, string>> = {
+  'gmial.com': 'gmail.com',
+  'gmal.com': 'gmail.com',
+  'gamil.com': 'gmail.com',
+  'gnail.com': 'gmail.com',
+  'gmail.con': 'gmail.com',
+  'gmail.co': 'gmail.com',
+  'yaho.com': 'yahoo.com',
+  'yahooo.com': 'yahoo.com',
+  'yhoo.com': 'yahoo.com',
+  'yahoo.con': 'yahoo.com',
+  'hotmial.com': 'hotmail.com',
+  'hotmal.com': 'hotmail.com',
+  'hotmail.con': 'hotmail.com',
+  'outlok.com': 'outlook.com',
+  'outllok.com': 'outlook.com',
+  'outlook.con': 'outlook.com',
+  'mapnagrup.com': 'mapnagroup.com',
+  'mapnagrop.com': 'mapnagroup.com',
+};
+
+/**
+ * Validates that a Persian full name contains Persian/Arabic letters and rejects Latin letters or digits.
+ */
+export function isValidPersianFullName(value: string): boolean {
+  const trimmed = stripBidiControls(value).trim();
+  if (trimmed.length < 2) return false;
+  if (!PERSIAN_LETTER_REGEX.test(trimmed)) return false;
+  if (LATIN_OR_DIGIT_REGEX.test(trimmed)) return false;
+  return true;
+}
+
+/**
+ * Validates an optional Latin/English full name (ASCII letters, spaces, apostrophes, hyphens, periods).
+ */
+export function isValidLatinFullName(value: string): boolean {
+  const trimmed = stripBidiControls(value).trim();
+  if (!trimmed) return true;
+  return LATIN_FULL_NAME_REGEX.test(trimmed) && /[A-Za-z]/.test(trimmed);
+}
+
+/**
+ * Strictly validates an email address as pure ASCII (no Persian/non-ASCII chars, no spaces, TLD >= 2 ASCII letters).
+ */
+export function isValidStrictEmail(value: string): boolean {
+  const trimmed = stripBidiControls(value).trim();
+  if (!trimmed || /\s/.test(trimmed)) return false;
+  if (!/^[\x21-\x7E]+$/.test(trimmed)) return false;
+  if (!STRICT_ASCII_EMAIL_REGEX.test(trimmed)) return false;
+  const domain = trimmed.slice(trimmed.lastIndexOf('@') + 1);
+  const labels = domain.split('.');
+  if (labels.some((label) => label.toLowerCase().startsWith('xn--'))) {
+    return false;
+  }
+  const tld = labels[labels.length - 1] ?? '';
+  return /^[A-Za-z]{2,}$/.test(tld);
+}
+
+/**
+ * Returns a suggested corrected domain if a well-known email domain typo is detected (e.g. gmial.com -> gmail.com).
+ */
+export function detectEmailDomainTypo(email: string): string | null {
+  if (!isValidStrictEmail(email)) return null;
+  const domain = emailDomain(email);
+  if (!domain) return null;
+  return EMAIL_DOMAIN_TYPO_MAP[domain] ?? null;
+}
+
+/**
+ * Strips non-digit characters (handling optional +98/0098 prefix) and hard-caps Iranian mobile input to 11 Latin digits.
+ */
+export function sanitizeIranMobileInput(raw: string): string {
+  let digits = toLatinDigits(stripBidiControls(raw)).replace(/\D/g, '');
+  if (digits.startsWith('0098') && digits.length >= 13) {
+    digits = `0${digits.slice(4)}`;
+  } else if (digits.startsWith('989') && digits.length >= 12) {
+    digits = `0${digits.slice(2)}`;
+  }
+  return digits.slice(0, 11);
+}

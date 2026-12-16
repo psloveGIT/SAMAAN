@@ -1,5 +1,6 @@
 import { X } from 'lucide-react';
 import { type ReactNode, useEffect, useId } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { AppButton } from './AppButton';
 
@@ -21,9 +22,9 @@ const SIZE_CLASSES = {
 } as const;
 
 /**
- * 3-Part Fixed Modal (`max-h-[90vh] flex flex-col overflow-hidden`):
- * Fixed header + independently scrollable body + fixed footer.
- * Rendered at z-[9000] so the viewport-wide Eye-Care filter (z-[99999]) covers it uniformly.
+ * 3-Part Fixed Modal (`max-h-[90dvh] flex flex-col overflow-hidden`):
+ * Portaled into `document.body` at z-[9100] so `<main>` containment never traps it
+ * and the viewport-wide Eye-Care filter (z-[99999]) covers it uniformly.
  */
 export function AppModal({
   open,
@@ -48,27 +49,30 @@ export function AppModal({
       }
     };
 
-    const prevOverflow = document.documentElement.style.overflow;
+    const prevHtmlOverflow = document.documentElement.style.overflow;
+    const prevBodyOverflow = document.body.style.overflow;
     document.documentElement.style.overflow = 'hidden';
+    document.body.style.overflow = 'hidden';
     window.addEventListener('keydown', handleKeyDown);
 
     return () => {
-      document.documentElement.style.overflow = prevOverflow;
+      document.documentElement.style.overflow = prevHtmlOverflow;
+      document.body.style.overflow = prevBodyOverflow;
       window.removeEventListener('keydown', handleKeyDown);
     };
   }, [open, onClose]);
 
-  if (!open) {
+  if (!open || typeof document === 'undefined') {
     return null;
   }
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
       aria-labelledby={titleId}
       data-testid={testId}
-      className="fixed inset-0 z-[9000] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[9100] flex items-center justify-center p-3 sm:p-4"
     >
       <button
         type="button"
@@ -78,9 +82,9 @@ export function AppModal({
         className="samaan-scrim samaan-scrim-enter fixed inset-0 cursor-default"
       />
       <div
-        className={`glass-panel halo-top samaan-modal-enter relative z-10 flex max-h-[90vh] w-full flex-col overflow-hidden rounded-2xl ${SIZE_CLASSES[size]}`}
+        className={`glass-panel halo-top samaan-modal-enter relative z-10 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-2xl ${SIZE_CLASSES[size]}`}
       >
-        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-5 py-4">
+        <header className="flex shrink-0 items-start justify-between gap-3 border-b border-line px-4 py-3.5 sm:px-5 sm:py-4">
           <div className="min-w-0">
             <h3 id={titleId} className="text-base font-bold text-fg sm:text-lg">
               {title}
@@ -96,14 +100,15 @@ export function AppModal({
           />
         </header>
 
-        <div className="flex-1 overflow-y-auto px-5 pt-4 pb-6">{children}</div>
+        <div className="flex-1 overflow-y-auto px-4 pt-4 pb-6 sm:px-5">{children}</div>
 
         {footer ? (
-          <footer className="flex shrink-0 items-center justify-end gap-2.5 border-t border-line px-5 py-3.5">
+          <footer className="flex shrink-0 items-center justify-end gap-2.5 border-t border-line px-4 py-3 sm:px-5 sm:py-3.5">
             {footer}
           </footer>
         ) : null}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -283,7 +283,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
         key: 'name',
         header: t('admin.users.colName'),
         frozen: true,
-        widthPx: 186,
+        widthPx: 174,
         sensitive: true,
         cell: (u) => (
           <div className="flex items-center gap-1.5 overflow-hidden">
@@ -302,7 +302,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'contact',
         header: t('admin.users.colContact'),
-        widthPx: 196,
+        widthPx: 242,
         sensitive: true,
         cell: (u) => (
           <div className="flex flex-col gap-0.5 overflow-hidden">
@@ -333,7 +333,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'projects',
         header: t('admin.users.colProjects'),
-        widthPx: 178,
+        widthPx: 162,
         cell: (u) => (
           <div className="flex flex-wrap items-center gap-1">
             {u.memberships.map((m) => (
@@ -352,7 +352,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'sessions',
         header: t('admin.users.colSessions'),
-        widthPx: 86,
+        widthPx: 82,
         align: 'center',
         cell: (u) => (
           <span className="whitespace-nowrap font-sans text-xs font-semibold tabular-nums text-fg">
@@ -364,7 +364,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'actions',
         header: t('admin.users.colActions'),
-        widthPx: 144,
+        widthPx: 138,
         align: 'end',
         cell: (u) => (
           <div className="flex items-center justify-end gap-1.5">

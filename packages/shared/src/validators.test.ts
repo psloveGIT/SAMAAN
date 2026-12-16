@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import {
+  detectEmailDomainTypo,
   formatIranPlate,
   iranMobileSchema,
   isDisposableEmail,
   isTrustedEmail,
+  isValidLatinFullName,
+  isValidPersianFullName,
+  isValidStrictEmail,
   normalizeIranMobile,
   parseIranPlate,
+  sanitizeIranMobileInput,
 } from './validators.js';
 
 describe('validators', () => {
@@ -36,5 +41,31 @@ describe('validators', () => {
     expect(isDisposableEmail('temp@mailinator.com')).toBe(true);
     expect(isDisposableEmail('temp@sub.yopmail.com')).toBe(true);
     expect(isDisposableEmail('user@mapnagroup.com')).toBe(false);
+  });
+
+  it('validates Persian/Latin names, strict ASCII emails, domain typos, and 11-digit mobile sanitization', () => {
+    expect(isValidPersianFullName('آرش ذوقی')).toBe(true);
+    expect(isValidPersianFullName('dasdsds')).toBe(false);
+    expect(isValidPersianFullName('آرش 123')).toBe(false);
+    expect(isValidPersianFullName('۱')).toBe(false);
+
+    expect(isValidLatinFullName('')).toBe(true);
+    expect(isValidLatinFullName("Arash Zoghi-O'Brien")).toBe(true);
+    expect(isValidLatinFullName('شسینشسینتشسب')).toBe(false);
+    expect(isValidLatinFullName('Arash123')).toBe(false);
+
+    expect(isValidStrictEmail('arash@mapnagroup.com')).toBe(true);
+    expect(isValidStrictEmail('15316516161@بزشیبدم.زخئ.COM')).toBe(false);
+    expect(isValidStrictEmail('user @gmail.com')).toBe(false);
+    expect(isValidStrictEmail('user@domain.c')).toBe(false);
+
+    expect(detectEmailDomainTypo('user@gmial.com')).toBe('gmail.com');
+    expect(detectEmailDomainTypo('user@outlok.com')).toBe('outlook.com');
+    expect(detectEmailDomainTypo('user@mapnagrup.com')).toBe('mapnagroup.com');
+    expect(detectEmailDomainTypo('user@gmail.com')).toBeNull();
+
+    expect(sanitizeIranMobileInput('۰۹۱۹-۴۴۴-۵۵۶۶')).toBe('09194445566');
+    expect(sanitizeIranMobileInput('۴۵۸۵۸۴۴۴۴۴۴۴۴۴')).toBe('45858444444');
+    expect(sanitizeIranMobileInput('+989123456789')).toBe('09123456789');
   });
 });

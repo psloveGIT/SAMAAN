@@ -1,4 +1,4 @@
-import type { SessionLimitReachedDetails, ThemeKey } from '@samaan/shared';
+import { isValidStrictEmail, type SessionLimitReachedDetails, type ThemeKey } from '@samaan/shared';
 import {
   AlertTriangle,
   Eye,
@@ -13,6 +13,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { type FormEvent, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { SamaanLogo } from '../../brand/SamaanLogo';
 import { useDynamicFavicon } from '../../brand/useDynamicFavicon';
@@ -56,6 +57,8 @@ export function AuthScreen() {
   const [rememberMe, setRememberMe] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [identifierError, setIdentifierError] = useState<string | null>(null);
+  const [passwordError, setPasswordError] = useState<string | null>(null);
 
   // Single-Session Conflict Modal (409 SESSION_LIMIT_REACHED)
   const [sessionConflict, setSessionConflict] = useState<SessionLimitReachedDetails | null>(null);
@@ -78,14 +81,23 @@ export function AuthScreen() {
   const handleLogin = async (event: FormEvent) => {
     event.preventDefault();
     setErrorMsg(null);
-    if (!identifier.trim()) {
-      setErrorMsg(t('auth.validationIdentifierRequired'));
-      return;
+    setIdentifierError(null);
+    setPasswordError(null);
+
+    const trimmedId = identifier.trim();
+    let hasErr = false;
+    if (!trimmedId) {
+      setIdentifierError(t('auth.validationIdentifierRequired'));
+      hasErr = true;
+    } else if (trimmedId.includes('@') && !isValidStrictEmail(trimmedId)) {
+      setIdentifierError(t('auth.invalidEmailError'));
+      hasErr = true;
     }
     if (!password) {
-      setErrorMsg(t('auth.validationPasswordRequired'));
-      return;
+      setPasswordError(t('auth.validationPasswordRequired'));
+      hasErr = true;
     }
+    if (hasErr) return;
     setSubmitting(true);
     try {
       await login({ identifier, password, rememberMe, forceReplace: false });
@@ -188,15 +200,20 @@ export function AuthScreen() {
   return (
     <div
       data-testid="auth-screen"
-      className="app-canvas flex min-h-dvh w-full flex-col items-center justify-center p-4 sm:p-6"
+      className="app-canvas flex min-h-dvh w-full max-w-full flex-col items-center justify-center overflow-x-hidden px-3 py-3 sm:px-6 sm:py-4"
     >
-      {/* Top-corner Quick Comfort & Language Toggles */}
-      <div className="fixed inset-x-4 top-4 z-30 flex items-center justify-between gap-2">
+      {/* Top Quick Comfort & Language Header Strip (normal flow — never collides with card on mobile/laptop) */}
+      <div
+        className={`mb-2.5 flex w-full items-center justify-between gap-2 ${
+          mode === 'register' ? 'max-w-2xl' : 'max-w-md'
+        }`}
+      >
         <StatusBadge
           tone={backendMode === 'demo' ? 'info' : 'success'}
           label={backendMode === 'demo' ? t('auth.demoModeActive') : t('auth.liveApiActive')}
+          className="min-w-0 truncate"
         />
-        <div className="glass flex items-center gap-1 rounded-xl p-1">
+        <div className="glass flex shrink-0 items-center gap-1 rounded-xl p-1">
           <AppButton
             variant="ghost"
             size="sm"
@@ -231,21 +248,21 @@ export function AuthScreen() {
         </div>
       </div>
 
-      {/* Main Centered Liquid Glass Auth Card */}
+      {/* Main Centered Liquid Glass Auth Card (compact vertical density fits cleanly on 1366×630) */}
       <GlassCard
         halo
-        className={`mt-10 w-full p-4 sm:p-6 ${mode === 'register' ? 'max-w-2xl' : 'max-w-md'}`}
+        className={`w-full p-4 sm:px-5 sm:py-4 ${mode === 'register' ? 'max-w-2xl' : 'max-w-md'}`}
       >
-        <div className="flex flex-col items-center gap-1.5 text-center">
+        <div className="flex flex-col items-center gap-1 text-center">
           <SamaanLogo
             theme={resolvedTheme}
             sunlight={prefs.sunlight}
-            size={48}
+            size={40}
             title={t('app.name')}
           />
           <h1
             data-testid="auth-card-title"
-            className="text-lg font-extrabold tracking-tight text-fg sm:text-xl"
+            className="text-base font-extrabold tracking-tight text-fg sm:text-lg"
           >
             {mode === 'register'
               ? t('auth.registerTitle')
@@ -253,7 +270,7 @@ export function AuthScreen() {
                 ? t('auth.forgotTitle')
                 : t('auth.welcomeTitle')}
           </h1>
-          <p className="text-xs leading-relaxed text-muted">
+          <p className="text-[11.5px] leading-snug text-muted">
             {mode === 'register'
               ? t('auth.registerSubtitle')
               : mode === 'forgot'
@@ -263,7 +280,7 @@ export function AuthScreen() {
         </div>
 
         {/* Mode Switcher Tabs */}
-        <div className="surface-inset mt-4 grid grid-cols-2 gap-1 rounded-xl p-1">
+        <div className="surface-inset mt-3 grid grid-cols-2 gap-1 rounded-xl p-1">
           <button
             type="button"
             data-testid="auth-tab-login"
@@ -294,9 +311,9 @@ export function AuthScreen() {
           </button>
         </div>
 
-        <div className="mt-4">
+        <div className="mt-3">
           {mode === 'login' ? (
-            <div className="flex flex-col gap-3.5">
+            <div className="flex flex-col gap-2.5">
               {resetDoneMsg ? (
                 <p className="rounded-xl bg-[rgb(var(--status-success-rgb)/0.14)] px-3 py-2 text-xs font-semibold text-success">
                   {resetDoneMsg}
@@ -306,39 +323,56 @@ export function AuthScreen() {
               <form
                 noValidate
                 onSubmit={(e) => void handleLogin(e)}
-                className="flex flex-col gap-3.5"
+                className="flex flex-col gap-2.5"
               >
-                <FormField label={t('auth.identifierLabel')} htmlFor="login-identifier" required>
+                <FormField
+                  label={t('auth.identifierLabel')}
+                  htmlFor="login-identifier"
+                  required
+                  error={identifierError ?? undefined}
+                  errorTestId={identifierError ? 'login-identifier-error' : undefined}
+                >
                   <TextInput
                     id="login-identifier"
                     data-testid="login-identifier"
-                    dir="ltr"
-                    required
+                    dir={identifier || prefs.language === 'en' ? 'ltr' : undefined}
                     autoComplete="username"
                     value={identifier}
-                    onChange={(e) => setIdentifier(e.target.value)}
+                    onChange={(e) => {
+                      setIdentifier(e.target.value);
+                      if (identifierError) setIdentifierError(null);
+                    }}
                     placeholder={t('auth.identifierPlaceholder')}
+                    className={`${identifier ? 'text-left' : ''} ${identifierError ? 'border-danger' : ''}`.trim()}
                   />
                 </FormField>
 
-                <FormField label={t('auth.passwordLabel')} htmlFor="login-password" required>
-                  <div className="relative">
+                <FormField
+                  label={t('auth.passwordLabel')}
+                  htmlFor="login-password"
+                  required
+                  error={passwordError ?? undefined}
+                  errorTestId={passwordError ? 'login-password-error' : undefined}
+                >
+                  <div className="relative" dir="ltr">
                     <TextInput
                       id="login-password"
                       data-testid="login-password"
                       dir="ltr"
-                      required
                       autoComplete="current-password"
                       type={showPassword ? 'text' : 'password'}
                       value={password}
-                      onChange={(e) => setPassword(e.target.value)}
-                      className="pe-9"
+                      onChange={(e) => {
+                        setPassword(e.target.value);
+                        if (passwordError) setPasswordError(null);
+                      }}
+                      className={`pl-3.5 pr-10 text-left ${passwordError ? 'border-danger' : ''}`.trim()}
                     />
                     <button
                       type="button"
                       onClick={() => setShowPassword((v) => !v)}
                       aria-label={showPassword ? t('auth.hidePassword') : t('auth.showPassword')}
-                      className="absolute end-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-muted hover:text-fg"
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 cursor-pointer text-muted hover:text-fg"
                     >
                       {showPassword ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
                     </button>
@@ -393,7 +427,7 @@ export function AuthScreen() {
               </form>
 
               {/* Quick Dev / Demo 1-Click Login Block */}
-              <div className="surface-inset flex flex-col gap-2 rounded-xl p-3">
+              <div className="surface-inset flex flex-col gap-1.5 rounded-xl p-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-xs font-bold text-fg">
                     <Zap className="h-3.5 w-3.5 text-accent" aria-hidden="true" />
@@ -519,9 +553,9 @@ export function AuthScreen() {
                       id="reset-new-pw"
                       dir="ltr"
                       type="password"
-                      required
                       value={newPassword}
                       onChange={(e) => setNewPassword(e.target.value)}
+                      className="text-left"
                     />
                   </FormField>
                   <FormField
@@ -533,9 +567,9 @@ export function AuthScreen() {
                       id="reset-new-pw-confirm"
                       dir="ltr"
                       type="password"
-                      required
                       value={newPasswordConfirm}
                       onChange={(e) => setNewPasswordConfirm(e.target.value)}
+                      className="text-left"
                     />
                   </FormField>
 
@@ -615,8 +649,10 @@ export function AuthScreen() {
         </div>
       </AppModal>
 
-      {/* Viewport-Wide Eye-Care Overlay */}
-      <div className="eyecare-overlay" aria-hidden="true" />
+      {/* Viewport-Wide Eye-Care Overlay (portaled above modals) */}
+      {typeof document !== 'undefined'
+        ? createPortal(<div className="eyecare-overlay" aria-hidden="true" />, document.body)
+        : null}
     </div>
   );
 }

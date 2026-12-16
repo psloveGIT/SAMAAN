@@ -218,8 +218,8 @@ html[data-theme="green-orange"] {
   background-color: rgb(var(--backdrop-rgb) / var(--backdrop-alpha));
 }
 
-/* Top-Edge Specular Halo Highlight (Applied identically across all 4 themes) */
-.halo-top {
+/* Top-Edge Specular Halo Highlight (Applied identically across all 4 themes; never override fixed/absolute) */
+.halo-top:not(.fixed):not(.absolute) {
   position: relative;
 }
 

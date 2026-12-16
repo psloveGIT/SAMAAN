@@ -95,9 +95,15 @@ export function TextInput({
     onBlur?.(event);
   };
 
-  // Match sibling alignment cleanly across FA RTL (flush right) and EN LTR (flush left)
-  const alignClass =
-    dir === 'ltr' ? (prefs.language === 'fa' ? 'text-right' : 'text-left') : 'text-start';
+  // Match sibling alignment cleanly across FA RTL and EN LTR unless caller specifies explicit text-align
+  const hasExplicitAlign = /\b!?text-(left|right|center|start|end)\b/.test(className);
+  const alignClass = hasExplicitAlign
+    ? ''
+    : dir === 'ltr'
+      ? prefs.language === 'fa'
+        ? 'text-right'
+        : 'text-left'
+      : 'text-start';
 
   return (
     <input

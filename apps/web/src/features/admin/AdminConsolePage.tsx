@@ -67,8 +67,8 @@ export function AdminConsolePage({ onBackToDashboard }: AdminConsolePageProps) {
         }
       />
 
-      {/* 4-Tab Bar */}
-      <GlassCard className="flex flex-wrap items-center gap-2 p-2">
+      {/* 4-Tab Bar (horizontal smooth scroll on mobile, wrap on sm+) */}
+      <GlassCard className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto p-1.5 sm:flex-wrap sm:gap-2 sm:p-2">
         {tabs.map((tab) => {
           const Icon = tab.icon;
           const active = activeTab === tab.key;
@@ -78,7 +78,7 @@ export function AdminConsolePage({ onBackToDashboard }: AdminConsolePageProps) {
               type="button"
               data-testid={`admin-tab-${tab.key}`}
               onClick={() => setActiveTab(tab.key)}
-              className={`flex min-h-[38px] cursor-pointer items-center gap-2 rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors duration-200 ${
+              className={`flex min-h-[38px] shrink-0 cursor-pointer items-center gap-2 whitespace-nowrap rounded-xl px-3.5 py-1.5 text-xs font-bold transition-colors duration-200 ${
                 active ? 'nav-item-active text-fg' : 'text-muted hover:text-fg'
               }`}
             >

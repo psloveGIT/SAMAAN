@@ -1,6 +1,7 @@
 import { toLatinDigits, toPersianDigits } from '@samaan/shared';
 import { Delete, Fingerprint, Lock, LogOut } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { SamaanLogo } from '../../brand/SamaanLogo';
 import { AppButton, GlassCard, StatusBadge } from '../../components/ui';
@@ -105,12 +106,12 @@ export function QuickLockOverlay() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleDigitAppend, locked, verifying]);
 
-  if (!locked || !user) return null;
+  if (!locked || !user || typeof document === 'undefined') return null;
 
   const displayName = getLocalizedUserName(user, prefs.language);
   const activeRole = tenancy?.role ?? (user.is_owner ? 'owner' : 'viewer');
 
-  return (
+  return createPortal(
     <div
       role="dialog"
       aria-modal="true"
@@ -248,6 +249,7 @@ export function QuickLockOverlay() {
           </AppButton>
         </div>
       </GlassCard>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -684,7 +684,7 @@ export function OrgsProjectsTab() {
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 <TextInput
                   data-testid="new-unit-code"
-                  dir="ltr"
+                  dir={unitCode || lang === 'en' ? 'ltr' : undefined}
                   normalize="code"
                   value={unitCode}
                   onChange={(e) => {

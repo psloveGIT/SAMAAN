@@ -181,15 +181,26 @@ export function InvitesTab() {
       {
         key: 'expires',
         header: t('admin.invites.colExpires'),
-        widthPx: 158,
-        cell: (row) => (
-          <span
-            data-testid={`invite-expires-${row.id}`}
-            className="whitespace-nowrap font-sans text-xs font-medium tabular-nums text-fg"
-          >
-            <bdi dir="ltr">{dateTimeTehran(row.expires_at).fullText}</bdi>
-          </span>
-        ),
+        widthPx: 192,
+        cell: (row) => {
+          const dt = dateTimeTehran(row.expires_at);
+          const gregorianDateOnly = dt.gregorianDateTime.split(' · ')[0] ?? '';
+          return (
+            <div
+              data-testid={`invite-expires-${row.id}`}
+              className="flex flex-col leading-tight font-sans tabular-nums"
+            >
+              <span className="whitespace-nowrap text-xs font-semibold text-fg">
+                <bdi dir="ltr">{dt.jalaliDateTime}</bdi>
+              </span>
+              {prefs.dualDate ? (
+                <span className="whitespace-nowrap text-[11px] text-muted">
+                  <bdi dir="ltr">{gregorianDateOnly}</bdi>
+                </span>
+              ) : null}
+            </div>
+          );
+        },
         exportValue: (row) => dateTimeTehran(row.expires_at).jalaliDateTime,
       },
       {
@@ -225,7 +236,7 @@ export function InvitesTab() {
           ) : null,
       },
     ],
-    [dateTimeTehran, frac, handleRevoke, lang, t],
+    [dateTimeTehran, frac, handleRevoke, lang, prefs.dualDate, t],
   );
 
   return (

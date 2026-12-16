@@ -26,22 +26,36 @@ function SamaanRootContent() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Reset route to dashboard whenever a user logs out so a subsequent login lands cleanly on Dashboard
+  // Normalize browser hash cleanly to #/login when unauthenticated, and reset to #/dashboard on login/logout
   useEffect(() => {
+    if (!initialized || typeof window === 'undefined') return;
     const prevId = prevUserIdRef.current;
     const currId = user?.id ?? null;
-    if (prevId && !currId) {
-      setActiveRoute('dashboard');
-      if (typeof window !== 'undefined' && window.location.hash.includes('admin')) {
+
+    if (!currId) {
+      if (prevId) {
+        setActiveRoute('dashboard');
+      }
+      if (window.location.hash !== '#/login') {
         window.history.replaceState(
           null,
           '',
-          `${window.location.pathname}${window.location.search}#/dashboard`,
+          `${window.location.pathname}${window.location.search}#/login`,
+        );
+      }
+    } else if (!prevId || window.location.hash === '#/login') {
+      const targetHash = activeRoute === 'admin' ? '#/admin' : '#/dashboard';
+      if (window.location.hash !== targetHash) {
+        window.history.replaceState(
+          null,
+          '',
+          `${window.location.pathname}${window.location.search}${targetHash}`,
         );
       }
     }
+
     prevUserIdRef.current = currId;
-  }, [user?.id]);
+  }, [activeRoute, initialized, user?.id]);
 
   const handleSelectRoute = useCallback((route: AppRoute) => {
     setActiveRoute(route);

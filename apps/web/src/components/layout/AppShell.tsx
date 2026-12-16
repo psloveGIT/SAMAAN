@@ -1,6 +1,8 @@
 import { type ReactNode, useCallback, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { useDynamicFavicon } from '../../brand/useDynamicFavicon';
+import { useAuth } from '../../features/auth/AuthProvider';
 import { QuickLockOverlay } from '../../features/auth/QuickLockOverlay';
 import { useHotkeys } from '../../lib/useHotkeys';
 import { usePreferences } from '../../preferences/PreferencesProvider';
@@ -28,6 +30,7 @@ export function AppShell({
 }: AppShellProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
+  const { tenancy } = useAuth();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountFocusPin, setAccountFocusPin] = useState(false);
@@ -61,8 +64,14 @@ export function AppShell({
     onFocusSearch: handleFocusSearch,
   });
 
+  const mobilePlantSubtitle = tenancy?.project
+    ? prefs.language === 'fa'
+      ? tenancy.project.name_fa
+      : tenancy.project.name_en
+    : t('app.plantName');
+
   return (
-    <div className="app-canvas flex h-dvh w-full gap-3 overflow-hidden p-3">
+    <div className="app-canvas flex h-dvh w-full max-w-full gap-2 overflow-hidden p-2 sm:gap-3 sm:p-3">
       {/* Fixed-height pinned Desktop Sidebar with its own independent scroll */}
       <DesktopSidebar
         activeRoute={activeRoute}
@@ -72,7 +81,7 @@ export function AppShell({
       />
 
       {/* Main Workspace Column */}
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-3 overflow-hidden">
+      <div className="flex min-h-0 w-full min-w-0 flex-1 flex-col gap-2.5 overflow-hidden sm:gap-3">
         <TopBar
           searchQuery={searchQuery}
           onSearchChange={onSearchChange}
@@ -90,7 +99,7 @@ export function AppShell({
 
         <main
           ref={mainScrollRef}
-          className="samaan-scroll-contain flex min-h-0 flex-1 flex-col gap-[var(--density-gap)] overflow-y-auto pb-20 pe-1 lg:pb-4"
+          className="samaan-scroll-contain flex min-h-0 w-full min-w-0 flex-1 flex-col gap-[var(--density-gap)] overflow-x-hidden overflow-y-auto pb-24 pe-0.5 sm:pe-1 lg:pb-6"
         >
           {children}
         </main>
@@ -110,7 +119,7 @@ export function AppShell({
         side="start"
         widthClass="max-w-xs"
         title={t('app.name')}
-        subtitle={t('app.plantName')}
+        subtitle={mobilePlantSubtitle}
         testId="mobile-nav-drawer"
       >
         <SidebarNavContent
@@ -142,8 +151,10 @@ export function AppShell({
       />
       <QuickLockOverlay />
 
-      {/* Topmost Viewport-Wide Eye-Care Blue-Light Filter Overlay */}
-      <div className="eyecare-overlay" aria-hidden="true" />
+      {/* Topmost Viewport-Wide Eye-Care Blue-Light Filter Overlay (portaled above modals/drawers) */}
+      {typeof document !== 'undefined'
+        ? createPortal(<div className="eyecare-overlay" aria-hidden="true" />, document.body)
+        : null}
     </div>
   );
 }
