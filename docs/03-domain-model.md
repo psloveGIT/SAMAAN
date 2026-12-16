@@ -22,12 +22,12 @@
 - `contracts` (party_id, contract_no, purchase_request_no, purchase_package_no, title, buyer: `tehran_procurement | site_admin | contractor`)
 - Project topology: `units` (GAS1, GAS2, STEAM1, Common, Substation…), `islands` (GTG, STG, BOP…), `systems`, `subsystems`, `disciplines` — each with code, names, sort_order, and `*_aliases`.
 - `warehouses` (code, name, type: `open_yard | covered_shed | closed_store | climate_room | paint_chemical_room | container`)
-- `locations` (warehouse_id, parent_id, code free-form e.g. `W2`, `W3`, `CF-20-B4`, `CH-0`, `S/SS`, `CR`, level_label, **storage_class_mapna** `A | B | C | D`, **storage_class_tuga** `Level_D | Level_C | Level_B | Level_A` [auto-mapped & explicit], capacity_notes, active)
-  - **Built-in Dual Storage Class Translator (`packages/shared`):**
-    - MAPNA Class A (Open Yard / محوطه باز) ⇄ TUGA Level D
-    - MAPNA Class B (Covered Shed / سوله سرپوشیده) ⇄ TUGA Level C
-    - MAPNA Class C (Closed Warehouse / انبار بسته) ⇄ TUGA Level B
-    - MAPNA Class D (Climate-Controlled / اتاق اقلیم کنترل‌شده) ⇄ TUGA Level A
+- `locations` (warehouse_id, parent_id, code free-form e.g. `W2`, `W3`, `CF-20-B4`, `CH-0`, `S/SS`, `CR`, level_label, **storage_class_mapna** `A | B | C | D`, capacity_notes, active)
+  - **Official MAPNA MD1 Storage Classes (`packages/shared`):**
+    - MAPNA Class A (Open Yard / محوطه باز)
+    - MAPNA Class B (Covered Shed / سوله سرپوشیده)
+    - MAPNA Class C (Closed Warehouse / انبار بسته)
+    - MAPNA Class D (Climate-Controlled / اتاق اقلیم کنترل‌شده)
 - `uoms` (code, name_fa, name_en, decimals) + `uom_aliases` (`EA`, `PCS`, `عدد`, `M`, `KG`, `SET`…)
 - `signer_slots` (project_id, form_type, slot_key, person_name_fa, person_name_en, title_fa, title_en, active)
 
@@ -111,7 +111,7 @@ Materialized `stock_balances` is updated in the same DB transaction for instant 
 - No posting may create a negative balance in any `(project, material, location, custody, bucket)` tuple.
 - Cumulative `miv_issue` qty on a line cannot exceed `miv_request` qty (unless supervisor overrides with reason).
 - `gross_kg >= net_kg` (overridable warning with reason).
-- Storage class mismatch (e.g. placing a MAPNA Class D / TUGA Level A item into Class A / Level D Open Yard) triggers a clear warning (overridable with reason).
+- Storage class mismatch (e.g. placing a MAPNA Class D item into a Class A Open Yard) triggers a clear warning (overridable with reason).
 - Issuing a `is_5yr_spare = true` item triggers a clear non-blocking warning requiring confirmation.
 - Document numbers unique per `(project_id, doc_type)` (+ `supplier_id` when configured, e.g. `PS-NK-001`).
 

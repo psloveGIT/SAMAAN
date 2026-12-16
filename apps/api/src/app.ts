@@ -47,6 +47,9 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   const hasher = options.hasher ?? scryptHasher;
   const rateLimiter = new SlidingWindowRateLimiter();
 
+  // Silence default browser /favicon.ico probes when hitting API origin directly
+  app.get('/favicon.ico', async (_request, reply) => reply.status(204).send());
+
   app.get('/api/v1/health', async (_request, reply) => {
     const dbPing = await options.db.ping();
     const status = dbPing.ok ? 'ok' : 'degraded';

@@ -5,14 +5,16 @@ import { useTranslation } from 'react-i18next';
 export interface MobileBottomBarProps {
   onFocusSearch: () => void;
   onOpenMenu: () => void;
-  onOpenSettings: () => void;
+  onOpenQuickActions: () => void;
+  onScanQr: () => void;
   onScrollTop: () => void;
 }
 
 export function MobileBottomBar({
   onFocusSearch,
   onOpenMenu,
-  onOpenSettings,
+  onOpenQuickActions,
+  onScanQr,
   onScrollTop,
 }: MobileBottomBarProps) {
   const { t } = useTranslation();
@@ -47,8 +49,9 @@ export function MobileBottomBar({
 
       <button
         type="button"
-        disabled
-        className="flex min-h-[44px] min-w-0 flex-1 cursor-not-allowed flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-muted opacity-65"
+        data-testid="mobile-qr-scan-btn"
+        onClick={onScanQr}
+        className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-fg transition-colors duration-200 ease-out hover:bg-[rgb(var(--halo-1-rgb)/0.12)]"
       >
         <ScanLine className="h-5 w-5 shrink-0" aria-hidden="true" />
         <span className="truncate text-[10.5px] font-medium">{t('nav.mobile.scan')}</span>
@@ -56,7 +59,8 @@ export function MobileBottomBar({
 
       <button
         type="button"
-        onClick={onOpenSettings}
+        data-testid="mobile-quick-add-btn"
+        onClick={onOpenQuickActions}
         className="flex min-h-[44px] min-w-0 flex-1 cursor-pointer flex-col items-center justify-center gap-0.5 rounded-xl px-1 text-fg transition-colors duration-200 ease-out hover:bg-[rgb(var(--halo-1-rgb)/0.12)]"
       >
         <Plus className="h-5 w-5 shrink-0" aria-hidden="true" />

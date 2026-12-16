@@ -1,12 +1,11 @@
 import {
-  mapnaToTuga,
   matchesSearch,
   normalizeIranMobile,
   STORAGE_CLASS_LABELS,
   toLatinDigits,
   toPersianDigits,
 } from '@samaan/shared';
-import { ArrowLeftRight, Boxes, ClipboardList, Eye, PackageCheck, Truck } from 'lucide-react';
+import { Boxes, ClipboardList, Eye, PackageCheck, Truck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -145,14 +144,20 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
       {
         key: 'location',
         header: t('dashboard.table.colLocation'),
-        widthPx: 186,
+        widthPx: 172,
         cell: (row) => (
           <div className="flex items-center gap-1.5">
             <CodePill code={row.locationCode} />
-            <CodePill code={`${row.storageClass}/${mapnaToTuga(row.storageClass)}`} />
+            {lang === 'fa' ? (
+              <span className="surface-inset inline-flex items-center whitespace-nowrap rounded-md px-2 py-0.5 text-[11px] font-semibold text-fg">
+                {STORAGE_CLASS_LABELS[row.storageClass].shortFa}
+              </span>
+            ) : (
+              <CodePill code={STORAGE_CLASS_LABELS[row.storageClass].shortEn} />
+            )}
           </div>
         ),
-        exportValue: (row) => `${row.locationCode} (${row.storageClass})`,
+        exportValue: (row) => `${row.locationCode} (MAPNA ${row.storageClass})`,
       },
       {
         key: 'date',
@@ -322,20 +327,7 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
 
   return (
     <div className="flex flex-col gap-[var(--density-gap)]" data-testid="dashboard-page">
-      <SectionHeader
-        title={dashboardTitle}
-        subtitle={dashboardSubtitle}
-        actions={
-          <AppButton
-            variant="primary"
-            size="md"
-            data-testid="open-demo-modal"
-            onClick={() => setModalOpen(true)}
-          >
-            {t('dashboard.openDemoModal')}
-          </AppButton>
-        }
-      />
+      <SectionHeader title={dashboardTitle} subtitle={dashboardSubtitle} />
 
       {/* 4 Compact Equal-Halo KPI Glass Cards (Responsive padding & Privacy-Protected KPI values) */}
       <section className="grid grid-cols-1 gap-[var(--density-gap)] sm:grid-cols-2 xl:grid-cols-4">
@@ -363,7 +355,13 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
               </div>
               <div className="flex items-center justify-between gap-1.5 border-t border-line pt-2.5">
                 <span className="text-[11px] leading-snug text-muted">{kpi.sub}</span>
-                <StatusBadge tone={kpi.tone} label={kpi.badge} sensitive className="shrink-0" />
+                <StatusBadge
+                  tone={kpi.tone}
+                  label={kpi.badge}
+                  sensitive
+                  showDot={false}
+                  className="shrink-0 tabular-nums"
+                />
               </div>
             </GlassCard>
           );
@@ -388,6 +386,16 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
         <SectionHeader
           title={t('dashboard.playground.title')}
           subtitle={t('dashboard.playground.subtitle')}
+          actions={
+            <AppButton
+              variant="secondary"
+              size="sm"
+              data-testid="open-demo-modal"
+              onClick={() => setModalOpen(true)}
+            >
+              {t('dashboard.openDemoModal')}
+            </AppButton>
+          }
         />
 
         <div className="grid grid-cols-1 items-start gap-4 md:grid-cols-2 xl:grid-cols-4">
@@ -469,9 +477,10 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
               <StatusBadge tone="success" label={t('dashboard.docStatus.posted')} />
               <StatusBadge
                 tone="warning"
+                showDot={false}
                 label={lang === 'fa' ? `از ${num(11)} تا ${num(17)}` : `${num(11)} – ${num(17)}`}
               />
-              <StatusBadge tone="info" label={frac(3, 5)} sensitive />
+              <StatusBadge tone="info" showDot={false} label={frac(3, 5)} sensitive />
               <StatusBadge tone="danger" label={t('dashboard.docStatus.quarantine')} />
             </div>
           </GlassCard>
@@ -533,17 +542,12 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
             </div>
 
             <GlassCard variant="inset" className="flex flex-col gap-1.5 p-3">
-              <dt className="flex items-center text-xs font-semibold text-muted">
-                <span>{t('dashboard.drawer.storageClass')}</span>
-                <span className="ms-1 inline-flex items-center text-muted">
-                  ({t('dashboard.drawer.storageMapna')}
-                  <ArrowLeftRight className="mx-1 inline h-3.5 w-3.5" aria-hidden="true" />
-                  {t('dashboard.drawer.storageTuga')})
-                </span>
+              <dt className="text-xs font-semibold text-muted">
+                {t('dashboard.drawer.storageClass')}
               </dt>
               <dd className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-fg">
                 <span>{STORAGE_CLASS_LABELS[selectedDoc.storageClass][lang]}</span>
-                <CodePill code={mapnaToTuga(selectedDoc.storageClass)} tone="accent" />
+                <CodePill code={`MAPNA ${selectedDoc.storageClass}`} tone="accent" />
               </dd>
             </GlassCard>
 

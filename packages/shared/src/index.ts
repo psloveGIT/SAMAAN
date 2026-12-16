@@ -361,18 +361,22 @@ export {
   WarehouseSchema,
   WarehouseTypeSchema,
 } from './schemas/tenancy.js';
-export type { MapnaStorageClass, TugaStorageLevel } from './storageClass.js';
+export type { MapnaStorageClass } from './storageClass.js';
 export {
   isStorageClassMismatch,
   MapnaStorageClassSchema,
-  mapnaToTuga,
   STORAGE_CLASS_LABELS,
-  TugaStorageLevelSchema,
-  tugaToMapna,
 } from './storageClass.js';
-export type { IranPlate, PasswordStrengthResult } from './validators.js';
+export type {
+  IranPlate,
+  PasswordStrengthResult,
+  PersianFullNameValidation,
+} from './validators.js';
 export {
+  ALLOWED_CORPORATE_EMAIL_DOMAINS,
+  ALLOWED_PERSONAL_EMAIL_DOMAINS,
   COMMON_PASSWORDS,
+  containsNonDigitNonAscii,
   DEFAULT_TRUSTED_EMAIL_DOMAINS,
   DISPOSABLE_EMAIL_DOMAINS,
   detectEmailDomainTypo,
@@ -382,6 +386,7 @@ export {
   evaluatePasswordStrength,
   formatIranPlate,
   iranMobileSchema,
+  isAllowedEmailDomain,
   isCommonPassword,
   isDisposableEmail,
   isTrustedEmail,
@@ -394,4 +399,5 @@ export {
   otpCodeSchema,
   parseIranPlate,
   sanitizeIranMobileInput,
+  validatePersianFullName,
 } from './validators.js';

@@ -7,12 +7,10 @@ import {
   FeatureFlagsSchema,
   getEffectivePermissions,
   type ModuleKey,
-  mapnaToTuga,
   normalizeCode,
   ProjectPermissionOverridesSchema,
   resolveFeatureFlags,
   SwitchProjectInputSchema,
-  tugaToMapna,
   UpdateLocationInputSchema,
   UpdatePartyInputSchema,
   UpdateUnitInputSchema,
@@ -164,7 +162,6 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
         code: l.code,
         level_label: l.levelLabel,
         storage_class_mapna: l.storageClassMapna,
-        storage_class_tuga: l.storageClassTuga,
         capacity_notes: l.capacityNotes,
         active: l.active,
       })),
@@ -599,7 +596,7 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
     },
   );
 
-  // 6. Project-scoped Warehouses & Locations (with MAPNA <-> TUGA dual storage classes)
+  // 6. Project-scoped Warehouses & Locations (MAPNA MD1 storage classes A-D)
   app.get(
     '/api/v1/projects/:projectId/warehouses',
     { preHandler: guards.requireProjectAccess({ permission: 'operational.view' }) },
@@ -823,7 +820,6 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
               code: cleanCode,
               levelLabel: parsed.data.level_label ?? null,
               storageClassMapna: parsed.data.storage_class_mapna,
-              storageClassTuga: parsed.data.storage_class_tuga,
               capacityNotes: parsed.data.capacity_notes ?? null,
               active: parsed.data.active,
               deletedAt: null,
@@ -844,7 +840,6 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
               codeNorm,
               levelLabel: parsed.data.level_label ?? null,
               storageClassMapna: parsed.data.storage_class_mapna,
-              storageClassTuga: parsed.data.storage_class_tuga,
               capacityNotes: parsed.data.capacity_notes ?? null,
               active: parsed.data.active,
               createdAt: now,
@@ -895,16 +890,7 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
         return sendApiError(reply, 404, 'LOCATION_NOT_FOUND', 'لوکیشن یافت نشد.');
       }
 
-      const nextMapna =
-        parsed.data.storage_class_mapna ??
-        (parsed.data.storage_class_tuga
-          ? tugaToMapna(parsed.data.storage_class_tuga)
-          : existing.storageClassMapna);
-      const nextTuga =
-        parsed.data.storage_class_tuga ??
-        (parsed.data.storage_class_mapna
-          ? mapnaToTuga(parsed.data.storage_class_mapna)
-          : existing.storageClassTuga);
+      const nextMapna = parsed.data.storage_class_mapna ?? existing.storageClassMapna;
 
       const now = new Date();
       const [updated] = await db.orm
@@ -917,7 +903,6 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
           levelLabel:
             parsed.data.level_label !== undefined ? parsed.data.level_label : existing.levelLabel,
           storageClassMapna: nextMapna,
-          storageClassTuga: nextTuga,
           capacityNotes:
             parsed.data.capacity_notes !== undefined
               ? parsed.data.capacity_notes

@@ -140,9 +140,11 @@ test.describe('Mobile 390x844 Layout, Portaled Modals & Strict Registration Vali
     await page.getByTestId('auth-tab-register').click();
     await expect(page.getByTestId('register-form')).toBeVisible();
 
-    // 1. Latin text inside Persian Name -> inline error immediately
+    // 1. Latin text inside Persian Name -> inline Persian-only error; single Persian letter "ب" -> distinct too-short error
     await page.getByTestId('reg-name-fa').fill('dasdsds');
-    await expect(page.getByTestId('reg-name-fa-error')).toBeVisible();
+    await expect(page.getByTestId('reg-name-fa-error')).toContainText('حروف فارسی وارد کنید');
+    await page.getByTestId('reg-name-fa').fill('ب');
+    await expect(page.getByTestId('reg-name-fa-error')).toContainText('حداقل ۳ حرف فارسی');
 
     // 2. Persian text inside optional Latin Name -> inline error immediately
     await page.getByTestId('reg-name-en').fill('شسینشسینتشسب');
@@ -157,6 +159,15 @@ test.describe('Mobile 390x844 Layout, Portaled Modals & Strict Registration Vali
     await page.getByTestId('reg-email').fill('15316516161@بزشیبدم.زخئ.COM');
     await expect(page.getByTestId('reg-email-error')).toBeVisible();
 
+    // 4b. Unknown/fake domain (sadsd@gags.com) -> rejected inline; @gmail.com & @mapnagroup.com accepted
+    await page.getByTestId('reg-email').fill('sadsd@gags.com');
+    await expect(page.getByTestId('reg-email-error')).toContainText('@mapnagroup.com');
+    await page.getByTestId('reg-email').fill('engineer@gmail.com');
+    await expect(page.getByTestId('reg-email-error')).toHaveCount(0);
+    await page.getByTestId('reg-email').fill('engineer@mapnagroup.com');
+    await expect(page.getByTestId('reg-email-error')).toHaveCount(0);
+    await expect(page.getByTestId('mapna-trusted-badge')).toBeVisible();
+
     // 5. Common domain typo -> helpful amber warning
     await page.getByTestId('reg-email').fill('engineer@gmial.com');
     await expect(page.getByTestId('email-typo-warning')).toContainText('gmail.com');
@@ -165,12 +176,47 @@ test.describe('Mobile 390x844 Layout, Portaled Modals & Strict Registration Vali
     await page.getByTestId('reg-password').fill('aaaaaaaaaa');
     await expect(page.getByTestId('password-strength-label')).not.toContainText('حداقل ۱۰ کاراکتر');
 
-    // 7. Clicking Submit highlights ALL invalid fields inline (including Captcha) without generic vague banner
+    // 7. Terms checkbox defaults to unchecked and opens Terms modal on link click
+    await expect(page.getByTestId('reg-terms')).not.toBeChecked();
+
+    // 8. Clicking Submit highlights ALL invalid fields inline (including Captcha & Terms) without generic vague banner
     await page.getByTestId('register-submit').click();
     await expect(page.getByTestId('reg-name-fa-error')).toBeVisible();
     await expect(page.getByTestId('reg-name-en-error')).toBeVisible();
     await expect(page.getByTestId('reg-mobile-error')).toBeVisible();
     await expect(page.getByTestId('reg-captcha-error')).toBeVisible();
+    await expect(page.getByTestId('reg-terms-error')).toBeVisible();
     await expect(page.getByTestId('register-error')).toHaveCount(0);
+
+    await page.getByTestId('open-terms-modal-btn').click();
+    await expect(page.getByTestId('terms-policy-modal')).toBeVisible();
+    await page.getByTestId('accept-terms-btn').click();
+    await expect(page.getByTestId('terms-policy-modal')).toBeHidden();
+    await expect(page.getByTestId('reg-terms')).toBeChecked();
+  });
+
+  test('mobile Quick Add (+) opens Quick Actions modal (NOT Appearance Settings), QR Scan shows toast, and first table column is not sticky on mobile', async ({
+    page,
+  }) => {
+    await gotoAuthenticatedDashboard(page);
+
+    // Sticky column MUST be disabled on narrow < 768px mobile viewport
+    const mobileFrozenPos = await page.evaluate(() => {
+      const cell = document.querySelector('tbody td[data-frozen="true"]');
+      return cell ? getComputedStyle(cell).position : '';
+    });
+    expect(mobileFrozenPos).not.toBe('sticky');
+
+    // Tapping "ثبت سریع" (+) opens Quick Actions modal, NOT Quick Settings drawer
+    await page.getByTestId('mobile-quick-add-btn').click();
+    await expect(page.getByTestId('quick-actions-modal')).toBeVisible();
+    await expect(page.getByTestId('quick-settings-drawer')).toHaveCount(0);
+    await expect(page.getByTestId('quick-action-admin')).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-actions-modal')).toBeHidden();
+
+    // Tapping "اسکن QR" shows informative coming-soon toast
+    await page.getByTestId('mobile-qr-scan-btn').click();
+    await expect(page.getByTestId('mobile-qr-toast')).toContainText('اسکنر QR');
   });
 });

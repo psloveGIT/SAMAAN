@@ -124,31 +124,38 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const hydrateFromMePayload = useCallback(
+    async (me: Awaited<ReturnType<typeof samaanApi.me>>) => {
+      setBackendMode(getActiveBackendMode());
+      setUser(me.user);
+      setSession(me.session);
+      setMemberships(me.memberships);
+      setPendingApproval(me.pending_approval);
+      setQuickUnlock(me.quick_unlock);
+
+      if (!me.pending_approval && me.session.active_project_id) {
+        setClientProjectHeader(me.session.active_project_id);
+        const ctx = await samaanApi.getTenancyContext(me.session.active_project_id);
+        setTenancy(ctx);
+      } else {
+        setTenancy(null);
+      }
+
+      if (me.user.is_owner && !me.pending_approval) {
+        await refreshPendingUsersCount();
+      } else {
+        setPendingUsersCount(0);
+      }
+    },
+    [refreshPendingUsersCount],
+  );
+
   const loadAuthenticatedState = useCallback(async () => {
     const me = await samaanApi.me();
-    setBackendMode(getActiveBackendMode());
-    setUser(me.user);
-    setSession(me.session);
-    setMemberships(me.memberships);
-    setPendingApproval(me.pending_approval);
-    setQuickUnlock(me.quick_unlock);
+    await hydrateFromMePayload(me);
+  }, [hydrateFromMePayload]);
 
-    if (!me.pending_approval && me.session.active_project_id) {
-      setClientProjectHeader(me.session.active_project_id);
-      const ctx = await samaanApi.getTenancyContext(me.session.active_project_id);
-      setTenancy(ctx);
-    } else {
-      setTenancy(null);
-    }
-
-    if (me.user.is_owner && !me.pending_approval) {
-      await refreshPendingUsersCount();
-    } else {
-      setPendingUsersCount(0);
-    }
-  }, [refreshPendingUsersCount]);
-
-  // Initial bootstrap: detect mode cleanly (zero failed requests in static Demo Mode)
+  // Initial bootstrap: uses silent 200-OK /api/v1/auth/session probe (zero 401 console error on boot)
   useEffect(() => {
     let active = true;
     const init = async () => {
@@ -158,13 +165,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         setBackendMode(mode);
 
         try {
-          await loadAuthenticatedState();
+          const probe = await samaanApi.getSession();
+          if (!active) return;
+          if (probe.authenticated) {
+            await hydrateFromMePayload(probe);
+            return;
+          }
         } catch {
           if (!active) return;
-          // Optional ?autostart=1 helper in Demo Mode
-          const params =
-            typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-          if (mode === 'demo' && params?.get('autostart') === '1') {
+        }
+
+        // Optional ?autostart=1 helper in Demo Mode
+        const params =
+          typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+        if (mode === 'demo' && params?.get('autostart') === '1') {
+          try {
             const creds = DEMO_QUICK_CREDENTIALS.owner;
             await samaanApi.login({
               identifier: creds.identifier,
@@ -176,10 +191,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             if (active) {
               await loadAuthenticatedState();
             }
-          } else {
-            clearAuthState();
+            return;
+          } catch {
+            // Fall through to clean logged-out state
           }
         }
+        clearAuthState();
       } finally {
         if (active) {
           setInitialized(true);
@@ -190,7 +207,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return () => {
       active = false;
     };
-  }, [clearAuthState, deviceId, loadAuthenticatedState]);
+  }, [clearAuthState, deviceId, hydrateFromMePayload, loadAuthenticatedState]);
 
   // Idle auto-lock timer wired to `usePreferences().prefs.autoLockMinutes`
   useEffect(() => {

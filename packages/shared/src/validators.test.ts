@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  containsNonDigitNonAscii,
   detectEmailDomainTypo,
   formatIranPlate,
   iranMobileSchema,
+  isAllowedEmailDomain,
   isDisposableEmail,
   isTrustedEmail,
   isValidLatinFullName,
@@ -11,6 +13,7 @@ import {
   normalizeIranMobile,
   parseIranPlate,
   sanitizeIranMobileInput,
+  validatePersianFullName,
 } from './validators.js';
 
 describe('validators', () => {
@@ -67,5 +70,29 @@ describe('validators', () => {
     expect(sanitizeIranMobileInput('۰۹۱۹-۴۴۴-۵۵۶۶')).toBe('09194445566');
     expect(sanitizeIranMobileInput('۴۵۸۵۸۴۴۴۴۴۴۴۴۴')).toBe('45858444444');
     expect(sanitizeIranMobileInput('+989123456789')).toBe('09123456789');
+  });
+
+  it('distinguishes short Persian names from non-Persian input, detects non-digit Persian chars, and enforces strict email domain allowlist', () => {
+    expect(validatePersianFullName('')).toBe('empty');
+    expect(validatePersianFullName('dasdsds')).toBe('invalid_chars');
+    expect(validatePersianFullName('آرش 123')).toBe('invalid_chars');
+    expect(validatePersianFullName('ب')).toBe('too_short');
+    expect(validatePersianFullName('آر')).toBe('too_short');
+    expect(validatePersianFullName('علی رضایی')).toBe('valid');
+
+    expect(containsNonDigitNonAscii('بشسی@یبشسب.زخئ')).toBe(true);
+    expect(containsNonDigitNonAscii('۰۹۱۲۳۴۵۶۷۸۹')).toBe(false);
+    expect(containsNonDigitNonAscii('arash@mapnagroup.com')).toBe(false);
+
+    expect(isAllowedEmailDomain('arash@mapnagroup.com')).toBe(true);
+    expect(isAllowedEmailDomain('engineer@gmail.com')).toBe(true);
+    expect(isAllowedEmailDomain('user@moshanir.co')).toBe(true);
+    expect(isAllowedEmailDomain('user@icloud.com')).toBe(true);
+    expect(isAllowedEmailDomain('user@iran.ir')).toBe(true);
+    expect(isAllowedEmailDomain('sadsd@gags.com')).toBe(false);
+    expect(isAllowedEmailDomain('fake@gmmmsad.com')).toBe(false);
+    expect(isAllowedEmailDomain('user@gmial.com')).toBe(false);
+    expect(isAllowedEmailDomain('user@mailinator.com')).toBe(false);
+    expect(isAllowedEmailDomain('user@custom-plant.ir', ['custom-plant.ir'])).toBe(true);
   });
 });

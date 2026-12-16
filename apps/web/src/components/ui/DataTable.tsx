@@ -171,7 +171,7 @@ export function DataTable<T>({
           >
             <table
               style={{ minWidth: `${totalMinWidth}px` }}
-              className="w-full table-fixed border-collapse border-b border-line/60 text-sm"
+              className="w-full table-fixed border-separate border-spacing-0 text-sm"
             >
               <colgroup>
                 {columns.map((col) => (
@@ -179,7 +179,7 @@ export function DataTable<T>({
                 ))}
               </colgroup>
 
-              <thead className="table-header-opaque sticky top-0 z-30 border-b-2 border-line">
+              <thead className="sticky top-0 z-30">
                 <tr>
                   {columns.map((col) => {
                     const alignClass =
@@ -189,13 +189,14 @@ export function DataTable<T>({
                           ? 'text-end'
                           : 'text-start';
                     const frozenClass = col.frozen
-                      ? 'table-header-opaque table-sticky-shadow sticky start-0 z-40 border-e border-line'
+                      ? 'table-sticky-shadow md:sticky md:start-0 md:z-40 md:border-e md:border-line'
                       : '';
                     return (
                       <th
                         key={col.key}
                         scope="col"
-                        className={`whitespace-nowrap px-3.5 py-2.5 text-xs font-bold text-muted ${alignClass} ${frozenClass} ${gridCellClass} ${col.widthClass ?? ''}`.trim()}
+                        data-frozen={col.frozen ? 'true' : undefined}
+                        className={`table-header-opaque whitespace-nowrap border-b-2 border-line px-3.5 py-2.5 text-xs font-bold text-muted ${alignClass} ${frozenClass} ${gridCellClass} ${col.widthClass ?? ''}`.trim()}
                       >
                         {col.header}
                       </th>
@@ -222,7 +223,7 @@ export function DataTable<T>({
                     <tr
                       key={getRowId(row)}
                       style={{ height: `${rowHeight}px` }}
-                      className={`samaan-row-hover transition-colors duration-150 ease-out ${gridRowClass} ${isZebra ? 'samaan-zebra-row' : ''}`}
+                      className={`samaan-row-hover transition-colors duration-150 ease-out ${isZebra ? 'samaan-zebra-row' : ''}`}
                     >
                       {columns.map((col) => {
                         const alignClass =
@@ -232,12 +233,13 @@ export function DataTable<T>({
                               ? 'text-end'
                               : 'text-start';
                         const frozenClass = col.frozen
-                          ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow sticky start-0 z-20 border-e border-line`
+                          ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow md:sticky md:start-0 md:z-20 md:border-e md:border-line`
                           : '';
                         return (
                           <td
                             key={col.key}
-                            className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass}`.trim()}
+                            data-frozen={col.frozen ? 'true' : undefined}
+                            className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass} ${gridRowClass}`.trim()}
                           >
                             {col.sensitive ? (
                               <div data-sensitive="true" className="privacy-sensitive min-w-0">

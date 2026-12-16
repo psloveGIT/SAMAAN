@@ -26,6 +26,14 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
     await expect(page.locator('.font-mono')).toHaveCount(0);
 
+    // Login MUST reject Persian/non-ASCII email immediately inline before hitting server
+    await page.getByTestId('login-identifier').fill('بشسی@یبشسب.زخئ');
+    await expect(page.getByTestId('login-identifier-error')).toBeVisible();
+    await page.getByTestId('login-identifier').fill('sadsd@gags.com');
+    await page.getByTestId('login-identifier').blur();
+    await expect(page.getByTestId('login-identifier-error')).toBeVisible();
+    await page.getByTestId('login-identifier').fill('');
+
     // Org · Project pill MUST be MD1 · NK (never NK · MD1)
     await expect(page.getByTestId('auth-screen')).toContainText('MD1 · NK');
     await expect(page.getByTestId('auth-card-title')).toHaveText('ورود به سامانه سمان');
@@ -57,6 +65,20 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     await expect(page.getByTestId('project-switcher-button')).toContainText('NK');
     await expect(page.getByTestId('project-switcher-button')).toContainText('نیروگاه نکا');
     await expect(page.getByTestId('account-menu-button')).toContainText('آرش ذوقی');
+
+    // ZERO TUGA / Level_A-D references anywhere in rendered Dashboard DOM or Detail Drawer
+    const dashText = await page.evaluate(() => document.body.textContent ?? '');
+    expect(dashText).not.toMatch(/Level_[A-D]|توگا|\bTUGA\b/i);
+    await page.locator('tbody button').first().click();
+    await expect(page.getByTestId('doc-detail-drawer')).toBeVisible();
+    const drawerText = (await page.getByTestId('doc-detail-drawer').textContent()) ?? '';
+    expect(drawerText).toContain('کلاس انبارش مپنا (MD1)');
+    expect(drawerText).not.toMatch(/Level_[A-D]|توگا|\bTUGA\b/i);
+    await page.keyboard.press('Escape');
+
+    // Verify clean /#/dashboard reload produces zero console errors too
+    await page.goto('/#/dashboard', { waitUntil: 'networkidle' });
+    await expect(page.getByTestId('data-table-section')).toBeVisible();
 
     // Promoted Admin nav item MUST be visible in desktop sidebar without scrolling
     await expect(page.getByTestId('nav-item-admin')).toBeInViewport();
@@ -112,6 +134,14 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     const questionEn = await page.getByTestId('captcha-question').getAttribute('data-question-en');
     expect(questionEn).toBeTruthy();
     await page.getByTestId('reg-captcha-answer').fill(solveCaptchaQuestion(questionEn ?? ''));
+
+    // Terms checkbox MUST start unchecked; opening policy link -> accept button checks it cleanly
+    await expect(page.getByTestId('reg-terms')).not.toBeChecked();
+    await page.getByTestId('open-terms-modal-btn').click();
+    await expect(page.getByTestId('terms-policy-modal')).toBeVisible();
+    await page.getByTestId('accept-terms-btn').click();
+    await expect(page.getByTestId('terms-policy-modal')).toBeHidden();
+    await expect(page.getByTestId('reg-terms')).toBeChecked();
 
     await page.getByTestId('register-submit').click();
 
@@ -236,6 +266,7 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     expect(orgsText).not.toMatch(/\bactive\b/);
     expect(orgsText).not.toContain('(W1)');
     expect(orgsText).not.toContain('(CR)');
+    expect(orgsText).not.toMatch(/Level_[A-D]|توگا|\bTUGA\b/i);
 
     await page.getByTestId('new-unit-code').fill('HRSG2');
     await page.getByTestId('new-unit-name-fa').fill('بویلر بازیاب ۲');
@@ -248,11 +279,16 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     await expect(page.getByTestId('admin-invites-tab')).toBeVisible();
     await expect(page.getByTestId('data-table-empty')).toBeVisible();
 
-    // Security Audit Log tab -> Refresh button labeled "بروزرسانی", localized event labels, Persian Tehran digits, readable actor/device
+    // Security Audit Log tab -> Refresh button moved inside DataTable header, labeled "بروزرسانی", localized event labels, Persian Tehran digits, readable actor/device
     await page.getByTestId('admin-tab-audit').click();
     await expect(page.getByTestId('admin-audit-tab')).toBeVisible();
-    await expect(page.getByTestId('audit-refresh-button')).toContainText('بروزرسانی');
-    await expect(page.getByTestId('audit-refresh-button')).not.toContainText('مشاهده');
+    const auditTableRefresh = page
+      .getByTestId('admin-audit-tab')
+      .getByTestId('data-table-section')
+      .getByTestId('audit-refresh-button');
+    await expect(auditTableRefresh).toBeVisible();
+    await expect(auditTableRefresh).toContainText('بروزرسانی');
+    await expect(auditTableRefresh).not.toContainText('مشاهده');
 
     const auditText = (await page.getByTestId('admin-audit-tab').textContent()) ?? '';
     expect(auditText).toContain('تأیید عضویت کاربر');
@@ -403,6 +439,10 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     await expect(page.getByTestId('warehouse-chip-W1')).toContainText('انبار مرکزی تربت');
 
     await page.getByTestId('add-location-btn').click();
+    await expect(page.getByTestId('location-modal')).toBeVisible();
+    await expect(page.getByTestId('location-modal')).not.toContainText(
+      /Level_[A-D]|توگا|\bTUGA\b/i,
+    );
     await page.getByTestId('loc-code-input').fill('W1-A1');
     await page.getByTestId('loc-level-input').fill('قفسه A طبقه ۱');
     await page.getByTestId('location-modal-save').click();

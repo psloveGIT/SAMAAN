@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppShell } from './components/layout/AppShell';
 import type { AppRoute } from './components/layout/Sidebar';
 import { GlassCard, GlassSkeleton } from './components/ui';
-import { AdminConsolePage } from './features/admin/AdminConsolePage';
+import { AdminConsolePage, type AdminTabKey } from './features/admin/AdminConsolePage';
 import { AuthProvider, useAuth } from './features/auth/AuthProvider';
 import { AuthScreen } from './features/auth/AuthScreen';
 import { PendingApprovalView } from './features/auth/PendingApprovalView';
@@ -18,6 +18,7 @@ function SamaanRootContent() {
   const { initialized, user, pendingApproval } = useAuth();
   const [searchQuery, setSearchQuery] = useState('');
   const [activeRoute, setActiveRoute] = useState<AppRoute>(() => readHashRoute());
+  const [adminTab, setAdminTab] = useState<AdminTabKey>('users');
   const prevUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -71,6 +72,14 @@ function SamaanRootContent() {
     }
   }, []);
 
+  const handleOpenAdminTab = useCallback(
+    (tab: AdminTabKey) => {
+      setAdminTab(tab);
+      handleSelectRoute('admin');
+    },
+    [handleSelectRoute],
+  );
+
   if (!initialized) {
     return (
       <div className="app-canvas flex min-h-dvh w-full items-center justify-center p-6">
@@ -93,11 +102,16 @@ function SamaanRootContent() {
     <AppShell
       activeRoute={activeRoute}
       onSelectRoute={handleSelectRoute}
+      onOpenAdminTab={handleOpenAdminTab}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
     >
       {activeRoute === 'admin' ? (
-        <AdminConsolePage onBackToDashboard={() => handleSelectRoute('dashboard')} />
+        <AdminConsolePage
+          activeTab={adminTab}
+          onTabChange={setAdminTab}
+          onBackToDashboard={() => handleSelectRoute('dashboard')}
+        />
       ) : (
         <DashboardPage searchQuery={searchQuery} />
       )}

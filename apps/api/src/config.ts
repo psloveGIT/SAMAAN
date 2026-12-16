@@ -13,6 +13,7 @@ const RawEnvSchema = z.object({
   AUTH_SESSION_TTL_HOURS: z.coerce.number().int().min(1).max(720).default(12),
   AUTH_REMEMBER_TTL_DAYS: z.coerce.number().int().min(1).max(90).default(30),
   AUTH_OFFLINE_PIN_DAYS: z.coerce.number().int().min(1).max(30).default(14),
+  AUTH_CHECK_EMAIL_MX: z.enum(['true', 'false']).default('false'),
 });
 
 export interface ApiConfig {
@@ -28,6 +29,7 @@ export interface ApiConfig {
   sessionTtlHours: number;
   rememberTtlDays: number;
   offlinePinDays: number;
+  authCheckEmailMx: boolean;
 }
 
 const DEV_FALLBACK_AUTH_SECRET = 'samaan-dev-only-secret-change-in-production-64chars-min';
@@ -59,5 +61,6 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     sessionTtlHours: parsed.AUTH_SESSION_TTL_HOURS,
     rememberTtlDays: parsed.AUTH_REMEMBER_TTL_DAYS,
     offlinePinDays: parsed.AUTH_OFFLINE_PIN_DAYS,
+    authCheckEmailMx: parsed.AUTH_CHECK_EMAIL_MX === 'true',
   };
 }

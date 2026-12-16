@@ -30,7 +30,7 @@ official forms while feeling as calm, fast, and refined as world-class desktop s
 3. **Optional Pre-Entry Security Permit (Neka 2-Page Form):** Independent pre-arrival document (configurable/toggleable per project) that auto-populates the Arrival Notice.
 4. **Arrival Notice (صورتجلسه ورود):** Vehicle, bill of lading, scale weight, packages (نگله), lot/expiry/cable metadata, photos.
 5. **Temporary Entries (ورود موقت):** Lightweight standalone register for contractor tools and temporary equipment (no ledger clutter).
-6. **Packages, Lots & Locations:** Packing lists, item lines, dual MAPNA ⇄ TUGA storage class translator, 5-year spares ring-fencing, official QA labels (no QR) + operational QR labels (A4 sheets & thermal roll printers).
+6. **Packages, Lots & Locations:** Packing lists, item lines, official MAPNA MD1 storage classes (`A`–`D`), 5-year spares ring-fencing, official QA labels (no QR) + operational QR labels (A4 sheets & thermal roll printers).
 7. **OPI & Discrepancies:** OPI Invitation → OPI Minutes → MER, Transport Damage, DAOR, Discrepancy After OPI, M.N.F, Unidentified Items (`FQP02/03-03`), Replacement, and Re-supply Debt Tracker.
 8. **Custody & Issuance:** Custody transfer to contractors (`GCV`) → Material Issue Voucher (`MIV`) supporting **both immediate 1-shot and multi-stage partial issuance** → Direct Consumption (`NSGCV`) → Internal Workshop Purchase / Surplus Request (`MR`).
 9. **Returns & Balance:** Surplus Material Return (`SMR`) and Balance of Material Report (`BMR`).

@@ -14,6 +14,7 @@ import {
   type PublicProjectOptionDto,
   type RegisterResponseDto,
   type SafeUserDto,
+  type SessionProbeResponseDto,
   type SessionSummaryDto,
   type TenancyContextDto,
   type UnitDto,
@@ -237,6 +238,13 @@ export const samaanApi = {
       cachedCsrfToken = null;
       cachedProjectId = null;
     }
+  },
+
+  getSession(): Promise<SessionProbeResponseDto> {
+    return withFallback(
+      () => httpRequest<SessionProbeResponseDto>('/api/v1/auth/session'),
+      () => demoBackend.getSession(),
+    );
   },
 
   me(): Promise<MeResponseDto> {
@@ -724,7 +732,6 @@ export const samaanApi = {
               code: string;
               levelLabel: string | null;
               storageClassMapna: LocationDto['storage_class_mapna'];
-              storageClassTuga: LocationDto['storage_class_tuga'];
               capacityNotes: string | null;
               active: boolean;
             }>;
@@ -752,7 +759,6 @@ export const samaanApi = {
             code: l.code,
             level_label: l.levelLabel,
             storage_class_mapna: l.storageClassMapna,
-            storage_class_tuga: l.storageClassTuga,
             capacity_notes: l.capacityNotes,
             active: l.active,
           })),
@@ -922,7 +928,6 @@ export const samaanApi = {
             code: string;
             levelLabel: string | null;
             storageClassMapna: LocationDto['storage_class_mapna'];
-            storageClassTuga: LocationDto['storage_class_tuga'];
             capacityNotes: string | null;
             active: boolean;
           };
@@ -938,7 +943,6 @@ export const samaanApi = {
             code: res.location.code,
             level_label: res.location.levelLabel,
             storage_class_mapna: res.location.storageClassMapna,
-            storage_class_tuga: res.location.storageClassTuga,
             capacity_notes: res.location.capacityNotes,
             active: res.location.active,
           },
@@ -969,7 +973,6 @@ export const samaanApi = {
             code: string;
             levelLabel: string | null;
             storageClassMapna: LocationDto['storage_class_mapna'];
-            storageClassTuga: LocationDto['storage_class_tuga'];
             capacityNotes: string | null;
             active: boolean;
           };
@@ -985,7 +988,6 @@ export const samaanApi = {
             code: res.location.code,
             level_label: res.location.levelLabel,
             storage_class_mapna: res.location.storageClassMapna,
-            storage_class_tuga: res.location.storageClassTuga,
             capacity_notes: res.location.capacityNotes,
             active: res.location.active,
           },

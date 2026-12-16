@@ -105,7 +105,6 @@ CREATE TABLE IF NOT EXISTS locations (
   code_norm text NOT NULL,
   level_label text,
   storage_class_mapna text NOT NULL,
-  storage_class_tuga text NOT NULL,
   capacity_notes text,
   active boolean NOT NULL DEFAULT true,
   created_at timestamptz NOT NULL DEFAULT now(),
@@ -327,6 +326,9 @@ CREATE TABLE IF NOT EXISTS audit_log (
 );
 CREATE INDEX IF NOT EXISTS audit_log_created_at_idx ON audit_log (created_at);
 CREATE INDEX IF NOT EXISTS audit_log_project_idx ON audit_log (project_id);
+
+-- Idempotent cleanup for existing local PGlite/Postgres databases from earlier Phase 1 revisions
+ALTER TABLE locations DROP COLUMN IF EXISTS storage_class_tuga;
 `;
 
 /**

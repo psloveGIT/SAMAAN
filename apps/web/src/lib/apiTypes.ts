@@ -8,7 +8,6 @@ import type {
   Role,
   SelfRequestableRole,
   SessionLimitReachedDetails,
-  TugaStorageLevel,
   UserStatus,
   WarehouseType,
 } from '@samaan/shared';
@@ -70,6 +69,17 @@ export interface MeResponseDto {
   quick_unlock: QuickUnlockStatusDto;
   memberships: UserMembershipDto[];
 }
+
+export type SessionProbeResponseDto =
+  | ({ authenticated: true } & MeResponseDto)
+  | {
+      authenticated: false;
+      user: null;
+      pending_approval: false;
+      session: null;
+      quick_unlock: QuickUnlockStatusDto;
+      memberships: UserMembershipDto[];
+    };
 
 export interface LoginResponseDto {
   access_token: string;
@@ -148,7 +158,6 @@ export interface LocationDto {
   code: string;
   level_label: string | null;
   storage_class_mapna: MapnaStorageClass;
-  storage_class_tuga: TugaStorageLevel;
   capacity_notes: string | null;
   active: boolean;
 }

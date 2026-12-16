@@ -120,11 +120,23 @@ export function AuditLogTab() {
         widthPx: 185,
         sensitive: true,
         cell: (row) => {
-          const dev =
+          const raw =
             lang === 'fa'
               ? (row.device_display_fa ?? `مرورگر وب · ${row.ip_address ?? '127.0.0.1'}`)
               : (row.device_display_en ?? `Web Browser · ${row.ip_address ?? '127.0.0.1'}`);
-          return <span className="block truncate text-xs font-medium text-muted">{dev}</span>;
+          const [labelPart, ipPart] = raw.split(' · ');
+          if (!ipPart) {
+            return <span className="block truncate text-xs font-medium text-muted">{raw}</span>;
+          }
+          return (
+            <span className="inline-flex max-w-full items-center gap-1 truncate text-xs font-medium text-muted">
+              <span className="truncate">{labelPart}</span>
+              <span aria-hidden="true">·</span>
+              <bdi dir="ltr" className="shrink-0 font-sans tabular-nums">
+                {ipPart}
+              </bdi>
+            </span>
+          );
         },
         exportValue: (row) => (lang === 'fa' ? row.device_display_fa : row.device_display_en) ?? '',
       },
@@ -134,7 +146,7 @@ export function AuditLogTab() {
 
   return (
     <div className="flex flex-col gap-3" data-testid="admin-audit-tab">
-      <GlassCard className="flex flex-wrap items-center justify-between gap-2 p-3">
+      <GlassCard className="p-3">
         <div className="flex flex-wrap items-center gap-1.5">
           {FILTER_EVENTS.map((ev) => (
             <AppButton
@@ -149,15 +161,6 @@ export function AuditLogTab() {
             </AppButton>
           ))}
         </div>
-        <AppButton
-          variant="secondary"
-          size="sm"
-          data-testid="audit-refresh-button"
-          onClick={() => void loadLogs()}
-          icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
-        >
-          {t('common.refresh')}
-        </AppButton>
       </GlassCard>
 
       <DataTable
@@ -168,6 +171,17 @@ export function AuditLogTab() {
         subtitle={t('admin.audit.subtitle')}
         heightClass="h-[420px]"
         emptyMessage={t('admin.audit.emptyMessage')}
+        headerActions={
+          <AppButton
+            variant="secondary"
+            size="sm"
+            data-testid="audit-refresh-button"
+            onClick={() => void loadLogs()}
+            icon={<RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />}
+          >
+            {t('common.refresh')}
+          </AppButton>
+        }
       />
     </div>
   );

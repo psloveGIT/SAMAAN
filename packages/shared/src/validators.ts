@@ -29,6 +29,42 @@ export const DISPOSABLE_EMAIL_DOMAINS: readonly string[] = [
 
 export const DEFAULT_TRUSTED_EMAIL_DOMAINS: readonly string[] = ['mapnagroup.com'] as const;
 
+export const ALLOWED_CORPORATE_EMAIL_DOMAINS: readonly string[] = [
+  'mapnagroup.com',
+  'moshanir.co',
+  'tavanir.org.ir',
+  'tpph.ir',
+  'mapna.com',
+  'mapnagenerator.com',
+  'mapnaboiler.com',
+  'mapnamd1.com',
+  'mapnamd2.com',
+] as const;
+
+export const ALLOWED_PERSONAL_EMAIL_DOMAINS: readonly string[] = [
+  'gmail.com',
+  'yahoo.com',
+  'outlook.com',
+  'hotmail.com',
+  'live.com',
+  'icloud.com',
+  'me.com',
+  'proton.me',
+  'protonmail.com',
+  'zoho.com',
+  'gmx.com',
+  'aol.com',
+  'yandex.com',
+  'mail.ru',
+  'chmail.ir',
+  'iran.ir',
+] as const;
+
+const ALLOWED_EMAIL_DOMAIN_SET = new Set<string>([
+  ...ALLOWED_CORPORATE_EMAIL_DOMAINS,
+  ...ALLOWED_PERSONAL_EMAIL_DOMAINS,
+]);
+
 export const COMMON_PASSWORDS: readonly string[] = [
   '1234567890',
   '0123456789',
@@ -302,17 +338,64 @@ export const EMAIL_DOMAIN_TYPO_MAP: Readonly<Record<string, string>> = {
   'outlook.con': 'outlook.com',
   'mapnagrup.com': 'mapnagroup.com',
   'mapnagrop.com': 'mapnagroup.com',
+  'icoud.com': 'icloud.com',
+  'icluod.com': 'icloud.com',
 };
 
+export type PersianFullNameValidation = 'empty' | 'invalid_chars' | 'too_short' | 'valid';
+
 /**
- * Validates that a Persian full name contains Persian/Arabic letters and rejects Latin letters or digits.
+ * Classifies a Persian full name: distinguishes missing/Latin/digit input from a valid Persian
+ * string that is too short (< 3 Persian letters, e.g. a single letter like "ب").
+ */
+export function validatePersianFullName(value: string): PersianFullNameValidation {
+  const trimmed = stripBidiControls(value).trim();
+  if (!trimmed) return 'empty';
+  if (LATIN_OR_DIGIT_REGEX.test(trimmed) || !PERSIAN_LETTER_REGEX.test(trimmed)) {
+    return 'invalid_chars';
+  }
+  const persianLetters = trimmed.match(/[\u0600-\u06FF]/g) ?? [];
+  if (persianLetters.length < 3) {
+    return 'too_short';
+  }
+  return 'valid';
+}
+
+/**
+ * Validates that a Persian full name contains at least 3 Persian/Arabic letters and rejects Latin letters or digits.
  */
 export function isValidPersianFullName(value: string): boolean {
-  const trimmed = stripBidiControls(value).trim();
-  if (trimmed.length < 2) return false;
-  if (!PERSIAN_LETTER_REGEX.test(trimmed)) return false;
-  if (LATIN_OR_DIGIT_REGEX.test(trimmed)) return false;
-  return true;
+  return validatePersianFullName(value) === 'valid';
+}
+
+/**
+ * Returns true if the string contains any Persian/non-ASCII character other than Persian/Arabic digits (`۰-۹`, `٠-٩`).
+ */
+export function containsNonDigitNonAscii(value: string): boolean {
+  const withoutDigits = stripBidiControls(value).replace(/[\u06F0-\u06F9\u0660-\u0669]/g, '');
+  return /[^\x20-\x7E]/.test(withoutDigits);
+}
+
+/**
+ * Enforces the locked owner email domain allowlist (corporate power-plant domains + trusted
+ * personal providers + optional project-configured domains), rejecting disposable, typo, and unknown domains.
+ */
+export function isAllowedEmailDomain(
+  email: string,
+  extraAllowedDomains: readonly string[] = [],
+): boolean {
+  if (!isValidStrictEmail(email)) return false;
+  if (isDisposableEmail(email)) return false;
+  if (detectEmailDomainTypo(email) !== null) return false;
+  const domain = emailDomain(email);
+  if (!domain) return false;
+  if (ALLOWED_EMAIL_DOMAIN_SET.has(domain)) return true;
+  for (const extra of extraAllowedDomains) {
+    if (domain === extra.trim().toLowerCase()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**

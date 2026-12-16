@@ -107,7 +107,27 @@ describe('Phase 1 Backend: Auth, OTP, Session Limits, Multi-Tenant Isolation & S
     }
   });
 
-  it('rejects disposable email domains and invalid captcha answers on registration', async () => {
+  it('returns 200 OK from /api/v1/auth/session whether unauthenticated or authenticated (zero 401 console error on boot)', async () => {
+    const anonRes = await app.inject({ method: 'GET', url: '/api/v1/auth/session' });
+    expect(anonRes.statusCode).toBe(200);
+    expect(anonRes.json<{ authenticated: boolean; user: unknown }>()).toMatchObject({
+      authenticated: false,
+      user: null,
+    });
+
+    const authRes = await app.inject({
+      method: 'GET',
+      url: '/api/v1/auth/session',
+      headers: { authorization: `Bearer ${ownerToken}` },
+    });
+    expect(authRes.statusCode).toBe(200);
+    expect(authRes.json<{ authenticated: boolean; user: { is_owner: boolean } }>()).toMatchObject({
+      authenticated: true,
+      user: { is_owner: true },
+    });
+  });
+
+  it('rejects disposable email domains, unknown/fake domains, and invalid captcha answers on registration', async () => {
     const captcha = await fetchCaptcha(app);
 
     const disposableRes = await app.inject({
@@ -133,13 +153,13 @@ describe('Phase 1 Backend: Auth, OTP, Session Limits, Multi-Tenant Isolation & S
       'DISPOSABLE_EMAIL_REJECTED',
     );
 
-    const badCaptchaRes = await app.inject({
+    const fakeDomainRes = await app.inject({
       method: 'POST',
       url: '/api/v1/auth/register',
       payload: {
-        full_name_fa: 'کاربر کپچای اشتباه',
-        mobile: '09191112244',
-        email: 'valid.user@example-plant.ir',
+        full_name_fa: 'کاربر دامنه نامعتبر',
+        mobile: '09191112239',
+        email: 'sadsd@gags.com',
         password: 'StrongPassword#2026',
         password_confirm: 'StrongPassword#2026',
         job_title: 'کارشناس',
@@ -148,6 +168,30 @@ describe('Phase 1 Backend: Auth, OTP, Session Limits, Multi-Tenant Isolation & S
         requested_role: 'specialist',
         terms: true,
         captcha_id: captcha.id,
+        captcha_answer: captcha.answer,
+      },
+    });
+    expect(fakeDomainRes.statusCode).toBe(400);
+    expect(fakeDomainRes.json<{ error: { code: string } }>().error.code).toBe(
+      'EMAIL_DOMAIN_NOT_ALLOWED',
+    );
+
+    const captcha2 = await fetchCaptcha(app);
+    const badCaptchaRes = await app.inject({
+      method: 'POST',
+      url: '/api/v1/auth/register',
+      payload: {
+        full_name_fa: 'کاربر کپچای اشتباه',
+        mobile: '09191112244',
+        email: 'valid.user@gmail.com',
+        password: 'StrongPassword#2026',
+        password_confirm: 'StrongPassword#2026',
+        job_title: 'کارشناس',
+        organization_text: 'شرکت آزمایشی',
+        project_id: seeded.projectId,
+        requested_role: 'specialist',
+        terms: true,
+        captcha_id: captcha2.id,
         captcha_answer: '999',
       },
     });
@@ -203,7 +247,7 @@ describe('Phase 1 Backend: Auth, OTP, Session Limits, Multi-Tenant Isolation & S
       payload: {
         full_name_fa: 'کاربر تکراری کپچا',
         mobile: '09195556688',
-        email: 'other@example.ir',
+        email: 'other@iran.ir',
         password: 'NekaSecure#1405!',
         password_confirm: 'NekaSecure#1405!',
         job_title: 'انباردار',
@@ -973,8 +1017,11 @@ describe('Phase 1 Backend: Auth, OTP, Session Limits, Multi-Tenant Isolation & S
       },
     });
     expect(createLoc.statusCode).toBe(201);
-    const locId = createLoc.json<{ location: { id: string; storageClassTuga: string } }>().location
-      .id;
+    const createdLoc = createLoc.json<{
+      location: { id: string; storageClassMapna: string };
+    }>().location;
+    expect(createdLoc.storageClassMapna).toBe('C');
+    const locId = createdLoc.id;
 
     const dupLoc = await app.inject({
       method: 'POST',

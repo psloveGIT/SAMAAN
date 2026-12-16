@@ -154,7 +154,6 @@ export const locations = pgTable(
     codeNorm: text('code_norm').notNull(),
     levelLabel: text('level_label'),
     storageClassMapna: text('storage_class_mapna').notNull(),
-    storageClassTuga: text('storage_class_tuga').notNull(),
     capacityNotes: text('capacity_notes'),
     active: boolean('active').default(true).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),

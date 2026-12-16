@@ -1,15 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { isStorageClassMismatch, mapnaToTuga, tugaToMapna } from './storageClass.js';
+import {
+  isStorageClassMismatch,
+  MapnaStorageClassSchema,
+  STORAGE_CLASS_LABELS,
+} from './storageClass.js';
 
-describe('MAPNA ⇄ TUGA storage class translator', () => {
-  it('maps bidirectionally between MAPNA classes and TUGA levels', () => {
-    expect(mapnaToTuga('A')).toBe('Level_D');
-    expect(mapnaToTuga('B')).toBe('Level_C');
-    expect(mapnaToTuga('C')).toBe('Level_B');
-    expect(mapnaToTuga('D')).toBe('Level_A');
-
-    expect(tugaToMapna('Level_D')).toBe('A');
-    expect(tugaToMapna('Level_A')).toBe('D');
+describe('MAPNA MD1 storage classes', () => {
+  it('validates canonical MAPNA A-D classes with bilingual labels', () => {
+    for (const cls of ['A', 'B', 'C', 'D'] as const) {
+      expect(MapnaStorageClassSchema.parse(cls)).toBe(cls);
+      expect(STORAGE_CLASS_LABELS[cls].fa).toContain(`کلاس ${cls}`);
+      expect(STORAGE_CLASS_LABELS[cls].en).toContain(`Class ${cls}`);
+    }
+    expect(MapnaStorageClassSchema.safeParse('Level_A').success).toBe(false);
+    expect(MapnaStorageClassSchema.safeParse('E').success).toBe(false);
   });
 
   it('detects insufficient storage protection mismatches', () => {

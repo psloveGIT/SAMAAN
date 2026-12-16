@@ -4,6 +4,7 @@ export interface StatusBadgeProps {
   tone: StatusTone;
   label: string;
   sensitive?: boolean;
+  showDot?: boolean;
   className?: string;
 }
 
@@ -34,13 +35,21 @@ const TONE_CLASSES: Record<StatusTone, { wrap: string; dot: string }> = {
   },
 };
 
-export function StatusBadge({ tone, label, sensitive = false, className = '' }: StatusBadgeProps) {
+export function StatusBadge({
+  tone,
+  label,
+  sensitive = false,
+  showDot = true,
+  className = '',
+}: StatusBadgeProps) {
   const styles = TONE_CLASSES[tone];
   return (
     <span
       className={`samaan-status-badge inline-flex items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-full border px-2.5 py-0.5 text-xs font-semibold ${styles.wrap} ${className}`.trim()}
     >
-      <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${styles.dot}`} aria-hidden="true" />
+      {showDot ? (
+        <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${styles.dot}`} aria-hidden="true" />
+      ) : null}
       <span
         data-sensitive={sensitive ? 'true' : undefined}
         className={sensitive ? 'privacy-sensitive' : undefined}

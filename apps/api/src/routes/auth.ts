@@ -4,8 +4,10 @@ import {
   decideSessionAdmission,
   effectiveSessionLimit,
   evaluatePasswordStrength,
+  isAllowedEmailDomain,
   isDisposableEmail,
   isTrustedEmail,
+  isValidStrictEmail,
   LoginSchema,
   normalizeIranMobile,
   normalizeOtpCode,
@@ -28,6 +30,7 @@ import { and, desc, eq, gt, isNull, ne, or } from 'drizzle-orm';
 import type { FastifyInstance, FastifyReply } from 'fastify';
 import { extractRequestMeta, recordAuthAudit, serializeUser, type UserRow } from '../auth/audit.js';
 import {
+  type AuthenticatedContext,
   CSRF_COOKIE_NAME,
   getAuthContext,
   SESSION_COOKIE_NAME,
@@ -41,6 +44,7 @@ import {
   serializeCookie,
   timingSafeEqualHex,
 } from '../auth/crypto.js';
+import { hasValidEmailMxRecord } from '../auth/emailMx.js';
 import type { PasswordHasher } from '../auth/password.js';
 import type { SlidingWindowRateLimiter } from '../auth/rateLimit.js';
 import type { ApiConfig } from '../config.js';
@@ -337,15 +341,26 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
       }
     }
 
-    // Check disposable email early for explicit error code
+    // Check email format & disposable email early for explicit error codes
     const rawBody = request.body as Record<string, unknown> | null;
-    if (rawBody && typeof rawBody.email === 'string' && isDisposableEmail(rawBody.email)) {
-      return sendApiError(
-        reply,
-        400,
-        'DISPOSABLE_EMAIL_REJECTED',
-        'استفاده از ایمیل‌های موقت و یک‌بارمصرف مجاز نیست.',
-      );
+    if (rawBody && typeof rawBody.email === 'string' && rawBody.email.trim().length > 0) {
+      const rawEmail = rawBody.email.trim();
+      if (!isValidStrictEmail(rawEmail)) {
+        return sendApiError(
+          reply,
+          400,
+          'INVALID_EMAIL_FORMAT',
+          'فرمت نشانی ایمیل معتبر نیست. فقط حروف و اعداد انگلیسی مجاز است.',
+        );
+      }
+      if (isDisposableEmail(rawEmail)) {
+        return sendApiError(
+          reply,
+          400,
+          'DISPOSABLE_EMAIL_REJECTED',
+          'استفاده از ایمیل‌های موقت و یک‌بارمصرف مجاز نیست.',
+        );
+      }
     }
 
     const parsed = RegisterApiRequestSchema.safeParse(request.body);
@@ -481,6 +496,29 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
         'EMAIL_REQUIRED_FOR_OTP',
         'برای دریافت کد تأیید ایمیل، وارد کردن نشانی ایمیل الزامی است.',
       );
+    }
+
+    // Enforce locked owner email domain allowlist (corporate + trusted providers + project trusted domains)
+    if (input.email) {
+      if (!isAllowedEmailDomain(input.email, projectRow.trustedEmailDomains)) {
+        return sendApiError(
+          reply,
+          400,
+          'EMAIL_DOMAIN_NOT_ALLOWED',
+          'فقط ایمیل سازمانی (@mapnagroup.com) یا ارائه‌دهندگان معتبر ایمیل (مانند Gmail، Yahoo، Outlook، iCloud) مجاز است.',
+        );
+      }
+      const mxOk = await hasValidEmailMxRecord(input.email, {
+        enabled: config.authCheckEmailMx,
+      });
+      if (!mxOk) {
+        return sendApiError(
+          reply,
+          400,
+          'EMAIL_DOMAIN_NO_MX',
+          'دامنه ایمیل واردشده قابلیت دریافت ایمیل ندارد.',
+        );
+      }
     }
 
     // Uniqueness checks
@@ -1209,76 +1247,97 @@ export function registerAuthRoutes(app: FastifyInstance, deps: AuthRoutesDeps): 
     },
   );
 
+  async function buildMePayload(auth: AuthenticatedContext) {
+    const now = new Date();
+
+    const allMemberships = await db.orm
+      .select({
+        id: projectMemberships.id,
+        project_id: projectMemberships.projectId,
+        project_code: projects.code,
+        project_name_fa: projects.nameFa,
+        project_name_en: projects.nameEn,
+        role: projectMemberships.role,
+        status: projectMemberships.status,
+        expires_at: projectMemberships.expiresAt,
+      })
+      .from(projectMemberships)
+      .innerJoin(projects, eq(projectMemberships.projectId, projects.id))
+      .where(and(eq(projectMemberships.userId, auth.user.id), isNull(projects.deletedAt)));
+
+    const deviceRows = await db.orm
+      .select()
+      .from(devices)
+      .where(
+        and(
+          eq(devices.userId, auth.user.id),
+          or(
+            eq(devices.deviceId, auth.session.deviceId),
+            eq(devices.deviceId, DEV_FALLBACK_DEVICE_ID),
+          ),
+          isNull(devices.revokedAt),
+        ),
+      );
+    const deviceRow =
+      deviceRows.find((d) => d.deviceId === auth.session.deviceId) ??
+      deviceRows.find((d) => d.deviceId === DEV_FALLBACK_DEVICE_ID);
+
+    const passkeyRows = await db.orm
+      .select({ id: webauthnCredentials.id })
+      .from(webauthnCredentials)
+      .where(
+        and(eq(webauthnCredentials.userId, auth.user.id), isNull(webauthnCredentials.revokedAt)),
+      );
+
+    return {
+      user: serializeUser(auth.user),
+      pending_approval: auth.user.status === 'pending_approval',
+      session: {
+        id: auth.session.id,
+        device_id: auth.session.deviceId,
+        device_label: auth.session.deviceLabel ?? null,
+        active_project_id: auth.user.status === 'active' ? auth.session.activeProjectId : null,
+        expires_at: auth.session.expiresAt.toISOString(),
+        last_seen_at: auth.session.lastSeenAt.toISOString(),
+      },
+      quick_unlock: {
+        pin_configured: Boolean(
+          deviceRow?.pinHash && deviceRow.pinExpiresAt && deviceRow.pinExpiresAt > now,
+        ),
+        pin_expires_at: deviceRow?.pinExpiresAt ? deviceRow.pinExpiresAt.toISOString() : null,
+        passkey_count: passkeyRows.length,
+      },
+      memberships: allMemberships.map((m) => ({
+        ...m,
+        expires_at: m.expires_at ? m.expires_at.toISOString() : null,
+      })),
+    };
+  }
+
+  // 8b. Silent 200-OK session probe used on initial web boot (avoids 401 console error when logged out)
+  app.get('/api/v1/auth/session', async (request, reply) => {
+    const auth = await guards.tryResolveAuth(request);
+    if (!auth) {
+      return reply.status(200).send({
+        authenticated: false,
+        user: null,
+        pending_approval: false,
+        session: null,
+        quick_unlock: { pin_configured: false, pin_expires_at: null, passkey_count: 0 },
+        memberships: [],
+      });
+    }
+    const payload = await buildMePayload(auth);
+    return reply.status(200).send({ authenticated: true, ...payload });
+  });
+
   // 9. Current authenticated profile (/api/v1/me — safe for pending users too, zero operational data)
   app.get(
     '/api/v1/me',
     { preHandler: guards.requireAuth({ allowPending: true }) },
     async (request, reply) => {
-      const auth = getAuthContext(request);
-      const now = new Date();
-
-      const allMemberships = await db.orm
-        .select({
-          id: projectMemberships.id,
-          project_id: projectMemberships.projectId,
-          project_code: projects.code,
-          project_name_fa: projects.nameFa,
-          project_name_en: projects.nameEn,
-          role: projectMemberships.role,
-          status: projectMemberships.status,
-          expires_at: projectMemberships.expiresAt,
-        })
-        .from(projectMemberships)
-        .innerJoin(projects, eq(projectMemberships.projectId, projects.id))
-        .where(and(eq(projectMemberships.userId, auth.user.id), isNull(projects.deletedAt)));
-
-      const deviceRows = await db.orm
-        .select()
-        .from(devices)
-        .where(
-          and(
-            eq(devices.userId, auth.user.id),
-            or(
-              eq(devices.deviceId, auth.session.deviceId),
-              eq(devices.deviceId, DEV_FALLBACK_DEVICE_ID),
-            ),
-            isNull(devices.revokedAt),
-          ),
-        );
-      const deviceRow =
-        deviceRows.find((d) => d.deviceId === auth.session.deviceId) ??
-        deviceRows.find((d) => d.deviceId === DEV_FALLBACK_DEVICE_ID);
-
-      const passkeyRows = await db.orm
-        .select({ id: webauthnCredentials.id })
-        .from(webauthnCredentials)
-        .where(
-          and(eq(webauthnCredentials.userId, auth.user.id), isNull(webauthnCredentials.revokedAt)),
-        );
-
-      return reply.status(200).send({
-        user: serializeUser(auth.user),
-        pending_approval: auth.user.status === 'pending_approval',
-        session: {
-          id: auth.session.id,
-          device_id: auth.session.deviceId,
-          device_label: auth.session.deviceLabel ?? null,
-          active_project_id: auth.user.status === 'active' ? auth.session.activeProjectId : null,
-          expires_at: auth.session.expiresAt.toISOString(),
-          last_seen_at: auth.session.lastSeenAt.toISOString(),
-        },
-        quick_unlock: {
-          pin_configured: Boolean(
-            deviceRow?.pinHash && deviceRow.pinExpiresAt && deviceRow.pinExpiresAt > now,
-          ),
-          pin_expires_at: deviceRow?.pinExpiresAt ? deviceRow.pinExpiresAt.toISOString() : null,
-          passkey_count: passkeyRows.length,
-        },
-        memberships: allMemberships.map((m) => ({
-          ...m,
-          expires_at: m.expires_at ? m.expires_at.toISOString() : null,
-        })),
-      });
+      const payload = await buildMePayload(getAuthContext(request));
+      return reply.status(200).send(payload);
     },
   );
 

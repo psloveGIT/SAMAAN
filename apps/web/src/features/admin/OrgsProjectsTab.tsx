@@ -1,22 +1,11 @@
 import {
   type MapnaStorageClass,
-  mapnaToTuga,
   type ProjectStatus,
   type RegistrationMode,
   STORAGE_CLASS_LABELS,
   type WarehouseType,
 } from '@samaan/shared';
-import {
-  AlertCircle,
-  ArrowLeftRight,
-  Building2,
-  Factory,
-  MapPin,
-  Pencil,
-  Plus,
-  Trash2,
-  Warehouse,
-} from 'lucide-react';
+import { AlertCircle, Building2, Factory, Pencil, Plus, Trash2, Warehouse } from 'lucide-react';
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -564,7 +553,7 @@ export function OrgsProjectsTab() {
               <span>{t('admin.orgs.orgsTitle')}</span>
             </h3>
             <AppButton
-              variant="secondary"
+              variant="primary"
               size="sm"
               data-testid="new-org-btn"
               onClick={openCreateOrgModal}
@@ -713,11 +702,11 @@ export function OrgsProjectsTab() {
                 <AppButton
                   type="submit"
                   variant="primary"
-                  size="md"
+                  size="sm"
                   disabled={unitSubmitting}
                   data-testid="add-unit-submit"
-                  className="w-full whitespace-nowrap"
-                  icon={<Plus className="h-4 w-4" aria-hidden="true" />}
+                  className="min-h-[var(--control-h)] w-full whitespace-nowrap"
+                  icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
                 >
                   {t('admin.orgs.addUnitBtn')}
                 </AppButton>
@@ -784,8 +773,8 @@ export function OrgsProjectsTab() {
               </h3>
               <div className="flex flex-wrap items-center gap-1.5">
                 <AppButton
-                  variant="secondary"
-                  size="xs"
+                  variant="primary"
+                  size="sm"
                   data-testid="add-warehouse-btn"
                   onClick={openCreateWarehouseModal}
                   icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
@@ -793,12 +782,12 @@ export function OrgsProjectsTab() {
                   {t('admin.orgs.addWarehouseBtn')}
                 </AppButton>
                 <AppButton
-                  variant="secondary"
-                  size="xs"
+                  variant="primary"
+                  size="sm"
                   data-testid="add-location-btn"
                   disabled={warehouses.length === 0}
                   onClick={openCreateLocationModal}
-                  icon={<MapPin className="h-3.5 w-3.5" aria-hidden="true" />}
+                  icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
                 >
                   {t('admin.orgs.addLocationBtn')}
                 </AppButton>
@@ -817,37 +806,44 @@ export function OrgsProjectsTab() {
               </div>
             ) : (
               <>
-                <div className="flex flex-wrap gap-2" data-testid="project-warehouses-list">
+                <div
+                  className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                  data-testid="project-warehouses-list"
+                >
                   {warehouses.map((w) => (
                     <div
                       key={w.id}
                       data-testid={`warehouse-chip-${w.code}`}
-                      className="surface-inset inline-flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                      className="surface-inset flex min-w-0 items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs"
                     >
-                      <CodePill code={w.code} tone="accent" />
-                      <span className="font-semibold text-fg">
-                        {stripRedundantCodeSuffix(lang === 'fa' ? w.name_fa : w.name_en, w.code)}
-                      </span>
-                      <button
-                        type="button"
-                        data-testid={`edit-warehouse-btn-${w.code}`}
-                        onClick={() => openEditWarehouseModal(w)}
-                        aria-label={`${t('common.edit')} ${w.code}`}
-                        title={t('common.edit')}
-                        className="cursor-pointer text-muted transition-colors hover:text-accent"
-                      >
-                        <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`delete-warehouse-btn-${w.code}`}
-                        onClick={() => void handleDeleteWarehouse(w.id)}
-                        aria-label={`${t('common.delete')} ${w.code}`}
-                        title={t('common.delete')}
-                        className="cursor-pointer text-muted transition-colors hover:text-danger"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                      </button>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <CodePill code={w.code} tone="accent" />
+                        <span className="truncate font-semibold text-fg">
+                          {stripRedundantCodeSuffix(lang === 'fa' ? w.name_fa : w.name_en, w.code)}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid={`edit-warehouse-btn-${w.code}`}
+                          onClick={() => openEditWarehouseModal(w)}
+                          aria-label={`${t('common.edit')} ${w.code}`}
+                          title={t('common.edit')}
+                          className="cursor-pointer text-muted transition-colors hover:text-accent"
+                        >
+                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          data-testid={`delete-warehouse-btn-${w.code}`}
+                          onClick={() => void handleDeleteWarehouse(w.id)}
+                          aria-label={`${t('common.delete')} ${w.code}`}
+                          title={t('common.delete')}
+                          className="cursor-pointer text-muted transition-colors hover:text-danger"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -869,9 +865,13 @@ export function OrgsProjectsTab() {
                           <span className="text-muted">{loc.level_label}</span>
                         </div>
                         <div className="inline-flex items-center gap-1.5">
-                          <CodePill code={`MAPNA ${loc.storage_class_mapna}`} />
-                          <ArrowLeftRight className="h-3.5 w-3.5 text-muted" aria-hidden="true" />
-                          <CodePill code={loc.storage_class_tuga} tone="accent" />
+                          {lang === 'fa' ? (
+                            <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-[rgb(var(--halo-1-rgb)/0.4)] bg-[rgb(var(--halo-1-rgb)/0.12)] px-2 py-0.5 text-[11px] font-semibold text-accent">
+                              {STORAGE_CLASS_LABELS[loc.storage_class_mapna].fa}
+                            </span>
+                          ) : (
+                            <CodePill code={`MAPNA ${loc.storage_class_mapna}`} tone="accent" />
+                          )}
                           <button
                             type="button"
                             data-testid={`edit-location-btn-${loc.code}`}
@@ -1385,29 +1385,19 @@ export function OrgsProjectsTab() {
             />
           </FormField>
           <FormField label={t('admin.orgs.locationMapnaClass')} htmlFor="loc-class-select">
-            <div className="flex flex-col gap-2">
-              <select
-                id="loc-class-select"
-                data-testid="loc-class-select"
-                value={locMapnaClass}
-                onChange={(e) => setLocMapnaClass(e.target.value as MapnaStorageClass)}
-                className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-3 py-1.5 text-sm text-fg"
-              >
-                {MAPNA_CLASSES.map((cls) => (
-                  <option key={cls} value={cls} className="bg-surface text-fg">
-                    {STORAGE_CLASS_LABELS[cls][lang]}
-                  </option>
-                ))}
-              </select>
-              <div className="flex items-center justify-between text-xs text-muted">
-                <span>{t('admin.orgs.locationTugaPreview')}</span>
-                <span className="inline-flex items-center gap-1.5">
-                  <CodePill code={`MAPNA ${locMapnaClass}`} />
-                  <ArrowLeftRight className="h-3.5 w-3.5" aria-hidden="true" />
-                  <CodePill code={mapnaToTuga(locMapnaClass)} tone="accent" />
-                </span>
-              </div>
-            </div>
+            <select
+              id="loc-class-select"
+              data-testid="loc-class-select"
+              value={locMapnaClass}
+              onChange={(e) => setLocMapnaClass(e.target.value as MapnaStorageClass)}
+              className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-3 py-1.5 text-sm text-fg"
+            >
+              {MAPNA_CLASSES.map((cls) => (
+                <option key={cls} value={cls} className="bg-surface text-fg">
+                  {STORAGE_CLASS_LABELS[cls][lang]}
+                </option>
+              ))}
+            </select>
           </FormField>
           <FormField label={t('admin.orgs.locationNotes')} htmlFor="loc-notes-input">
             <TextInput

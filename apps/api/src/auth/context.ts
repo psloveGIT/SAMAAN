@@ -107,6 +107,7 @@ function parseProjectOverrides(
 }
 
 export interface SecurityGuards {
+  tryResolveAuth: (request: FastifyRequest) => Promise<AuthenticatedContext | null>;
   requireAuth: (opts?: {
     allowPending?: boolean;
   }) => (request: FastifyRequest, reply: FastifyReply) => Promise<void>;
@@ -120,6 +121,60 @@ export interface SecurityGuards {
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 export function createSecurityGuards(db: DbHandle, config: ApiConfig): SecurityGuards {
+  const tryResolveAuth: SecurityGuards['tryResolveAuth'] = async (request) => {
+    const extracted = extractSessionToken(request);
+    if (!extracted) return null;
+
+    const tokenHash = hmacSha256Hex(config.authSecret, extracted.token);
+    const now = new Date();
+
+    const [sessionRow] = await db.orm
+      .select()
+      .from(sessions)
+      .where(
+        and(
+          eq(sessions.tokenHash, tokenHash),
+          isNull(sessions.revokedAt),
+          gt(sessions.expiresAt, now),
+        ),
+      )
+      .limit(1);
+
+    if (!sessionRow) return null;
+
+    const [userRow] = await db.orm
+      .select()
+      .from(users)
+      .where(eq(users.id, sessionRow.userId))
+      .limit(1);
+
+    if (
+      !userRow ||
+      userRow.deactivatedAt !== null ||
+      userRow.status === 'suspended' ||
+      userRow.status === 'rejected'
+    ) {
+      return null;
+    }
+
+    const activeMemberships = await db.orm
+      .select()
+      .from(projectMemberships)
+      .where(
+        and(
+          eq(projectMemberships.userId, userRow.id),
+          eq(projectMemberships.status, 'active'),
+          or(isNull(projectMemberships.expiresAt), gt(projectMemberships.expiresAt, now)),
+        ),
+      );
+
+    return {
+      user: userRow,
+      session: sessionRow,
+      authSource: extracted.source,
+      memberships: activeMemberships,
+    };
+  };
   const requireAuth: SecurityGuards['requireAuth'] =
     (opts = {}) =>
     async (request, reply) => {
@@ -370,6 +425,7 @@ export function createSecurityGuards(db: DbHandle, config: ApiConfig): SecurityG
     };
 
   return {
+    tryResolveAuth,
     requireAuth,
     requireOwner,
     requireProjectAccess,

@@ -32,7 +32,7 @@
 
 - **Unidentified Returns Triage Queue:** Stage abandoned contractor returns from site before issuing formal `SMR` or `FQP02/03-03`.
 - **Protective Tarpaulin & Cover Pool (`5-state lifecycle`):** Track tarpaulins (In-Store → Assigned to Package → Torn/Needs Repair → Retired) so expensive covers don't vanish in the yard.
-- **Climate & Humidity QA Logbook:** Separate daily 10-second logbooks for **Paint Room**, **Instrumentation Room**, and **Electrode Room** with automatic monthly QA printable charts & high-humidity alerts (>40% Tuga / >60% general).
+- **Climate & Humidity QA Logbook:** Separate daily 10-second logbooks for **Paint Room**, **Instrumentation Room**, and **Electrode Room** with automatic monthly QA printable charts & high-humidity alerts (>40% sensitive Class D / >60% general).
 - **Equipment Preservation Cards & Warehouse Facility Maintenance Log.**
 - **Master Pallet Consolidation:** Group loose small boxes onto one mother pallet under a single operational QR code.
 - **Heavy-Lift & Rigging Quick-Card** (lifting points photo, center of gravity, crane capacity needed) + **Outbound Packing List Generator** (for off-site repair or inter-plant transfers).

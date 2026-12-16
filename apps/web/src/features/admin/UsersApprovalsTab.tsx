@@ -333,16 +333,17 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'projects',
         header: t('admin.users.colProjects'),
-        widthPx: 162,
+        widthPx: 172,
         cell: (u) => (
           <div className="flex flex-wrap items-center gap-1">
             {u.memberships.map((m) => (
               <span
                 key={m.id}
-                className="surface-inset inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-fg"
+                title={t(`roles.${m.role}`)}
+                className="surface-inset inline-flex max-w-full items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[11px] font-semibold text-fg"
               >
                 <CodePill code={m.project_code} className="px-1 py-0 text-[10px]" />
-                <span className="truncate">{t(`roles.${m.role}`)}</span>
+                <span>{t(`rolesShort.${m.role}`, { defaultValue: t(`roles.${m.role}`) })}</span>
               </span>
             ))}
           </div>

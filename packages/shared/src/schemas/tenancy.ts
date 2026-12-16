@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { UuidSchema } from '../ids.js';
-import { MapnaStorageClassSchema, mapnaToTuga, TugaStorageLevelSchema } from '../storageClass.js';
+import { MapnaStorageClassSchema } from '../storageClass.js';
 import { DEFAULT_TRUSTED_EMAIL_DOMAINS } from '../validators.js';
 
 export const IsoDateSchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, 'Expected YYYY-MM-DD');
@@ -110,7 +110,6 @@ export const LocationSchema = ProjectScopedFieldsSchema.extend({
   code_norm: z.string().min(1).max(64),
   level_label: z.string().max(64).nullable().optional(),
   storage_class_mapna: MapnaStorageClassSchema,
-  storage_class_tuga: TugaStorageLevelSchema,
   capacity_notes: z.string().max(500).nullable().optional(),
   active: z.boolean().default(true),
 });
@@ -244,21 +243,15 @@ export type CreateWarehouseInput = z.infer<typeof CreateWarehouseInputSchema>;
 export const UpdateWarehouseInputSchema = CreateWarehouseInputSchema.partial();
 export type UpdateWarehouseInput = z.infer<typeof UpdateWarehouseInputSchema>;
 
-export const CreateLocationInputSchema = z
-  .object({
-    warehouse_id: UuidSchema,
-    parent_id: UuidSchema.nullable().optional(),
-    code: z.string().trim().min(1).max(64),
-    level_label: z.string().trim().max(64).nullable().optional(),
-    storage_class_mapna: MapnaStorageClassSchema,
-    storage_class_tuga: TugaStorageLevelSchema.optional(),
-    capacity_notes: z.string().trim().max(500).nullable().optional(),
-    active: z.boolean().default(true),
-  })
-  .transform((data) => ({
-    ...data,
-    storage_class_tuga: data.storage_class_tuga ?? mapnaToTuga(data.storage_class_mapna),
-  }));
+export const CreateLocationInputSchema = z.object({
+  warehouse_id: UuidSchema,
+  parent_id: UuidSchema.nullable().optional(),
+  code: z.string().trim().min(1).max(64),
+  level_label: z.string().trim().max(64).nullable().optional(),
+  storage_class_mapna: MapnaStorageClassSchema,
+  capacity_notes: z.string().trim().max(500).nullable().optional(),
+  active: z.boolean().default(true),
+});
 export type CreateLocationInput = z.infer<typeof CreateLocationInputSchema>;
 
 export const UpdateLocationInputSchema = z.object({
@@ -267,7 +260,6 @@ export const UpdateLocationInputSchema = z.object({
   code: z.string().trim().min(1).max(64).optional(),
   level_label: z.string().trim().max(64).nullable().optional(),
   storage_class_mapna: MapnaStorageClassSchema.optional(),
-  storage_class_tuga: TugaStorageLevelSchema.optional(),
   capacity_notes: z.string().trim().max(500).nullable().optional(),
   active: z.boolean().optional(),
 });

@@ -1,4 +1,12 @@
-import { isValidStrictEmail, type SessionLimitReachedDetails, type ThemeKey } from '@samaan/shared';
+import {
+  containsNonDigitNonAscii,
+  detectEmailDomainTypo,
+  isAllowedEmailDomain,
+  isDisposableEmail,
+  isValidStrictEmail,
+  type SessionLimitReachedDetails,
+  type ThemeKey,
+} from '@samaan/shared';
 import {
   AlertTriangle,
   Eye,
@@ -78,19 +86,42 @@ export function AuthScreen() {
     setPrefs({ theme: next, sunlight: false });
   };
 
+  const validateLoginIdentifier = (raw: string, requireNonEmpty: boolean): string | null => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return requireNonEmpty ? t('auth.validationIdentifierRequired') : null;
+    }
+    if (containsNonDigitNonAscii(trimmed)) {
+      return t('auth.loginInvalidIdentifierError');
+    }
+    if (trimmed.includes('@')) {
+      if (!isValidStrictEmail(trimmed)) {
+        return t('auth.invalidEmailError');
+      }
+      if (isDisposableEmail(trimmed)) {
+        return t('auth.disposableEmailError');
+      }
+      const typo = detectEmailDomainTypo(trimmed);
+      if (typo) {
+        return t('auth.emailTypoWarning', { suggestion: typo });
+      }
+      if (!isAllowedEmailDomain(trimmed)) {
+        return t('auth.unallowedEmailDomainError');
+      }
+    }
+    return null;
+  };
+
   const handleLogin = async (event: FormEvent) => {
     event.preventDefault();
     setErrorMsg(null);
     setIdentifierError(null);
     setPasswordError(null);
 
-    const trimmedId = identifier.trim();
+    const idErr = validateLoginIdentifier(identifier, true);
     let hasErr = false;
-    if (!trimmedId) {
-      setIdentifierError(t('auth.validationIdentifierRequired'));
-      hasErr = true;
-    } else if (trimmedId.includes('@') && !isValidStrictEmail(trimmedId)) {
-      setIdentifierError(t('auth.invalidEmailError'));
+    if (idErr) {
+      setIdentifierError(idErr);
       hasErr = true;
     }
     if (!password) {
@@ -339,8 +370,16 @@ export function AuthScreen() {
                     autoComplete="username"
                     value={identifier}
                     onChange={(e) => {
-                      setIdentifier(e.target.value);
-                      if (identifierError) setIdentifierError(null);
+                      const val = e.target.value;
+                      setIdentifier(val);
+                      if (containsNonDigitNonAscii(val)) {
+                        setIdentifierError(t('auth.loginInvalidIdentifierError'));
+                      } else if (identifierError) {
+                        setIdentifierError(null);
+                      }
+                    }}
+                    onBlur={() => {
+                      setIdentifierError(validateLoginIdentifier(identifier, false));
                     }}
                     placeholder={t('auth.identifierPlaceholder')}
                     className={`${identifier ? 'text-left' : ''} ${identifierError ? 'border-danger' : ''}`.trim()}

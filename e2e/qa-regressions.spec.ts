@@ -105,12 +105,15 @@ test('Eye-Care overlay layers above drawers, frozen table column is opaque, and 
 }) => {
   await gotoAuthenticatedDashboard(page);
 
-  // Verify frozen sticky table cell has 100% opaque background (no alpha channel)
-  const stickyBg = await page.evaluate(() => {
-    const cell = document.querySelector('tbody td.sticky');
-    return cell ? getComputedStyle(cell).backgroundColor : '';
+  // Verify frozen sticky table cell is sticky on desktop and has 100% opaque background (no alpha channel)
+  const stickyInfo = await page.evaluate(() => {
+    const cell = document.querySelector('tbody td[data-frozen="true"]');
+    if (!cell) return { position: '', bg: '' };
+    const style = getComputedStyle(cell);
+    return { position: style.position, bg: style.backgroundColor };
   });
-  expect(stickyBg).toMatch(/^rgb\(\d+, \d+, \d+\)$/);
+  expect(stickyInfo.position).toBe('sticky');
+  expect(stickyInfo.bg).toMatch(/^rgb\(\d+, \d+, \d+\)$/);
 
   // Verify Eye-Care overlay sits above Settings Drawer z-index
   await page.getByTestId('quick-settings-button').click();

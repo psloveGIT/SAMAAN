@@ -1,10 +1,10 @@
 import {
   detectEmailDomainTypo,
   evaluatePasswordStrength,
+  isAllowedEmailDomain,
   isDisposableEmail,
   isTrustedEmail,
   isValidLatinFullName,
-  isValidPersianFullName,
   isValidStrictEmail,
   normalizeIranMobile,
   SELF_REQUESTABLE_ROLES,
@@ -12,6 +12,7 @@ import {
   sanitizeIranMobileInput,
   toLatinDigits,
   toPersianDigits,
+  validatePersianFullName,
 } from '@samaan/shared';
 import {
   AlertTriangle,
@@ -35,6 +36,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import {
   AppButton,
+  AppModal,
   CodePill,
   FormField,
   GlassCard,
@@ -137,7 +139,8 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
   const [inviteCode, setInviteCode] = useState('');
   const [requestedRole, setRequestedRole] = useState<SelfRequestableRole>('specialist');
   const [captchaAnswer, setCaptchaAnswer] = useState('');
-  const [terms, setTerms] = useState(true);
+  const [terms, setTerms] = useState(false);
+  const [termsModalOpen, setTermsModalOpen] = useState(false);
 
   // Step 2 OTP state
   const [otpTarget, setOtpTarget] = useState('');
@@ -201,13 +204,26 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
     trimmedEmail.length > 3 && !emailInvalidFormat && !emailDisposable
       ? detectEmailDomainTypo(trimmedEmail)
       : null;
+  const emailUnallowedDomain =
+    trimmedEmail.length > 3 &&
+    !emailInvalidFormat &&
+    !emailDisposable &&
+    !emailTypoSuggestion &&
+    !isAllowedEmailDomain(trimmedEmail);
   const emailMapnaTrusted =
     trimmedEmail.length > 3 &&
     !emailInvalidFormat &&
     !emailDisposable &&
+    !emailTypoSuggestion &&
     isTrustedEmail(trimmedEmail);
 
-  const nameFaLiveInvalid = fullNameFa.trim().length > 0 && !isValidPersianFullName(fullNameFa);
+  const nameFaStatus = validatePersianFullName(fullNameFa);
+  const nameFaLiveError =
+    nameFaStatus === 'invalid_chars'
+      ? t('auth.validationFullNamePersianOnly')
+      : nameFaStatus === 'too_short'
+        ? t('auth.validationFullNameTooShort')
+        : undefined;
   const nameEnLiveInvalid = fullNameEn.trim().length > 0 && !isValidLatinFullName(fullNameEn);
 
   const strength = evaluatePasswordStrength(password, {
@@ -233,8 +249,11 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
   const validateAllFields = (): RegisterFieldErrors => {
     const errs: RegisterFieldErrors = {};
 
-    if (!fullNameFa.trim() || !isValidPersianFullName(fullNameFa)) {
+    const faCheck = validatePersianFullName(fullNameFa);
+    if (faCheck === 'empty' || faCheck === 'invalid_chars') {
       errs.fullNameFa = t('auth.validationFullNamePersianOnly');
+    } else if (faCheck === 'too_short') {
+      errs.fullNameFa = t('auth.validationFullNameTooShort');
     }
     if (fullNameEn.trim() && !isValidLatinFullName(fullNameEn)) {
       errs.fullNameEn = t('auth.validationFullNameEnLatinOnly');
@@ -247,6 +266,12 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
         errs.email = t('auth.invalidEmailError');
       } else if (isDisposableEmail(trimmedEmail)) {
         errs.email = t('auth.disposableEmailError');
+      } else if (detectEmailDomainTypo(trimmedEmail)) {
+        errs.email = t('auth.emailTypoWarning', {
+          suggestion: detectEmailDomainTypo(trimmedEmail) ?? '',
+        });
+      } else if (!isAllowedEmailDomain(trimmedEmail)) {
+        errs.email = t('auth.unallowedEmailDomainError');
       }
     }
     if (password.length < 10) {
@@ -282,6 +307,10 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
     const mapped: RegisterFieldErrors = {};
     if (err.code === 'DISPOSABLE_EMAIL_REJECTED') {
       mapped.email = t('auth.disposableEmailError');
+    } else if (err.code === 'EMAIL_DOMAIN_NOT_ALLOWED' || err.code === 'EMAIL_DOMAIN_NO_MX') {
+      mapped.email = t('auth.unallowedEmailDomainError');
+    } else if (err.code === 'INVALID_EMAIL_FORMAT') {
+      mapped.email = t('auth.invalidEmailError');
     } else if (err.code === 'EMAIL_ALREADY_EXISTS' || err.code === 'DUPLICATE_EMAIL') {
       mapped.email = err.message;
     } else if (err.code === 'MOBILE_ALREADY_EXISTS' || err.code === 'DUPLICATE_MOBILE') {
@@ -579,9 +608,7 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
     );
   }
 
-  const nameFaError =
-    fieldErrors.fullNameFa ??
-    (nameFaLiveInvalid ? t('auth.validationFullNamePersianOnly') : undefined);
+  const nameFaError = fieldErrors.fullNameFa ?? nameFaLiveError;
   const nameEnError =
     fieldErrors.fullNameEn ??
     (nameEnLiveInvalid ? t('auth.validationFullNameEnLatinOnly') : undefined);
@@ -594,7 +621,9 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
       ? t('auth.invalidEmailError')
       : emailDisposable
         ? t('auth.disposableEmailError')
-        : undefined);
+        : emailUnallowedDomain
+          ? t('auth.unallowedEmailDomainError')
+          : undefined);
   const emailErrorTestId = emailDisposable
     ? 'disposable-email-error'
     : emailError
@@ -992,19 +1021,39 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
       </div>
 
       <div className="flex flex-col gap-1">
-        <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-fg">
+        <div className="flex items-start gap-2 text-xs font-medium text-fg">
           <input
             id="reg-terms"
+            data-testid="reg-terms"
             type="checkbox"
             checked={terms}
             onChange={(e) => {
               setTerms(e.target.checked);
               clearFieldError('terms');
             }}
-            className="samaan-checkbox"
+            className="samaan-checkbox mt-0.5 shrink-0"
           />
-          <span>{t('auth.termsLabel')}</span>
-        </label>
+          <span className="leading-relaxed">
+            {t('auth.termsPrefix') ? (
+              <label htmlFor="reg-terms" className="cursor-pointer">
+                {t('auth.termsPrefix')}
+              </label>
+            ) : null}
+            <button
+              type="button"
+              data-testid="open-terms-modal-btn"
+              onClick={() => setTermsModalOpen(true)}
+              className="cursor-pointer font-bold text-accent underline underline-offset-4 hover:opacity-85"
+            >
+              {t('auth.termsLinkText')}
+            </button>
+            {t('auth.termsSuffix') ? (
+              <label htmlFor="reg-terms" className="cursor-pointer">
+                {t('auth.termsSuffix')}
+              </label>
+            ) : null}
+          </span>
+        </div>
         {fieldErrors.terms ? (
           <p role="alert" data-testid="reg-terms-error" className="text-xs font-medium text-danger">
             {fieldErrors.terms}
@@ -1032,6 +1081,49 @@ export function RegisterFlow({ onBackToLogin }: RegisterFlowProps) {
       >
         {submitting ? t('auth.registering') : t('auth.registerSubmit')}
       </AppButton>
+
+      <AppModal
+        open={termsModalOpen}
+        onClose={() => setTermsModalOpen(false)}
+        title={t('auth.termsModalTitle')}
+        subtitle={t('auth.termsModalSubtitle')}
+        size="md"
+        testId="terms-policy-modal"
+        footer={
+          <>
+            <AppButton variant="secondary" size="md" onClick={() => setTermsModalOpen(false)}>
+              {t('common.close')}
+            </AppButton>
+            <AppButton
+              variant="primary"
+              size="md"
+              data-testid="accept-terms-btn"
+              onClick={() => {
+                setTerms(true);
+                clearFieldError('terms');
+                setTermsModalOpen(false);
+              }}
+              icon={<ShieldCheck className="h-4 w-4" aria-hidden="true" />}
+            >
+              {t('auth.termsAcceptButton')}
+            </AppButton>
+          </>
+        }
+      >
+        <ol className="flex flex-col gap-2.5 text-xs leading-relaxed text-fg">
+          {(t('auth.termsPoints', { returnObjects: true }) as string[]).map((point, idx) => (
+            <li
+              key={point.slice(0, 24)}
+              className="surface-inset flex items-start gap-2.5 rounded-xl p-3"
+            >
+              <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[rgb(var(--halo-1-rgb)/0.18)] text-[11px] font-extrabold tabular-nums text-accent">
+                {num(idx + 1)}
+              </span>
+              <span>{point}</span>
+            </li>
+          ))}
+        </ol>
+      </AppModal>
     </form>
   );
 }

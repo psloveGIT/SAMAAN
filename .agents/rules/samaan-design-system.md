@@ -25,3 +25,8 @@ Every UI view, modal, drawer, card, and table across Phases 0–8 MUST obey thes
    - Apply `backdrop-filter` ONLY on top-level containers (top bar, sidebar, KPI cards, table container, modals) — never nest multiple blurred elements.
    - `AppModal` MUST use a 3-part flex container (`max-h-[90vh] flex flex-col overflow-hidden`): fixed header + `flex-1 overflow-y-auto` scrollable body + fixed footer.
    - Mobile drawer (`< lg`) MUST ignore desktop collapsed sidebar state and always render full expanded labels.
+5. **Unified Button Hierarchy Law (`AppButton`):**
+   - Sibling actions across Auth, Dashboard, TopBar, Modals, Drawers, and Admin Console tabs MUST follow one consistent visual hierarchy (never mix `primary` and `secondary` on sibling creation buttons):
+     - **`primary`:** Form submission & entity creation (`+ جدید` / `+ افزودن` with consistent `Plus` icon, `ذخیره`, `ورود`, `تأیید`).
+     - **`secondary`:** Navigation & utility actions (`انصراف`, `کپی ایمن برای اکسل`, `بازگشت`, `بروزرسانی`, `مدیریت`, preview triggers).
+     - **`danger`:** Destructive or revoking actions (`خروج`, `ابطال`, `حذف`, `رد`).

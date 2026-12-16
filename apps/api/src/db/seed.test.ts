@@ -60,7 +60,6 @@ describe('Idempotent Dev Seed & Owner CLI (live PGlite)', () => {
     expect(locRows.length).toBeGreaterThanOrEqual(6);
     const crLoc = locRows.find((l) => l.code === 'CR-01');
     expect(crLoc?.storageClassMapna).toBe('D');
-    expect(crLoc?.storageClassTuga).toBe('Level_A');
 
     expect(userRows).toHaveLength(4);
     const owner = userRows.find((u) => u.email === DEV_SEED_ACCOUNTS.owner.email);

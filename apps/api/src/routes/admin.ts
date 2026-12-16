@@ -10,14 +10,12 @@ import {
   DeactivateUserRequestSchema,
   effectiveSessionLimit,
   type ModuleKey,
-  mapnaToTuga,
   matchesSearch,
   normalizeCode,
   ProjectAssignmentInputSchema,
   RejectUserRequestSchema,
   resolveFeatureFlags,
   STANDARD_PLANT_UNITS,
-  tugaToMapna,
   UpdateLocationInputSchema,
   UpdateMembershipRequestSchema,
   UpdateOrganizationInputSchema,
@@ -2160,7 +2158,6 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
               code: cleanCode,
               levelLabel: parsed.data.level_label ?? null,
               storageClassMapna: parsed.data.storage_class_mapna,
-              storageClassTuga: parsed.data.storage_class_tuga,
               capacityNotes: parsed.data.capacity_notes ?? null,
               active: parsed.data.active,
               deletedAt: null,
@@ -2181,7 +2178,6 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
               codeNorm,
               levelLabel: parsed.data.level_label ?? null,
               storageClassMapna: parsed.data.storage_class_mapna,
-              storageClassTuga: parsed.data.storage_class_tuga,
               capacityNotes: parsed.data.capacity_notes ?? null,
               active: parsed.data.active,
               createdAt: now,
@@ -2273,16 +2269,7 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
         }
       }
 
-      const nextMapna =
-        parsed.data.storage_class_mapna ??
-        (parsed.data.storage_class_tuga
-          ? tugaToMapna(parsed.data.storage_class_tuga)
-          : existing.storageClassMapna);
-      const nextTuga =
-        parsed.data.storage_class_tuga ??
-        (parsed.data.storage_class_mapna
-          ? mapnaToTuga(parsed.data.storage_class_mapna)
-          : existing.storageClassTuga);
+      const nextMapna = parsed.data.storage_class_mapna ?? existing.storageClassMapna;
 
       const now = new Date();
       const [updated] = await db.orm
@@ -2295,7 +2282,6 @@ export function registerAdminRoutes(app: FastifyInstance, deps: AdminRoutesDeps)
           levelLabel:
             parsed.data.level_label !== undefined ? parsed.data.level_label : existing.levelLabel,
           storageClassMapna: nextMapna,
-          storageClassTuga: nextTuga,
           capacityNotes:
             parsed.data.capacity_notes !== undefined
               ? parsed.data.capacity_notes

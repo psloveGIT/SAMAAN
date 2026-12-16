@@ -3,7 +3,6 @@ import {
   DEFAULT_TRUSTED_EMAIL_DOMAINS,
   isTrustedEmail,
   type MapnaStorageClass,
-  mapnaToTuga,
   normalizeCode,
   type PartyRole,
   resolveFeatureFlags,
@@ -56,7 +55,7 @@ export const DEV_SEED_ACCOUNTS = {
   contractor: {
     fullNameFa: 'مهدی رضایی (پیمانکار آزمایشی)',
     fullNameEn: 'Mehdi Rezaei (Demo Contractor)',
-    email: 'contractor.demo@example-contractor.ir',
+    email: 'contractor.demo@iran.ir',
     username: 'contractor.demo',
     mobile: '09120000003',
     password: 'SamaanGuest#1405',
@@ -159,9 +158,9 @@ const DEFAULT_NK_PARTIES: ReadonlyArray<{
     roles: ['consultant'],
   },
   {
-    shortCode: 'TUGA',
-    nameFa: 'شرکت مهندسی و ساخت توربین مپنا (توگا — آزمایشی)',
-    nameEn: 'MAPNA Turbine Engineering (TUGA - Synthetic)',
+    shortCode: 'MAPNA-TURBINE',
+    nameFa: 'گروه ساخت توربین مپنا (آزمایشی)',
+    nameEn: 'MAPNA Turbine Manufacturing (Synthetic)',
     roles: ['manufacturer', 'supplier'],
   },
   {
@@ -332,7 +331,7 @@ export async function seedDevDatabase(
     }
   }
 
-  // 5. Locations with dual MAPNA <-> TUGA badges
+  // 5. Locations with official MAPNA MD1 storage classes (A-D)
   for (const loc of DEFAULT_NK_LOCATIONS) {
     const warehouseId = warehouseIds[loc.warehouseCode];
     if (!warehouseId) continue;
@@ -352,7 +351,6 @@ export async function seedDevDatabase(
         codeNorm,
         levelLabel: loc.levelLabel,
         storageClassMapna: loc.mapna,
-        storageClassTuga: mapnaToTuga(loc.mapna),
         capacityNotes: loc.notes,
         active: true,
         createdAt: now,
@@ -360,6 +358,20 @@ export async function seedDevDatabase(
       });
     }
   }
+
+  // Migrate legacy TUGA synthetic party code before inserting defaults (avoids unique collision)
+  await orm
+    .update(parties)
+    .set({
+      shortCode: 'MAPNA-TURBINE',
+      shortCodeNorm: normalizeCode('MAPNA-TURBINE'),
+      nameFa: 'گروه ساخت توربین مپنا (آزمایشی)',
+      nameEn: 'MAPNA Turbine Manufacturing (Synthetic)',
+      updatedAt: now,
+    })
+    .where(
+      and(eq(parties.projectId, project.id), eq(parties.shortCodeNorm, normalizeCode('TUGA'))),
+    );
 
   // 6. Synthetic Parties
   for (const p of DEFAULT_NK_PARTIES) {
@@ -527,7 +539,7 @@ export async function seedDevDatabase(
     membershipStatus: 'pending',
   });
 
-  // Clean up any stale '(در انتظار تأیید)' suffix from earlier local dev PGlite seeds
+  // Clean up any stale '(در انتظار تأیید)' suffix and legacy seed values from earlier local PGlite DBs
   await orm
     .update(users)
     .set({
@@ -536,6 +548,20 @@ export async function seedDevDatabase(
       updatedAt: now,
     })
     .where(and(eq(users.id, pendingUserId), eq(users.fullNameFa, 'سارا محمدی (در انتظار تأیید)')));
+
+  await orm
+    .update(users)
+    .set({
+      email: DEV_SEED_ACCOUNTS.contractor.email,
+      emailNorm: DEV_SEED_ACCOUNTS.contractor.email.toLowerCase(),
+      updatedAt: now,
+    })
+    .where(
+      and(
+        eq(users.id, contractorUserId),
+        eq(users.emailNorm, 'contractor.demo@example-contractor.ir'),
+      ),
+    );
 
   // Idempotently seed default dev PIN (1234) for Super Admin on local PGlite API
   const [existingOwnerPinDevice] = await orm

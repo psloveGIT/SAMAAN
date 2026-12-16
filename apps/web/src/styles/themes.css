@@ -267,25 +267,30 @@ html[data-theme="green-orange"] {
   border: var(--border-w) solid rgb(var(--border-rgb) / calc(var(--border-alpha) * 0.95));
 }
 
-/* 100% Solid Opaque Sticky Table Surfaces (Zero text bleed-through on horizontal scroll) */
+/* 100% Solid Opaque Sticky Table Surfaces (Zero text bleed-through on horizontal scroll; desktop >= 768px only) */
 .table-header-opaque {
   background-color: rgb(var(--surface-rgb));
+  background-clip: padding-box;
 }
 
-.table-sticky-cell {
-  background-color: rgb(var(--surface-rgb));
-}
+@media (min-width: 768px) {
+  .table-sticky-cell {
+    background-color: rgb(var(--surface-rgb));
+    background-clip: padding-box;
+  }
 
-.table-sticky-cell-zebra {
-  background-color: rgb(var(--zebra-solid-rgb));
-}
+  .table-sticky-cell-zebra {
+    background-color: rgb(var(--zebra-solid-rgb));
+    background-clip: padding-box;
+  }
 
-.table-sticky-shadow {
-  box-shadow: 4px 0 10px -4px rgb(var(--shadow-rgb) / 0.18);
-}
+  .table-sticky-shadow {
+    box-shadow: 4px 0 12px -4px rgb(var(--shadow-rgb) / 0.22);
+  }
 
-html[dir="rtl"] .table-sticky-shadow {
-  box-shadow: -4px 0 10px -4px rgb(var(--shadow-rgb) / 0.18);
+  html[dir="rtl"] .table-sticky-shadow {
+    box-shadow: -4px 0 12px -4px rgb(var(--shadow-rgb) / 0.22);
+  }
 }
 
 /* Distinct Alternating Zebra Row & Crisp Excel Gridlines */

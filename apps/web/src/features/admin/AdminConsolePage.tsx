@@ -9,17 +9,28 @@ import { InvitesTab } from './InvitesTab';
 import { OrgsProjectsTab } from './OrgsProjectsTab';
 import { UsersApprovalsTab } from './UsersApprovalsTab';
 
-type AdminTabKey = 'users' | 'orgs' | 'invites' | 'audit';
+export type AdminTabKey = 'users' | 'orgs' | 'invites' | 'audit';
 
 export interface AdminConsolePageProps {
   onBackToDashboard: () => void;
+  activeTab?: AdminTabKey;
+  onTabChange?: (tab: AdminTabKey) => void;
 }
 
-export function AdminConsolePage({ onBackToDashboard }: AdminConsolePageProps) {
+export function AdminConsolePage({
+  onBackToDashboard,
+  activeTab: controlledTab,
+  onTabChange,
+}: AdminConsolePageProps) {
   const { t } = useTranslation();
   const { user, pendingUsersCount } = useAuth();
   const { num } = useFormat();
-  const [activeTab, setActiveTab] = useState<AdminTabKey>('users');
+  const [internalTab, setInternalTab] = useState<AdminTabKey>('users');
+  const activeTab = controlledTab ?? internalTab;
+  const setActiveTab = (tab: AdminTabKey) => {
+    setInternalTab(tab);
+    onTabChange?.(tab);
+  };
   const [livePendingCount, setLivePendingCount] = useState(pendingUsersCount);
 
   // Strict route-level 403 Access Denied guard for non-owners

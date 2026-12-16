@@ -6,10 +6,11 @@ import {
   effectiveSessionLimit,
   evaluatePasswordStrength,
   getEffectivePermissions,
+  isAllowedEmailDomain,
   isDisposableEmail,
   isTrustedEmail,
+  isValidStrictEmail,
   type MapnaStorageClass,
-  mapnaToTuga,
   matchesSearch,
   normalizeCode,
   normalizeDevicePin,
@@ -46,6 +47,7 @@ import {
   type QuickDemoAccountKey,
   type RegisterResponseDto,
   type SafeUserDto,
+  type SessionProbeResponseDto,
   type SessionSummaryDto,
   type TenancyContextDto,
   type UnitDto,
@@ -172,7 +174,7 @@ export const DEMO_QUICK_CREDENTIALS: Record<
     password: 'SamaanStore#1405',
   },
   viewer: {
-    identifier: 'contractor.demo@example-contractor.ir',
+    identifier: 'contractor.demo@iran.ir',
     password: 'SamaanGuest#1405',
   },
 };
@@ -263,7 +265,6 @@ function createSeedDatabase(): DemoDatabaseState {
     code: l.code,
     level_label: l.level,
     storage_class_mapna: l.mapna,
-    storage_class_tuga: mapnaToTuga(l.mapna),
     capacity_notes: l.notes,
     active: true,
   }));
@@ -297,9 +298,9 @@ function createSeedDatabase(): DemoDatabaseState {
     {
       id: '0194b1a0-0000-7000-8000-000000000503',
       project_id: SEED_IDS.projNk,
-      short_code: 'TUGA',
-      name_fa: 'مهندسی و ساخت توربین مپنا (توگا — آزمایشی)',
-      name_en: 'MAPNA Turbine (TUGA - Synthetic)',
+      short_code: 'MAPNA-TURBINE',
+      name_fa: 'گروه ساخت توربین مپنا (آزمایشی)',
+      name_en: 'MAPNA Turbine Manufacturing (Synthetic)',
       roles: ['manufacturer', 'supplier'] as PartyRole[],
     },
     {
@@ -364,7 +365,7 @@ function createSeedDatabase(): DemoDatabaseState {
       full_name_fa: 'مهدی رضایی (پیمانکار آزمایشی)',
       full_name_en: 'Mehdi Rezaei (Demo Contractor)',
       mobile: '09120000003',
-      email: 'contractor.demo@example-contractor.ir',
+      email: 'contractor.demo@iran.ir',
       username: 'contractor.demo',
       job_title: 'Contractor Representative',
       organization_text: 'Synthetic Erection Co.',
@@ -526,6 +527,25 @@ function loadDb(): DemoDatabaseState {
       if (p.code === 'NK' && p.name_fa === 'نیروگاه سیکل ترکیبی نکا (NK)') {
         p.name_fa = 'نیروگاه سیکل ترکیبی نکا';
         p.name_en = 'Neka Combined Cycle Power Plant';
+      }
+    }
+    for (const u of parsed.users) {
+      if (u.email === 'contractor.demo@example-contractor.ir') {
+        u.email = 'contractor.demo@iran.ir';
+      }
+    }
+    if (Array.isArray(parsed.parties)) {
+      for (const party of parsed.parties) {
+        if (party.short_code === 'TUGA') {
+          party.short_code = 'MAPNA-TURBINE';
+          party.name_fa = 'گروه ساخت توربین مپنا (آزمایشی)';
+          party.name_en = 'MAPNA Turbine Manufacturing (Synthetic)';
+        }
+      }
+    }
+    if (Array.isArray(parsed.locations)) {
+      for (const loc of parsed.locations as unknown as Array<Record<string, unknown>>) {
+        delete loc.storage_class_tuga;
       }
     }
     return parsed;
@@ -828,12 +848,29 @@ export const demoBackend = {
     captcha_answer: string;
   }): Promise<RegisterResponseDto> {
     const db = loadDb();
-    if (payload.email && isDisposableEmail(payload.email)) {
-      throw new ApiClientError(
-        400,
-        'DISPOSABLE_EMAIL_REJECTED',
-        'استفاده از ایمیل‌های موقت و یک‌بارمصرف مجاز نیست.',
-      );
+    if (payload.email && payload.email.trim().length > 0) {
+      const cleanEmail = payload.email.trim();
+      if (!isValidStrictEmail(cleanEmail)) {
+        throw new ApiClientError(
+          400,
+          'INVALID_EMAIL_FORMAT',
+          'فرمت نشانی ایمیل معتبر نیست. فقط حروف و اعداد انگلیسی مجاز است.',
+        );
+      }
+      if (isDisposableEmail(cleanEmail)) {
+        throw new ApiClientError(
+          400,
+          'DISPOSABLE_EMAIL_REJECTED',
+          'استفاده از ایمیل‌های موقت و یک‌بارمصرف مجاز نیست.',
+        );
+      }
+      if (!isAllowedEmailDomain(cleanEmail)) {
+        throw new ApiClientError(
+          400,
+          'EMAIL_DOMAIN_NOT_ALLOWED',
+          'فقط ایمیل سازمانی (@mapnagroup.com) یا ارائه‌دهندگان معتبر ایمیل (مانند Gmail، Yahoo، Outlook، iCloud) مجاز است.',
+        );
+      }
     }
 
     const mobile = normalizeIranMobile(payload.mobile);
@@ -1260,6 +1297,22 @@ export const demoBackend = {
     }
     setStoredDemoToken(null);
     return { logged_out: true };
+  },
+
+  async getSession(): Promise<SessionProbeResponseDto> {
+    try {
+      const data = await this.me();
+      return { authenticated: true, ...data };
+    } catch {
+      return {
+        authenticated: false,
+        user: null,
+        pending_approval: false,
+        session: null,
+        quick_unlock: { pin_configured: false, pin_expires_at: null, passkey_count: 0 },
+        memberships: [],
+      };
+    }
   },
 
   async me(): Promise<MeResponseDto> {
@@ -2488,7 +2541,6 @@ export const demoBackend = {
       existing.code = cleanCode;
       existing.level_label = payload.level_label?.trim() || null;
       existing.storage_class_mapna = payload.storage_class_mapna;
-      existing.storage_class_tuga = mapnaToTuga(payload.storage_class_mapna);
       existing.capacity_notes = payload.capacity_notes?.trim() || null;
       existing.active = true;
       loc = existing;
@@ -2501,7 +2553,6 @@ export const demoBackend = {
         code: cleanCode,
         level_label: payload.level_label?.trim() || null,
         storage_class_mapna: payload.storage_class_mapna,
-        storage_class_tuga: mapnaToTuga(payload.storage_class_mapna),
         capacity_notes: payload.capacity_notes?.trim() || null,
         active: true,
       };
@@ -2564,7 +2615,6 @@ export const demoBackend = {
     if (payload.level_label !== undefined) found.level_label = payload.level_label?.trim() || null;
     if (payload.storage_class_mapna !== undefined) {
       found.storage_class_mapna = payload.storage_class_mapna;
-      found.storage_class_tuga = mapnaToTuga(payload.storage_class_mapna);
     }
     if (payload.capacity_notes !== undefined) {
       found.capacity_notes = payload.capacity_notes?.trim() || null;
