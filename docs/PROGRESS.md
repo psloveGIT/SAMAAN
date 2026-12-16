@@ -4,7 +4,7 @@ _(Read before every task. Update after every completed task.)_
 
 ## Current Phase
 
-**Phase 2 — Turn 1 Complete & All 6 Automated Gates Verified GREEN (Stop Point: Awaiting Owner Review of `docs/legacy-mapping.md` & Streaming Smoke-Test Before Phase 2 Turn 2 UI)**
+**Phase 2 Complete (Turns 1 & 2) & All 6 Automated Gates Verified GREEN (Stop Point: Awaiting Owner Review & Approval Before Phase 3)**
 
 ## Workflow Ownership (Locked — 100% Gemini 4 Neon)
 
@@ -143,9 +143,37 @@ _(Read before every task. Update after every completed task.)_
     - `build`: Exit 0 (`apps/api/dist/server.js` + `apps/web/dist/`)
     - `test:e2e`: Exit 0 (Playwright / MS Edge: **27/27 tests passed** — all Phase 0/1 E2E & zero-external-origin specs green)
 
+- **Phase 2 — Turn 2: Real Header Reconciliation, Multi-File Staging, Bulk PDF Auto-Matcher, Full Liquid Glass UI, Zero-Error Demo Mode & E2E Suite:**
+  - **Step 0 — Exact Real-Header Reconciliation (`docs/legacy-mapping.md`, `packages/importer/src/{schema,parser,exporter,zipMeta,importer.test}.ts`):**
+    - Reconciled canonical sheet widths and multi-row header structures against the git-ignored streaming audit `samples/_headers-schema.json` (headers/structure only, 100% synthetic examples in docs/tests): `در راه` **20 cols (`A–T`, 3-tier merged header)**, `جنرال` **32 cols (`A–AF`, column-number banner `1..29`, sub-headers `کارفرما`/`مپنا`, typo alias `مدارک صورت وضعبت`, financial col `X` `مبلغ کرایه حمل`)**, `دیتیل` **52 cols (`A–AZ`, `A–AY` + MD1 storage class `AZ`, column-number banner `1..51`)**, and `نقدینگی حمل` **8 cols (`A–H`, trailing-space sheet name `"نقدینگی حمل "`, typo alias `تاریخ درحواست`, multi-line `shipment_no`)**.
+    - Eliminated a Node v26 non-deterministic `ExcelJS.stream.xlsx.WorkbookReader` + `unzipper` lazy-generator race by indexing ZIP Central Directory entry spans in `zipMeta.ts` and feeding `xl/sharedStrings.xml` and worksheet XMLs directly into `WorkbookReader._parseSharedStrings` / `_parseWorksheet` via pull-based `fs.createReadStream` + `node:zlib` `createInflateRaw` (O(1) RAM, supporting both STORE and DEFLATE).
+  - **Backend Multi-File Staging, Financial `custom_fields` Redaction & PDF Auto-Matcher (`packages/shared`, `apps/api`):**
+    - Added multi-file staging support to `POST /api/v1/imports/stage` (1 combined 4-sheet workbook OR 1–8 separate single-sheet files merged into one unified `import_batch`), added 1-click `POST /api/v1/imports/stage-synthetic`, added `redactCustomFields` + extended `redactStagingPayload`/`serializeIssue` (strictly hiding `مبلغ کرایه حمل` and any monetary key in `custom_fields`, `/rows`, `/records`, and `/exports/legacy-workbook` when `!canViewFinancials`), and updated `tenancy.ts` so `can_view_financials` honors `permission_overrides`.
+    - Added idempotent project-scoped `legacy_pdf_attachments` table (`schema.ts`, `migrate.ts`) and 3 routes: `GET /api/v1/imports/pdf-links`, `POST /api/v1/imports/pdf-links/match`, and `POST /api/v1/imports/pdf-links`.
+  - **Zero-Error Demo Mode & API Client (`apps/web/src/lib/{miniXlsx,demoImports,apiTypes,apiClient,demoBackend}.ts`):**
+    - Added tiny dependency-free STORE-ZIP + SpreadsheetML `.xlsx` generator (`miniXlsx.ts`) so `exceljs` stays completely out of the browser bundle while GitHub Pages Demo Mode exports real 4-sheet RTL `.xlsx` files with strict Option 2 RBAC financial redaction.
+    - Added persistent `localStorage` (`samaan.demo.imports.v1`) backing in `demoImports.ts` wired into `demoBackend.ts` and `samaanApi` (multipart `FormData` upload, CSRF/project headers, `Blob` download, and `permission_overrides` in demo tenancy context).
+  - **Phase 2 Liquid Glass UI (`apps/web/src/features/imports/`, `navConfig.ts`, `Sidebar.tsx`, `AppShell.tsx`, `App.tsx`, `i18n/{fa,en}.ts`):**
+    - Added RBAC-gated sidebar entry `مهاجرت و اکسل قدیمی` / `Legacy Excel & Import` (`#/imports`, lazy-loaded via `React.lazy()` — `14.41 kB` gzipped) plus mobile Quick Actions shortcut, built strictly on shared UI primitives with 5 scrollable sub-tabs:
+      1. `ImportWizardTab` (3-stage `Upload → Review → Commit`, combined or multi-file dropzone, 1-click synthetic 4-sheet quick test, sheet/severity filters, 1-click `ArrowLeftRight` plate⇄waybill swap, inline override `AppModal`, accept/skip/reopen, transactional idempotent commit summary).
+      2. `RecordsExplorerTab` (4 sheet pills, strict RBAC Option 2 hiding of `نقدینگی حمل` & redaction of monetary columns for `storekeeper`/`worker`/`viewer`, search, pagination, click-to-open `AppDrawer` showing computed `stock_moves` buckets, MD1 class `A–D`, `custom_fields`, and split multi-line MIV history tagged `تجمیع‌شده از فایل قدیمی`, plus 4-sheet `.xlsx` export button).
+      3. `PdfMatcherTab` (local multi-PDF filename/size selector, 1-click sample folder simulation, matched/unmatched filter, confidence badges, persist links).
+      4. `ProfilesAliasesTab` (reusable per-project mapping profiles & entity aliases with `noValidate` + inline bilingual validation).
+      5. `BatchHistoryTab` (batch list with Tehran Jalali/Gregorian timestamps, quick open in wizard, and 4-sheet export card).
+    - Stored live i18n keys (`noticeKey` / `exportDone`) instead of pre-translated strings so mid-session FA ⇄ EN toggling leaves zero leftover Persian characters.
+  - **Desktop & Mobile Playwright E2E Suite (`e2e/phase2-import-export.spec.ts`, `playwright.config.ts`):**
+    - Added 3 comprehensive E2E tests covering Desktop `1366×768` full 3-stage synthetic pipeline, EN LTR purity (zero Persian chars/digits, zero `.font-mono`, zero TUGA), Sunlight toggle, 1-click swap & override, ledger/4-MIV drawer, real `.xlsx` download (`PK\x03\x04`), idempotent re-import (0 duplicates), PDF auto-matcher, Owner vs Storekeeper Option 2 RBAC financial masking + redacted export, and Mobile `390×844` zero horizontal overflow with zero console errors & zero external origins. Tuned `playwright.config.ts` (`workers: isCi ? 2 : 3`, `timeout: 45_000`, `trace: isCi ? 'on-first-retry' : 'off'`, plus JSON report output).
+  - **Phase 2 Final Automated Verification (All 6 Sequential `samaan-checks` MCP Gates GREEN):**
+    - `guard:privacy`: Exit 0 (571 tracked files checked, zero forbidden data/secrets)
+    - `check`: Exit 0 (Biome: 193 files checked, 0 errors, 0 warnings)
+    - `typecheck`: Exit 0 (root + all 5 workspace packages)
+    - `test`: Exit 0 (Vitest: 27 test files, **81/81 tests passed** — 48 `@samaan/shared`, 1 `@samaan/forms`, 2 `@samaan/web`, 10 `@samaan/importer`, 20 `@samaan/api`)
+    - `build`: Exit 0 (`apps/api/dist/server.js` + `apps/web/dist/`; lazy `LegacyImportPage` chunk `60.91 kB` / `14.41 kB` gzip)
+    - `test:e2e`: Exit 0 (Playwright / MS Edge: **30/30 tests passed in 2.4m** — all 27 Phase 0/1 + 3 Phase 2 Desktop/Mobile tests green)
+
 ## Next
 
-- **Phase 2 Turn 1 Stop Point:** Owner reviews `docs/legacy-mapping.md`, optionally runs `node scripts/inspect-sample-headers.mjs` in `cmd.exe` against the real local workbook (streaming anti-OOM) to confirm exact sheet headers, commits Phase 2 Turn 1, and approves starting **Phase 2 — Turn 2 (Frontend 3-Stage Import Wizard UI, Interactive Issue Review, Committed Legacy Records Viewer, Bulk Legacy PDF Auto-Matcher & E2E Suite)**.
+- **Phase 2 Stop Point:** Owner reviews `docs/legacy-mapping.md`, tests uploading real local `samples/` Excel files via `pnpm dev:all` at `http://127.0.0.1:5173`, verifies the GitHub Pages Demo Mode flow, commits & pushes Phase 2, and approves starting **Phase 3 (Core Operational Warehousing: Receiving AN, OPI, GCV, 1-Shot & Partial MIV, SMR, BMR)**.
 
 ## Known Issues
 
