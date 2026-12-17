@@ -69,14 +69,15 @@ export function AppDrawer({
       aria-modal="true"
       aria-labelledby={titleId}
       data-testid={testId}
-      className={`fixed inset-0 z-[9000] flex ${anchorClass}`}
+      className={`fixed inset-0 z-[9000] isolate flex min-h-dvh w-full ${anchorClass}`}
     >
       <button
         type="button"
         tabIndex={-1}
         aria-label={t('common.close')}
+        data-testid={`${testId}-backdrop`}
         onClick={onClose}
-        className="samaan-scrim samaan-scrim-enter fixed inset-0 cursor-default"
+        className="samaan-scrim samaan-scrim-enter absolute inset-0 z-0 h-full w-full cursor-default appearance-none border-0 p-0"
       />
       <aside
         className={`glass-panel halo-top relative z-10 flex h-dvh w-full flex-col overflow-hidden ${side === 'start' ? 'samaan-drawer-start' : 'samaan-drawer-end'} ${widthClass}`}

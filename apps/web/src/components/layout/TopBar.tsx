@@ -143,7 +143,10 @@ export function TopBar({
   };
 
   return (
-    <header className="glass halo-top z-30 flex w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-2.5 py-2 sm:flex-nowrap sm:px-3">
+    <header
+      data-testid="top-bar"
+      className="glass halo-top z-30 flex w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-2.5 py-2 sm:flex-nowrap sm:px-3"
+    >
       {/* Brand (Mobile) + Multi-Tenant Active Plant Switcher */}
       <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
         <div className="flex shrink-0 items-center gap-1.5 lg:hidden">

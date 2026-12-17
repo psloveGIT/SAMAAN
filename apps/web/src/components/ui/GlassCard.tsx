@@ -19,7 +19,7 @@ export function GlassCard({
   const baseClass =
     variant === 'glass'
       ? `glass rounded-2xl ${halo ? 'halo-top' : ''}`
-      : 'surface-inset rounded-xl';
+      : `surface-inset rounded-xl ${halo ? 'halo-top' : ''}`;
 
   return (
     <Tag className={`${baseClass} ${className}`.trim()} {...rest}>

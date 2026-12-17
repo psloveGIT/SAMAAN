@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AppButton,
+  AppFilterPills,
   DataTable,
   type DataTableColumn,
   GlassCard,
@@ -109,7 +110,11 @@ export function AuditLogTab() {
           const actor =
             lang === 'fa' ? (row.actor_display_fa ?? 'سامانه') : (row.actor_display_en ?? 'System');
           const target = lang === 'fa' ? row.target_display_fa : row.target_display_en;
-          const display = target ? `${actor} → ${target}` : actor;
+          const display = target
+            ? lang === 'fa'
+              ? `${actor} ← ${target}`
+              : `${actor} → ${target}`
+            : actor;
           return <span className="block truncate text-xs font-medium text-fg">{display}</span>;
         },
         exportValue: (row) => (lang === 'fa' ? row.actor_display_fa : row.actor_display_en) ?? '',
@@ -147,20 +152,17 @@ export function AuditLogTab() {
   return (
     <div className="flex flex-col gap-3" data-testid="admin-audit-tab">
       <GlassCard className="p-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {FILTER_EVENTS.map((ev) => (
-            <AppButton
-              key={ev}
-              variant={eventFilter === ev ? 'primary' : 'secondary'}
-              size="xs"
-              data-testid={`audit-filter-${ev}`}
-              title={ev === 'all' ? undefined : ev}
-              onClick={() => setEventFilter(ev)}
-            >
-              {ev === 'all' ? t('admin.audit.filterAll') : formatEventLabel(ev)}
-            </AppButton>
-          ))}
-        </div>
+        <AppFilterPills
+          ariaLabel={t('admin.audit.title')}
+          value={eventFilter}
+          onChange={setEventFilter}
+          items={FILTER_EVENTS.map((ev) => ({
+            key: ev,
+            label: ev === 'all' ? t('admin.audit.filterAll') : formatEventLabel(ev),
+            testId: `audit-filter-${ev}`,
+            title: ev === 'all' ? undefined : ev,
+          }))}
+        />
       </GlassCard>
 
       <DataTable
@@ -169,7 +171,7 @@ export function AuditLogTab() {
         columns={columns}
         title={t('admin.audit.title')}
         subtitle={t('admin.audit.subtitle')}
-        heightClass="h-[420px]"
+        heightClass="max-h-[420px]"
         emptyMessage={t('admin.audit.emptyMessage')}
         headerActions={
           <AppButton

@@ -28,5 +28,19 @@ Every UI view, modal, drawer, card, and table across Phases 0–8 MUST obey thes
 5. **Unified Button Hierarchy Law (`AppButton`):**
    - Sibling actions across Auth, Dashboard, TopBar, Modals, Drawers, and Admin Console tabs MUST follow one consistent visual hierarchy (never mix `primary` and `secondary` on sibling creation buttons):
      - **`primary`:** Form submission & entity creation (`+ جدید` / `+ افزودن` with consistent `Plus` icon, `ذخیره`, `ورود`, `تأیید`).
-     - **`secondary`:** Navigation & utility actions (`انصراف`, `کپی ایمن برای اکسل`, `بازگشت`, `بروزرسانی`, `مدیریت`, preview triggers).
+     - **`secondary`:** Navigation & utility actions (`انصراف`, `کپی ایمن برای اکسل`, `بازگشت`, `به‌روزرسانی`, `مدیریت`, preview/demo triggers).
      - **`danger`:** Destructive or revoking actions (`خروج`, `ابطال`, `حذف`, `رد`).
+
+## Strict Anti-Drift Component Law (Phases 2–8)
+
+To guarantee permanent 100% visual cohesion across Phases 0–8, **raw ad-hoc `<button>` elements, custom tab bars, custom filter pill styles, custom KPI stat boxes, or custom page headers are strictly forbidden inside `apps/web/src/features/**`**.
+
+Every feature page MUST compose strictly from the locked primitives exported by `apps/web/src/components/ui/`:
+
+- **Page Headers:** Always use `PageHeader` (uniform title, subtitle, and identical `secondary` `size="sm"` RTL/LTR Back-to-Dashboard button).
+- **Navigation Tabs & Steppers:** Always use `AppTabs` (`variant="primary"` for top-level page tabs, `variant="sub"` for compact secondary segmented/stepper controls) — uniform `rounded-xl` geometry with horizontal scroll fade edges.
+- **Filter Bars & Sheet Switchers:** Always use `AppFilterPills` — uniform `rounded-xl` buttons with unified subtle theme-accent active state (`nav-item-active`). NEVER mix `rounded-full` bright solid pills with `rounded-xl` buttons, and NEVER stack multiple solid `primary` buttons/pills on top of each other.
+- **Stat / KPI Cards & Ledger Buckets:** Always use `KpiCard` (`size="md"` for Dashboard, `size="compact"` for operational summaries & ledger balances) so every stat card shares the identical border, hairline specular top, and tabular typography.
+- **Buttons:** Always use `AppButton` (uniform `rounded-xl` radius across all sizes; `whitespace-nowrap` on `xs` and `sm`). NEVER override buttons to `rounded-full`.
+- **Tables:** Always use `DataTable` (content-sized height up to max scroll cap with zero blank void below short tables, and plain muted non-interactive row-count metadata).
+- **Overlays & Layering:** Always use portaled `AppModal` (`z-[9100]`) and `AppDrawer` (`z-[9000]`) with full-viewport `absolute inset-0` scrims strictly above `TopBar` (`z-30`) and `MobileBottomBar` (`z-40`), and strictly below `QuickLockOverlay` (`z-[9200]`) and `.eyecare-overlay` (`z-[99999]`).

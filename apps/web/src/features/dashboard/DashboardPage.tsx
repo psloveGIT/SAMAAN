@@ -19,6 +19,8 @@ import {
   GlassCard,
   GlassSkeleton,
   JalaliDatePicker,
+  KpiCard,
+  PageHeader,
   SectionHeader,
   StatusBadge,
   type StatusTone,
@@ -327,43 +329,24 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
 
   return (
     <div className="flex flex-col gap-[var(--density-gap)]" data-testid="dashboard-page">
-      <SectionHeader title={dashboardTitle} subtitle={dashboardSubtitle} />
+      <PageHeader title={dashboardTitle} subtitle={dashboardSubtitle} />
 
       {/* 4 Compact Equal-Halo KPI Glass Cards (Responsive padding & Privacy-Protected KPI values) */}
       <section className="grid grid-cols-1 gap-[var(--density-gap)] sm:grid-cols-2 xl:grid-cols-4">
         {kpis.map((kpi) => {
           const Icon = kpi.icon;
           return (
-            <GlassCard
+            <KpiCard
               key={kpi.id}
-              halo
-              className="flex flex-col justify-between gap-3 p-[var(--density-card-pad)]"
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <p className="text-xs font-semibold text-muted">{kpi.title}</p>
-                  <p
-                    data-sensitive="true"
-                    className="privacy-sensitive mt-1.5 text-2xl font-extrabold tracking-tight tabular-nums text-fg"
-                  >
-                    {kpi.value}
-                  </p>
-                </div>
-                <span className="surface-inset flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-accent">
-                  <Icon className="h-5 w-5" aria-hidden="true" />
-                </span>
-              </div>
-              <div className="flex items-center justify-between gap-1.5 border-t border-line pt-2.5">
-                <span className="text-[11px] leading-snug text-muted">{kpi.sub}</span>
-                <StatusBadge
-                  tone={kpi.tone}
-                  label={kpi.badge}
-                  sensitive
-                  showDot={false}
-                  className="shrink-0 tabular-nums"
-                />
-              </div>
-            </GlassCard>
+              size="md"
+              label={kpi.title}
+              value={kpi.value}
+              subtitle={kpi.sub}
+              badge={kpi.badge}
+              badgeTone={kpi.tone}
+              sensitive
+              icon={<Icon className="h-5 w-5" aria-hidden="true" />}
+            />
           );
         })}
       </section>
@@ -407,6 +390,7 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
             <TextInput
               id="playground-code"
               dir="ltr"
+              className="text-left"
               sensitive
               normalize="code"
               value={sampleCode}

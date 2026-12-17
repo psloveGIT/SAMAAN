@@ -55,7 +55,7 @@ html[data-theme="white-blue"] {
   --gridline-rgb: 148 184 218;
   --shadow-rgb: 14 70 120;
   --backdrop-rgb: 15 23 42;
-  --backdrop-alpha: 0.12;
+  --backdrop-alpha: 0.34;
   --drawer-alpha: 0.92;
   --checkbox-border-rgb: 71 85 105;
   --checkbox-border-alpha: 0.55;
@@ -85,7 +85,7 @@ html[data-theme="navy-gold"] {
   --gridline-rgb: 148 163 184;
   --shadow-rgb: 2 6 16;
   --backdrop-rgb: 0 0 0;
-  --backdrop-alpha: 0.38;
+  --backdrop-alpha: 0.62;
   --drawer-alpha: 0.90;
   --checkbox-border-rgb: 255 255 255;
   --checkbox-border-alpha: 0.38;
@@ -115,7 +115,7 @@ html[data-theme="black-silver"] {
   --gridline-rgb: 148 163 184;
   --shadow-rgb: 0 0 0;
   --backdrop-rgb: 0 0 0;
-  --backdrop-alpha: 0.42;
+  --backdrop-alpha: 0.68;
   --drawer-alpha: 0.92;
   --checkbox-border-rgb: 255 255 255;
   --checkbox-border-alpha: 0.38;
@@ -145,7 +145,7 @@ html[data-theme="green-orange"] {
   --gridline-rgb: 138 172 160;
   --shadow-rgb: 2 10 8;
   --backdrop-rgb: 0 0 0;
-  --backdrop-alpha: 0.38;
+  --backdrop-alpha: 0.62;
   --drawer-alpha: 0.90;
   --checkbox-border-rgb: 255 255 255;
   --checkbox-border-alpha: 0.38;
@@ -213,9 +213,12 @@ html[data-theme="green-orange"] {
     0 18px 42px -12px rgb(var(--shadow-rgb) / 0.28);
 }
 
-/* Overlay Scrim (Light-tuned so White-Blue theme stays luminous while drawer is open) */
+/* Overlay Scrim (Covers full viewport strictly above TopBar & MobileBottomBar, including iOS Safari backdrop-filter bars) */
 .samaan-scrim {
   background-color: rgb(var(--backdrop-rgb) / var(--backdrop-alpha));
+  -webkit-backdrop-filter: blur(calc(4px * var(--glass-strength)));
+  backdrop-filter: blur(calc(4px * var(--glass-strength)));
+  transform: translate3d(0, 0, 0);
 }
 
 /* Top-Edge Specular Halo Highlight (Applied identically across all 4 themes; never override fixed/absolute) */

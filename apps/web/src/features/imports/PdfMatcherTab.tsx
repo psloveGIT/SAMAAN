@@ -2,9 +2,17 @@ import type { LegacyPdfAttachment, LegacyPdfMatchCandidate } from '@samaan/share
 import { CheckCircle2, FileSearch, FolderOpen, Link2, Sparkles } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AppButton, CodePill, GlassCard, GlassSkeleton, StatusBadge } from '../../components/ui';
+import {
+  AppButton,
+  AppFilterPills,
+  CodePill,
+  GlassCard,
+  GlassSkeleton,
+  StatusBadge,
+} from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
 import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
 import { formatBytes } from './importHelpers';
 
 export interface PdfMatcherTabProps {
@@ -21,7 +29,9 @@ const SAMPLE_PDF_FILES = [
 
 export function PdfMatcherTab({ canStage }: PdfMatcherTabProps) {
   const { t } = useTranslation();
-  const { num, pct } = useFormat();
+  const { prefs } = usePreferences();
+  const { num, pct, effectiveDigits } = useFormat();
+  const isFa = prefs.language === 'fa';
   const inputRef = useRef<HTMLInputElement>(null);
 
   const [candidates, setCandidates] = useState<LegacyPdfMatchCandidate[]>([]);
@@ -115,15 +125,16 @@ export function PdfMatcherTab({ canStage }: PdfMatcherTabProps) {
                 }}
               />
               <AppButton
-                variant="secondary"
+                variant="primary"
                 size="sm"
+                data-testid="pdf-select-files-btn"
                 icon={<FolderOpen className="h-4 w-4" aria-hidden="true" />}
                 onClick={() => inputRef.current?.click()}
               >
                 {t('imports.pdf.selectPdfsBtn')}
               </AppButton>
               <AppButton
-                variant="primary"
+                variant="secondary"
                 size="sm"
                 data-testid="pdf-simulate-btn"
                 disabled={matching}
@@ -150,38 +161,25 @@ export function PdfMatcherTab({ canStage }: PdfMatcherTabProps) {
 
         {candidates.length > 0 ? (
           <>
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(['all', 'matched', 'unmatched'] as const).map((key) => (
-                  <button
-                    key={key}
-                    type="button"
-                    onClick={() => setFilter(key)}
-                    className={`cursor-pointer rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                      filter === key
-                        ? 'bg-accent text-on-accent'
-                        : 'surface-inset text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.14)]'
-                    }`}
-                  >
-                    {t(
-                      key === 'all'
-                        ? 'imports.pdf.filterAll'
-                        : key === 'matched'
-                          ? 'imports.pdf.filterMatched'
-                          : 'imports.pdf.filterUnmatched',
-                    )}{' '}
-                    (
-                    {num(
-                      key === 'all'
-                        ? candidates.length
-                        : key === 'matched'
-                          ? matchedCount
-                          : candidates.length - matchedCount,
-                    )}
-                    )
-                  </button>
-                ))}
-              </div>
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <AppFilterPills
+                ariaLabel={t('imports.pdf.title')}
+                value={filter}
+                onChange={setFilter}
+                items={[
+                  { key: 'all', label: t('imports.pdf.filterAll'), badge: num(candidates.length) },
+                  {
+                    key: 'matched',
+                    label: t('imports.pdf.filterMatched'),
+                    badge: num(matchedCount),
+                  },
+                  {
+                    key: 'unmatched',
+                    label: t('imports.pdf.filterUnmatched'),
+                    badge: num(candidates.length - matchedCount),
+                  },
+                ]}
+              />
               {canStage && matchedCount > 0 ? (
                 <AppButton
                   variant="primary"
@@ -209,7 +207,7 @@ export function PdfMatcherTab({ canStage }: PdfMatcherTabProps) {
                     <div className="flex flex-wrap items-center gap-1.5">
                       <CodePill code={c.filename} />
                       <span className="tabular-nums text-[11px] text-muted">
-                        {formatBytes(c.file_size_bytes)}
+                        {formatBytes(c.file_size_bytes, isFa, effectiveDigits)}
                       </span>
                     </div>
                     {c.matched_label ? (

@@ -20,8 +20,8 @@ const VARIANT_CLASSES: Record<AppButtonVariant, string> = {
 };
 
 const SIZE_CLASSES: Record<AppButtonSize, string> = {
-  xs: 'min-h-6 px-2 py-0.5 text-xs gap-1 rounded-lg',
-  sm: 'min-h-8 px-2.5 py-1 text-xs gap-1.5 rounded-lg',
+  xs: 'min-h-7 px-2.5 py-0.5 text-xs gap-1 rounded-xl whitespace-nowrap',
+  sm: 'min-h-8 px-3 py-1 text-xs gap-1.5 rounded-xl whitespace-nowrap',
   md: 'min-h-[var(--control-h)] px-3.5 py-1.5 text-sm gap-2 rounded-xl',
   touch: 'min-h-[44px] min-w-[44px] px-4 py-2 text-sm gap-2 rounded-xl',
 };

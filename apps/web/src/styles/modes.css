@@ -9,9 +9,14 @@ html[data-glass="off"] {
 }
 
 html[data-glass="off"] .glass,
-html[data-glass="off"] .glass-panel {
+html[data-glass="off"] .glass-panel,
+html[data-glass="off"] .samaan-scrim {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+html[data-glass="off"] .glass,
+html[data-glass="off"] .glass-panel {
   background-color: rgb(var(--surface-rgb));
 }
 
@@ -40,7 +45,7 @@ html[data-sunlight="on"] {
   --gridline-alpha: 0.85;
   --shadow-rgb: 0 0 0;
   --backdrop-rgb: 0 0 0;
-  --backdrop-alpha: 0.22;
+  --backdrop-alpha: 0.48;
   --drawer-alpha: 1;
   --checkbox-border-rgb: 0 0 0;
   --checkbox-border-alpha: 1;
@@ -62,9 +67,14 @@ html[data-sunlight="on"] body {
 }
 
 html[data-sunlight="on"] .glass,
-html[data-sunlight="on"] .glass-panel {
+html[data-sunlight="on"] .glass-panel,
+html[data-sunlight="on"] .samaan-scrim {
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
+}
+
+html[data-sunlight="on"] .glass,
+html[data-sunlight="on"] .glass-panel {
   background-color: #ffffff;
   box-shadow: none;
 }

@@ -12,6 +12,8 @@ import {
 } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
 import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
+import { formatProfileDescription, formatProfileName } from './importHelpers';
 
 export interface ProfilesAliasesTabProps {
   canStage: boolean;
@@ -38,7 +40,9 @@ export function ProfilesAliasesTab({
   onChanged,
 }: ProfilesAliasesTabProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
   const { num } = useFormat();
+  const isFa = prefs.language === 'fa';
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -118,21 +122,27 @@ export function ProfilesAliasesTab({
             <p className="text-xs text-muted">{t('common.emptyList')}</p>
           ) : (
             <ul className="flex flex-col gap-2">
-              {profiles.map((p) => (
-                <li key={p.id} className="surface-inset flex flex-col gap-1 rounded-xl p-3 text-xs">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="font-bold text-fg">{p.name}</span>
-                    {p.is_default ? (
-                      <StatusBadge
-                        tone="success"
-                        showDot={false}
-                        label={t('imports.profiles.defaultBadge')}
-                      />
-                    ) : null}
-                  </div>
-                  {p.description ? <p className="text-muted">{p.description}</p> : null}
-                </li>
-              ))}
+              {profiles.map((p) => {
+                const desc = formatProfileDescription(p, t);
+                return (
+                  <li
+                    key={p.id}
+                    className="surface-inset flex flex-col gap-1 rounded-xl p-3 text-xs"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-bold text-fg">{formatProfileName(p, t, isFa)}</span>
+                      {p.is_default ? (
+                        <StatusBadge
+                          tone="success"
+                          showDot={false}
+                          label={t('imports.profiles.defaultBadge')}
+                        />
+                      ) : null}
+                    </div>
+                    {desc ? <p className="text-muted">{desc}</p> : null}
+                  </li>
+                );
+              })}
             </ul>
           )}
         </GlassCard>
@@ -158,11 +168,13 @@ export function ProfilesAliasesTab({
                     showDot={false}
                     label={t(`imports.profiles.aliasTypes.${a.alias_type}`)}
                   />
-                  <div className="flex items-center gap-1.5">
+                  <span dir="ltr" className="inline-flex items-center gap-1.5">
                     <span className="font-medium text-muted">{a.source_value}</span>
-                    <span className="text-muted">→</span>
+                    <span className="text-muted" aria-hidden="true">
+                      →
+                    </span>
                     <CodePill code={a.canonical_value} tone="accent" />
-                  </div>
+                  </span>
                 </li>
               ))}
             </ul>
@@ -207,7 +219,7 @@ export function ProfilesAliasesTab({
               type="checkbox"
               checked={isDefault}
               onChange={(e) => setIsDefault(e.target.checked)}
-              className="h-4 w-4 rounded accent-[rgb(var(--accent-rgb))]"
+              className="samaan-checkbox"
             />
             <span>{t('imports.profiles.defaultLabel')}</span>
           </label>
@@ -230,6 +242,8 @@ export function ProfilesAliasesTab({
             <FormField label={t('imports.profiles.aliasSourceLabel')} htmlFor="alias-src-input">
               <TextInput
                 id="alias-src-input"
+                dir="ltr"
+                className="text-left"
                 value={aliasSource}
                 onChange={(e) => setAliasSource(e.target.value)}
                 placeholder={t('imports.profiles.aliasSourcePlaceholder')}
@@ -238,6 +252,8 @@ export function ProfilesAliasesTab({
             <FormField label={t('imports.profiles.aliasCanonicalLabel')} htmlFor="alias-can-input">
               <TextInput
                 id="alias-can-input"
+                dir="ltr"
+                className="text-left"
                 value={aliasCanonical}
                 onChange={(e) => setAliasCanonical(e.target.value)}
                 placeholder={t('imports.profiles.aliasCanonicalPlaceholder')}

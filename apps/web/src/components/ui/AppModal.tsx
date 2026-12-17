@@ -72,14 +72,15 @@ export function AppModal({
       aria-modal="true"
       aria-labelledby={titleId}
       data-testid={testId}
-      className="fixed inset-0 z-[9100] flex items-center justify-center p-3 sm:p-4"
+      className="fixed inset-0 z-[9100] isolate flex min-h-dvh w-full items-center justify-center p-3 sm:p-4"
     >
       <button
         type="button"
         tabIndex={-1}
         aria-label={t('common.close')}
+        data-testid={`${testId}-backdrop`}
         onClick={onClose}
-        className="samaan-scrim samaan-scrim-enter fixed inset-0 cursor-default"
+        className="samaan-scrim samaan-scrim-enter absolute inset-0 z-0 h-full w-full cursor-default appearance-none border-0 p-0"
       />
       <div
         className={`glass-panel halo-top samaan-modal-enter relative z-10 flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-2xl ${SIZE_CLASSES[size]}`}

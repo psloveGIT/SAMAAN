@@ -42,6 +42,15 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
       toLatin((await page.getByTestId('summary-warning-count').textContent()) ?? ''),
     ).toContain('2');
 
+    // Single non-duplicate default mapping profile & zero raw technical tokens in Persian Stage 1
+    await expect(page.locator('#import-profile-select option')).toHaveCount(1);
+    const stage1FaText = (await page.getByTestId('legacy-import-page').textContent()) ?? '';
+    expect(stage1FaText).not.toMatch(
+      /legacy_row_hash|custom_fields|SWAPPED_PLATE_WAYBILL|legacy_aggregated/,
+    );
+    await expect(page.getByTestId('sheet-summary-in_transit')).toContainText('خطا:');
+    await expect(page.getByTestId('sheet-summary-in_transit')).toContainText('هشدار:');
+
     // EN LTR parity + zero Persian chars/digits + zero .font-mono + zero TUGA
     await page.getByTestId('lang-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('dir', 'ltr');
@@ -57,8 +66,13 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
     await page.getByTestId('lang-toggle').click();
     await expect(page.locator('html')).toHaveAttribute('dir', 'rtl');
 
-    // Stage 2: Review & resolve issues (1-click swap + inline override)
+    // Stage 2: Review & resolve issues (1-click swap + inline override) — zero raw issue codes in Persian mode
     await page.getByTestId('wizard-go-review-btn').click();
+    await expect(page.getByTestId('issue-item-SWAPPED_PLATE_WAYBILL')).toBeVisible();
+    const reviewAllFaText = (await page.getByTestId('legacy-import-page').textContent()) ?? '';
+    expect(reviewAllFaText).not.toMatch(
+      /SWAPPED_PLATE_WAYBILL|DATE_IN_STATUS_COLUMN|UOM_NORMALIZED|legacy_aggregated/,
+    );
     await page.getByTestId('filter-severity-warning').click();
     await expect(page.getByTestId('issue-swap-btn')).toBeVisible();
     await page.getByTestId('issue-swap-btn').click();
@@ -71,8 +85,11 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
     await page.getByTestId('override-submit-btn').click();
     await expect(page.getByTestId('import-override-modal')).toHaveCount(0);
 
-    // Stage 3: Commit batch
+    // Stage 3: Commit batch (verify Back label & zero raw DB tokens in Persian mode)
     await page.getByTestId('review-continue-commit-btn').click();
+    const stage3FaText = (await page.getByTestId('legacy-import-page').textContent()) ?? '';
+    expect(stage3FaText).toContain('بازگشت به بررسی ردیف‌ها');
+    expect(stage3FaText).not.toMatch(/legacy_row_hash|stock_moves|\(Commit\)/);
     await page.getByTestId('import-commit-btn').click();
     await expect(page.getByTestId('import-commit-summary')).toBeVisible();
     expect(
@@ -97,7 +114,48 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
     await expect(page.getByTestId('miv-child-issue')).toHaveCount(4);
     await expect(page.getByTestId('miv-child-return')).toHaveCount(1);
     await expect(page.getByTestId('drawer-miv-history')).toContainText('تجمیع‌شده از فایل قدیمی');
+    const detailDrawerText = (await page.getByTestId('record-detail-drawer').textContent()) ?? '';
+    expect(detailDrawerText).toContain('یادداشت زون');
+    expect(detailDrawerText).not.toContain('custom_fields');
+    expect(detailDrawerText).not.toContain('stock_moves');
+    // Total KPI card spans full 2-column width inside ledger balances grid
+    const totalW = (await page.getByTestId('ledger-bucket-total').boundingBox())?.width ?? 0;
+    const goodW = (await page.getByTestId('ledger-bucket-org_good').boundingBox())?.width ?? 0;
+    expect(totalW).toBeGreaterThan(goodW * 1.8);
+    // Undated SMR row hides stray trailing dash span
+    expect(await page.getByTestId('miv-child-return').locator('span.tabular-nums').count()).toBe(0);
     await page.keyboard.press('Escape');
+
+    // In-Transit: localized status (no raw IN_TRANSIT) & populated primary detail drawer
+    await page.getByTestId('records-sheet-tab-in_transit').click();
+    await expect(page.getByTestId('open-record-in_transit-SYN-PL-024')).toBeVisible();
+    const transitPageText = (await page.getByTestId('legacy-import-page').textContent()) ?? '';
+    expect(transitPageText).not.toContain('IN_TRANSIT');
+    await page.getByTestId('open-record-in_transit-SYN-PL-024').click();
+    await expect(page.getByTestId('drawer-primary-fields')).toBeVisible();
+    const transitDrawerText = (await page.getByTestId('record-detail-drawer').textContent()) ?? '';
+    expect(transitDrawerText).toContain('RN-SYN-1001');
+    expect(transitDrawerText).toContain('Synthetic Vendor Alpha');
+    expect(transitDrawerText).toContain('WB-9000101');
+    expect(transitDrawerText).toContain('در راه');
+    expect(transitDrawerText).toContain('ریال');
+    expect(transitDrawerText).not.toContain('45000000');
+    await page.keyboard.press('Escape');
+
+    // General: populated primary detail drawer with formatted freight (no raw 45000000)
+    await page.getByTestId('records-sheet-tab-general').click();
+    await expect(page.getByTestId('open-record-general-HC-SYN-001')).toBeVisible();
+    await page.getByTestId('open-record-general-HC-SYN-001').click();
+    await expect(page.getByTestId('drawer-primary-fields')).toBeVisible();
+    const generalDrawerText = (await page.getByTestId('record-detail-drawer').textContent()) ?? '';
+    expect(generalDrawerText).toContain('HC-SYN-001');
+    expect(generalDrawerText).toContain('Synthetic Vendor Alpha');
+    expect(generalDrawerText).toContain('کیلوگرم');
+    expect(generalDrawerText).toContain('میلی‌متر');
+    expect(generalDrawerText).toContain('ریال');
+    expect(generalDrawerText).not.toContain('45000000');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('records-sheet-tab-detail').click();
 
     // Trigger 4-sheet .xlsx download & verify real ZIP magic bytes (PK\x03\x04)
     const downloadPromise = page.waitForEvent('download');
@@ -259,7 +317,63 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
 
     await page.getByTestId('import-tab-pdfMatcher').click();
     await expect(page.getByTestId('pdf-simulate-btn')).toBeVisible();
+    await page.getByTestId('pdf-simulate-btn').click();
+    await expect(page.getByTestId('pdf-candidates-list')).toContainText('کیلوبایت');
     await checkNoOverflow();
+
+    // History tab on mobile 390x844: full readable filename (no ellipsis truncation into ....xlsx) + labeled counts
+    await page.getByTestId('import-tab-history').click();
+    const histFilename = page.getByTestId('history-batch-filename').first();
+    await expect(histFilename).toBeVisible();
+    const histMetrics = await page.evaluate(() => {
+      const el = document.querySelector('[data-testid="history-batch-filename"]');
+      if (!el) return null;
+      const style = getComputedStyle(el);
+      return {
+        text: el.textContent?.trim() ?? '',
+        textOverflow: style.textOverflow,
+        overflowX: style.overflowX,
+        scrollW: el.scrollWidth,
+        clientW: el.clientWidth,
+      };
+    });
+    expect(histMetrics?.text).toContain('samaan-synthetic-4sheet-demo.xlsx');
+    expect(histMetrics?.textOverflow).not.toBe('ellipsis');
+    expect((histMetrics?.scrollW ?? 0) - (histMetrics?.clientW ?? 0)).toBeLessThanOrEqual(2);
+    await expect(page.getByTestId('history-batch-card').first()).toContainText('خطا:');
+    await expect(page.getByTestId('history-batch-card').first()).toContainText('هشدار:');
+    await checkNoOverflow();
+
+    // AppModal backdrop covers full viewport strictly above TopBar & MobileBottomBar on mobile 390x844
+    await page.getByTestId('mobile-quick-add-btn').click();
+    await expect(page.getByTestId('quick-actions-modal')).toBeVisible();
+    const modalLayer = await page.evaluate(() => {
+      const dialog = document.querySelector('[data-testid="quick-actions-modal"]');
+      const backdrop = document.querySelector('[data-testid="quick-actions-modal-backdrop"]');
+      const topBar = document.querySelector('[data-testid="top-bar"]');
+      const bottomBar = document.querySelector('[data-testid="mobile-bottom-bar"]');
+      const bRect = backdrop?.getBoundingClientRect();
+      const topHit = document.elementFromPoint(195, 16);
+      const bottomHit = document.elementFromPoint(195, window.innerHeight - 16);
+      return {
+        dialogZ: dialog ? Number.parseInt(getComputedStyle(dialog).zIndex, 10) : 0,
+        topBarZ: topBar ? Number.parseInt(getComputedStyle(topBar).zIndex, 10) || 0 : 0,
+        bottomBarZ: bottomBar ? Number.parseInt(getComputedStyle(bottomBar).zIndex, 10) || 0 : 0,
+        coversW: (bRect?.width ?? 0) >= window.innerWidth - 2,
+        coversH: (bRect?.height ?? 0) >= window.innerHeight - 2,
+        topCovered: Boolean(dialog && topHit && dialog.contains(topHit)),
+        bottomCovered: Boolean(dialog && bottomHit && dialog.contains(bottomHit)),
+      };
+    });
+    expect(modalLayer.dialogZ).toBeGreaterThanOrEqual(120);
+    expect(modalLayer.dialogZ).toBeGreaterThan(modalLayer.topBarZ);
+    expect(modalLayer.dialogZ).toBeGreaterThan(modalLayer.bottomBarZ);
+    expect(modalLayer.coversW).toBe(true);
+    expect(modalLayer.coversH).toBe(true);
+    expect(modalLayer.topCovered).toBe(true);
+    expect(modalLayer.bottomCovered).toBe(true);
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('quick-actions-modal')).toBeHidden();
 
     await expect(page.locator('.font-mono')).toHaveCount(0);
     expect(externalRequests).toEqual([]);

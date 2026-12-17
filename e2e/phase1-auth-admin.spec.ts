@@ -258,6 +258,13 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     await page.getByTestId('user-filter-active').click();
     await expect(page.getByTestId('admin-users-tab')).toContainText('سارا محمدی (آزمایشی)');
 
+    // Edit User drawer max concurrent sessions uses active Persian digit script
+    await page.locator('[data-testid^="manage-user-btn-"]').first().click();
+    await expect(page.getByTestId('edit-user-drawer')).toBeVisible();
+    await expect(page.getByTestId('edit-max-sessions')).toHaveValue('۱');
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('edit-user-drawer')).toBeHidden();
+
     // Organizations & Plants tab -> localized "فعال" status badge (not raw "active"), no duplicated "(W1)" suffix, add HRSG2
     await page.getByTestId('admin-tab-orgs').click();
     await expect(page.getByTestId('admin-orgs-tab')).toBeVisible();
@@ -287,7 +294,7 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
       .getByTestId('data-table-section')
       .getByTestId('audit-refresh-button');
     await expect(auditTableRefresh).toBeVisible();
-    await expect(auditTableRefresh).toContainText('بروزرسانی');
+    await expect(auditTableRefresh).toContainText('به‌روزرسانی');
     await expect(auditTableRefresh).not.toContainText('مشاهده');
 
     const auditText = (await page.getByTestId('admin-audit-tab').textContent()) ?? '';

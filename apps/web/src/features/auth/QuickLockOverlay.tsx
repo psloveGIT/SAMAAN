@@ -117,9 +117,9 @@ export function QuickLockOverlay() {
       aria-modal="true"
       aria-label={t('lock.title')}
       data-testid="quick-lock-overlay"
-      className="fixed inset-0 z-[9200] flex items-center justify-center p-4"
+      className="fixed inset-0 z-[9200] isolate flex min-h-dvh w-full items-center justify-center p-4"
     >
-      <div className="samaan-scrim samaan-scrim-enter fixed inset-0 backdrop-blur-md" />
+      <div className="samaan-scrim samaan-scrim-enter absolute inset-0 z-0 h-full w-full backdrop-blur-md" />
       <GlassCard
         halo
         className={`glass-panel samaan-modal-enter relative z-10 flex w-full max-w-sm flex-col items-center gap-4 p-6 text-center ${

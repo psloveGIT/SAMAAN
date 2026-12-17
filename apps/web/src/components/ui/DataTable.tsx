@@ -42,7 +42,7 @@ export function DataTable<T>({
   columns,
   title,
   subtitle,
-  heightClass = 'h-[440px]',
+  heightClass = 'max-h-[440px]',
   headerActions,
   emptyMessage,
 }: DataTableProps<T>) {
@@ -54,26 +54,37 @@ export function DataTable<T>({
   const [hasTrailingOverflow, setHasTrailingOverflow] = useState(false);
 
   const rowHeight = DENSITY_ROW_HEIGHT[prefs.density];
+  const useVirtual = rows.length > 30;
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: useVirtual ? rows.length : 0,
     getScrollElement: () => scrollParentRef.current,
     estimateSize: () => rowHeight,
     overscan: 8,
   });
 
   useEffect(() => {
-    if (rowHeight > 0) {
+    if (useVirtual && rowHeight > 0) {
       virtualizer.measure();
     }
-  }, [rowHeight, virtualizer]);
+  }, [rowHeight, useVirtual, virtualizer]);
 
   const totalMinWidth = columns.reduce((acc, col) => acc + (col.widthPx ?? 130), 0);
 
-  const virtualItems = virtualizer.getVirtualItems();
-  const paddingTop = virtualItems.length > 0 ? (virtualItems[0]?.start ?? 0) : 0;
+  const virtualItems = useVirtual ? virtualizer.getVirtualItems() : [];
+  const paddingTop = useVirtual && virtualItems.length > 0 ? (virtualItems[0]?.start ?? 0) : 0;
   const lastItem = virtualItems[virtualItems.length - 1];
   const paddingBottom =
-    virtualItems.length > 0 && lastItem ? virtualizer.getTotalSize() - lastItem.end : 0;
+    useVirtual && virtualItems.length > 0 && lastItem
+      ? virtualizer.getTotalSize() - lastItem.end
+      : 0;
+
+  const containerHeightClass = useVirtual
+    ? heightClass.startsWith('max-h-')
+      ? heightClass.replace(/^max-h-/, 'h-')
+      : heightClass
+    : heightClass.startsWith('h-[')
+      ? heightClass.replace(/^h-\[/, 'max-h-[')
+      : heightClass;
 
   useEffect(() => {
     const el = scrollParentRef.current;
@@ -131,10 +142,10 @@ export function DataTable<T>({
         <div className="flex flex-wrap items-center gap-2">
           <span
             data-testid="table-rows-pill"
-            className="surface-inset inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium tabular-nums text-muted"
+            className="inline-flex items-center gap-1 px-1 text-xs font-medium tabular-nums text-muted"
           >
             <span>{`${t('common.rowsCount')}:`}</span>
-            <strong className="text-fg">{num(rows.length)}</strong>
+            <strong className="font-semibold text-fg">{num(rows.length)}</strong>
           </span>
           {prefs.excelSafeCopy ? (
             <AppButton
@@ -154,7 +165,7 @@ export function DataTable<T>({
         {rows.length === 0 ? (
           <div
             data-testid="data-table-empty"
-            className="flex min-h-[220px] flex-col items-center justify-center gap-3 px-6 py-10 text-center"
+            className="flex min-h-[168px] flex-col items-center justify-center gap-3 px-6 py-8 text-center"
           >
             <span className="surface-inset flex h-12 w-12 items-center justify-center rounded-2xl text-muted">
               <Inbox className="h-6 w-6" aria-hidden="true" />
@@ -166,8 +177,8 @@ export function DataTable<T>({
         ) : (
           <div
             ref={scrollParentRef}
-            style={{ scrollbarGutter: 'stable' }}
-            className={`samaan-scroll-contain ${heightClass} overflow-auto pb-3.5 pe-2`}
+            style={useVirtual ? { scrollbarGutter: 'stable' } : undefined}
+            className={`samaan-scroll-contain ${containerHeightClass} overflow-auto ${useVirtual ? 'pb-3.5 pe-2' : 'pb-1'}`}
           >
             <table
               style={{ minWidth: `${totalMinWidth}px` }}
@@ -215,45 +226,47 @@ export function DataTable<T>({
                   </tr>
                 ) : null}
 
-                {virtualItems.map((virtualRow) => {
-                  const row = rows[virtualRow.index];
-                  if (!row) return null;
-                  const isZebra = prefs.zebra && virtualRow.index % 2 === 1;
-                  return (
-                    <tr
-                      key={getRowId(row)}
-                      style={{ height: `${rowHeight}px` }}
-                      className={`samaan-row-hover transition-colors duration-150 ease-out ${isZebra ? 'samaan-zebra-row' : ''}`}
-                    >
-                      {columns.map((col) => {
-                        const alignClass =
-                          col.align === 'center'
-                            ? 'text-center'
-                            : col.align === 'end'
-                              ? 'text-end'
-                              : 'text-start';
-                        const frozenClass = col.frozen
-                          ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow md:sticky md:start-0 md:z-20 md:border-e md:border-line`
-                          : '';
-                        return (
-                          <td
-                            key={col.key}
-                            data-frozen={col.frozen ? 'true' : undefined}
-                            className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass} ${gridRowClass}`.trim()}
-                          >
-                            {col.sensitive ? (
-                              <div data-sensitive="true" className="privacy-sensitive min-w-0">
-                                {col.cell(row)}
-                              </div>
-                            ) : (
-                              col.cell(row)
-                            )}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  );
-                })}
+                {(useVirtual ? virtualItems.map((v) => v.index) : rows.map((_, i) => i)).map(
+                  (rowIndex) => {
+                    const row = rows[rowIndex];
+                    if (!row) return null;
+                    const isZebra = prefs.zebra && rowIndex % 2 === 1;
+                    return (
+                      <tr
+                        key={getRowId(row)}
+                        style={{ height: `${rowHeight}px` }}
+                        className={`samaan-row-hover transition-colors duration-150 ease-out ${isZebra ? 'samaan-zebra-row' : ''}`}
+                      >
+                        {columns.map((col) => {
+                          const alignClass =
+                            col.align === 'center'
+                              ? 'text-center'
+                              : col.align === 'end'
+                                ? 'text-end'
+                                : 'text-start';
+                          const frozenClass = col.frozen
+                            ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow md:sticky md:start-0 md:z-20 md:border-e md:border-line`
+                            : '';
+                          return (
+                            <td
+                              key={col.key}
+                              data-frozen={col.frozen ? 'true' : undefined}
+                              className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass} ${gridRowClass}`.trim()}
+                            >
+                              {col.sensitive ? (
+                                <div data-sensitive="true" className="privacy-sensitive min-w-0">
+                                  {col.cell(row)}
+                                </div>
+                              ) : (
+                                col.cell(row)
+                              )}
+                            </td>
+                          );
+                        })}
+                      </tr>
+                    );
+                  },
+                )}
 
                 {paddingBottom > 0 ? (
                   <tr>

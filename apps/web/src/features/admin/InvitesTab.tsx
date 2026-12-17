@@ -269,7 +269,7 @@ export function InvitesTab() {
         columns={columns}
         title={t('admin.invites.title')}
         subtitle={t('admin.invites.subtitle')}
-        heightClass="h-[380px]"
+        heightClass="max-h-[380px]"
         emptyMessage={t('admin.invites.emptyMessage')}
         headerActions={
           <AppButton

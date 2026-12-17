@@ -24,18 +24,30 @@ import { type DragEvent, type FormEvent, useCallback, useEffect, useRef, useStat
 import { useTranslation } from 'react-i18next';
 import {
   AppButton,
+  AppFilterPills,
   AppModal,
+  AppTabs,
   CodePill,
   FormField,
   GlassCard,
   GlassSkeleton,
+  KpiCard,
   StatusBadge,
   TextInput,
 } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
-import { batchStatusTone, formatBytes, isPureLatinCode, rowStatusTone } from './importHelpers';
+import {
+  batchStatusTone,
+  formatBytes,
+  formatFieldLabel,
+  formatIssueValue,
+  formatProfileName,
+  isPureLatinCode,
+  rowStatusTone,
+  sanitizeIssueMessage,
+} from './importHelpers';
 
 type WizardStage = 'upload' | 'review' | 'commit';
 
@@ -62,7 +74,7 @@ export function ImportWizardTab({
 }: ImportWizardTabProps) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
-  const { num } = useFormat();
+  const { num, dateTimeTehran, effectiveDigits } = useFormat();
   const isFa = prefs.language === 'fa';
 
   const [stage, setStage] = useState<WizardStage>('upload');
@@ -314,36 +326,30 @@ export function ImportWizardTab({
     ? IMPORT_SHEET_TYPES.reduce((a, s) => a + (commitResult.counts_by_sheet[s]?.unchanged ?? 0), 0)
     : 0;
 
+  const defaultProfile = profiles.find((p) => p.is_default) ?? null;
+  const nonDefaultProfiles = profiles.filter((p) => p.id !== defaultProfile?.id);
+  const defaultProfileLabel = defaultProfile
+    ? formatProfileName(defaultProfile, t, isFa)
+    : t('imports.wizard.profileDefault');
+
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {/* 3-Stage Stepper */}
-      <GlassCard className="p-2">
-        <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap">
-          {(['upload', 'review', 'commit'] as const).map((key) => {
-            const active = stage === key;
-            const disabled = key !== 'upload' && !activeBatch;
-            return (
-              <button
-                key={key}
-                type="button"
-                data-testid={`wizard-stage-${key}`}
-                disabled={disabled}
-                onClick={() => {
-                  setStage(key);
-                  setPage(1);
-                }}
-                className={`shrink-0 cursor-pointer whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-semibold transition-colors duration-200 disabled:cursor-not-allowed disabled:opacity-45 sm:text-sm ${
-                  active
-                    ? 'bg-accent text-on-accent shadow-sm'
-                    : 'surface-inset text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.14)]'
-                }`}
-              >
-                {t(`imports.stages.${key}`)}
-              </button>
-            );
-          })}
-        </div>
-      </GlassCard>
+      <AppTabs
+        variant="sub"
+        ariaLabel={t('imports.wizard.stagesAria')}
+        value={stage}
+        onChange={(key) => {
+          setStage(key);
+          setPage(1);
+        }}
+        items={(['upload', 'review', 'commit'] as const).map((key) => ({
+          key,
+          label: t(`imports.stages.${key}`),
+          disabled: key !== 'upload' && !activeBatch,
+          testId: `wizard-stage-${key}`,
+        }))}
+      />
 
       {errorMsg ? (
         <div
@@ -377,10 +383,10 @@ export function ImportWizardTab({
                   onChange={(e) => setSelectedProfileId(e.target.value)}
                   className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-3 py-1.5 text-sm text-fg focus-visible:outline-2 focus-visible:outline-accent"
                 >
-                  <option value="">{t('imports.wizard.profileDefault')}</option>
-                  {profiles.map((p) => (
+                  <option value="">{defaultProfileLabel}</option>
+                  {nonDefaultProfiles.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name}
+                      {formatProfileName(p, t, isFa)}
                     </option>
                   ))}
                 </select>
@@ -399,11 +405,18 @@ export function ImportWizardTab({
                     }}
                     className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-3 py-1.5 text-sm text-fg focus-visible:outline-2 focus-visible:outline-accent"
                   >
-                    {batches.map((b) => (
-                      <option key={b.id} value={b.id}>
-                        {b.filename} ({num(b.total_rows)})
-                      </option>
-                    ))}
+                    {batches.map((b) => {
+                      const dt = dateTimeTehran(b.created_at);
+                      const stamp = (isFa ? dt.jalaliDateTime : dt.gregorianDateTime).replace(
+                        ' · ',
+                        ' ',
+                      );
+                      return (
+                        <option key={b.id} value={b.id}>
+                          {`${b.filename} · ${stamp} — ${t(`imports.statusShort.${b.status}`)} (${num(b.total_rows)} ${t('imports.history.rowUnit')})`}
+                        </option>
+                      );
+                    })}
                   </select>
                 </FormField>
               ) : null}
@@ -443,7 +456,7 @@ export function ImportWizardTab({
               />
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <AppButton
-                  variant="secondary"
+                  variant="primary"
                   size="md"
                   icon={<Upload className="h-4 w-4" aria-hidden="true" />}
                   onClick={() => fileInputRef.current?.click()}
@@ -451,7 +464,7 @@ export function ImportWizardTab({
                   {t('imports.wizard.selectFiles')}
                 </AppButton>
                 <AppButton
-                  variant="primary"
+                  variant="secondary"
                   size="md"
                   data-testid="import-stage-synthetic-btn"
                   disabled={busyStage}
@@ -498,7 +511,9 @@ export function ImportWizardTab({
                         />
                         <span className="truncate">{f.name}</span>
                       </span>
-                      <span className="shrink-0 tabular-nums">{formatBytes(f.size)}</span>
+                      <span className="shrink-0 tabular-nums">
+                        {formatBytes(f.size, isFa, effectiveDigits)}
+                      </span>
                     </li>
                   ))}
                 </ul>
@@ -512,17 +527,19 @@ export function ImportWizardTab({
               className="flex min-w-0 flex-col gap-4 p-4 sm:p-5"
               data-testid="import-batch-summary"
             >
-              <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
                 <div className="min-w-0">
-                  <p className="truncate text-sm font-bold text-fg">{activeBatch.filename}</p>
-                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                  <p className="break-all text-sm font-bold text-fg">
+                    <bdi dir="ltr">{activeBatch.filename}</bdi>
+                  </p>
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                     <StatusBadge
                       tone={batchStatusTone(activeBatch.status)}
                       label={t(`imports.status.${activeBatch.status}`)}
                     />
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <AppButton
                     variant="secondary"
                     size="sm"
@@ -546,50 +563,41 @@ export function ImportWizardTab({
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] font-medium text-muted">
-                    {t('imports.wizard.totalRows')}
-                  </p>
-                  <p
-                    className="mt-1 text-lg font-extrabold tabular-nums text-fg"
-                    data-testid="summary-total-rows"
-                  >
-                    {num(activeBatch.total_rows)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] font-medium text-muted">{t('imports.wizard.errors')}</p>
-                  <p className="mt-1 text-lg font-extrabold tabular-nums text-danger">
-                    {num(activeBatch.error_count)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] font-medium text-muted">
-                    {t('imports.wizard.warnings')}
-                  </p>
-                  <p
-                    className="mt-1 text-lg font-extrabold tabular-nums text-warning"
-                    data-testid="summary-warning-count"
-                  >
-                    {num(activeBatch.warning_count)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] font-medium text-muted">
-                    {t('imports.wizard.normalized')}
-                  </p>
-                  <p className="mt-1 text-lg font-extrabold tabular-nums text-info">
-                    {num(activeBatch.info_count)}
-                  </p>
-                </div>
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.totalRows')}
+                  value={num(activeBatch.total_rows)}
+                  valueTestId="summary-total-rows"
+                />
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.errors')}
+                  value={num(activeBatch.error_count)}
+                  valueTone="danger"
+                />
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.warnings')}
+                  value={num(activeBatch.warning_count)}
+                  valueTone="warning"
+                  valueTestId="summary-warning-count"
+                />
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.normalized')}
+                  value={num(activeBatch.info_count)}
+                  valueTone="info"
+                />
               </div>
 
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
                 {activeBatch.summary.sheets.map((sh) => (
-                  <div
+                  <GlassCard
                     key={sh.sheet_type}
+                    variant="inset"
+                    halo
                     data-testid={`sheet-summary-${sh.sheet_type}`}
-                    className="surface-inset flex flex-col gap-1.5 rounded-xl p-3"
+                    className="flex flex-col gap-2 overflow-hidden p-3"
                   >
                     <p className="text-xs font-bold text-fg">
                       {t(`imports.sheets.${sh.sheet_type}`)}
@@ -598,16 +606,24 @@ export function ImportWizardTab({
                       {t('common.rowsCount')}:{' '}
                       <strong className="tabular-nums text-fg">{num(sh.total_rows)}</strong>
                     </p>
-                    <div className="flex flex-wrap items-center gap-1">
-                      <StatusBadge tone="danger" showDot={false} label={`${num(sh.error_count)}`} />
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge
+                        tone="danger"
+                        showDot={false}
+                        label={`${t('imports.counts.errors')}: ${num(sh.error_count)}`}
+                      />
                       <StatusBadge
                         tone="warning"
                         showDot={false}
-                        label={`${num(sh.warning_count)}`}
+                        label={`${t('imports.counts.warnings')}: ${num(sh.warning_count)}`}
                       />
-                      <StatusBadge tone="info" showDot={false} label={`${num(sh.info_count)}`} />
+                      <StatusBadge
+                        tone="info"
+                        showDot={false}
+                        label={`${t('imports.counts.normalized')}: ${num(sh.info_count)}`}
+                      />
                     </div>
-                  </div>
+                  </GlassCard>
                 ))}
               </div>
             </GlassCard>
@@ -622,46 +638,34 @@ export function ImportWizardTab({
       {/* STAGE 2: REVIEW & RESOLVE */}
       {stage === 'review' && activeBatch ? (
         <GlassCard halo className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap">
-              {(['all', ...IMPORT_SHEET_TYPES] as const).map((key) => (
-                <button
-                  key={key}
-                  type="button"
-                  onClick={() => {
-                    setSheetFilter(key);
-                    setPage(1);
-                  }}
-                  className={`shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                    sheetFilter === key
-                      ? 'bg-accent text-on-accent'
-                      : 'surface-inset text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.14)]'
-                  }`}
-                >
-                  {t(`imports.sheets.${key}`)}
-                </button>
-              ))}
-            </div>
-            <div className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap">
-              {(['all', 'error', 'warning', 'info_normalized'] as const).map((sev) => (
-                <button
-                  key={sev}
-                  type="button"
-                  data-testid={`filter-severity-${sev}`}
-                  onClick={() => {
-                    setSeverityFilter(sev);
-                    setPage(1);
-                  }}
-                  className={`shrink-0 cursor-pointer whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-semibold transition-colors ${
-                    severityFilter === sev
-                      ? 'bg-accent text-on-accent'
-                      : 'surface-inset text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.14)]'
-                  }`}
-                >
-                  {t(`imports.severity.${sev}`)}
-                </button>
-              ))}
-            </div>
+          <div className="flex flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
+            <AppFilterPills
+              wrap={false}
+              ariaLabel={t('imports.wizard.sheetFilterAria')}
+              value={sheetFilter}
+              onChange={(key) => {
+                setSheetFilter(key);
+                setPage(1);
+              }}
+              items={(['all', ...IMPORT_SHEET_TYPES] as const).map((key) => ({
+                key,
+                label: t(`imports.sheets.${key}`),
+              }))}
+            />
+            <AppFilterPills
+              wrap={false}
+              ariaLabel={t('imports.wizard.severityFilterAria')}
+              value={severityFilter}
+              onChange={(sev) => {
+                setSeverityFilter(sev);
+                setPage(1);
+              }}
+              items={(['all', 'error', 'warning', 'info_normalized'] as const).map((sev) => ({
+                key: sev,
+                label: t(`imports.severity.${sev}`),
+                testId: `filter-severity-${sev}`,
+              }))}
+            />
           </div>
 
           {rowsLoading ? (
@@ -678,8 +682,8 @@ export function ImportWizardTab({
                     key={row.id}
                     className="surface-inset flex min-w-0 flex-col gap-2.5 rounded-2xl p-3.5"
                   >
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <div className="flex min-w-0 flex-col gap-1">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 flex-col gap-1">
                         <div className="flex flex-wrap items-center gap-1.5">
                           <StatusBadge
                             tone="neutral"
@@ -704,6 +708,7 @@ export function ImportWizardTab({
                       <StatusBadge
                         tone={rowStatusTone(row.status)}
                         label={t(`imports.status.${row.status}`)}
+                        className="shrink-0"
                       />
                     </div>
 
@@ -719,127 +724,144 @@ export function ImportWizardTab({
                                 ? 'warning'
                                 : 'info';
                           const isSwap = iss.rule_code === 'SWAPPED_PLATE_WAYBILL';
+                          const issueTitle = t(`imports.issueTitles.${iss.rule_code}`, {
+                            defaultValue: iss.rule_code,
+                          });
+                          const hasActions =
+                            !isCommitted &&
+                            ((isOpen && isSwap) ||
+                              (isOpen && !isSwap && iss.severity !== 'info_normalized') ||
+                              !isOpen);
                           return (
                             <div
                               key={iss.id}
                               data-testid={`issue-item-${iss.rule_code}`}
-                              className="flex min-w-0 flex-col gap-2 rounded-xl border border-line/50 bg-[rgb(var(--bg-0-rgb)/0.35)] p-2.5"
+                              className="flex min-w-0 flex-col gap-2.5 rounded-xl border border-line/60 bg-[rgb(var(--surface-rgb)/0.65)] p-3"
                             >
-                              <div className="flex flex-wrap items-start justify-between gap-2">
-                                <div className="min-w-0 flex-1">
-                                  <div className="flex flex-wrap items-center gap-1.5">
-                                    <StatusBadge
-                                      tone={tone}
-                                      showDot={false}
-                                      label={t(`imports.severity.${iss.severity}`)}
-                                    />
-                                    <CodePill code={iss.rule_code} />
-                                    {!isOpen ? (
-                                      <StatusBadge
-                                        tone="success"
-                                        showDot={false}
-                                        label={t(`imports.status.${iss.resolution}`)}
-                                      />
-                                    ) : null}
-                                  </div>
-                                  <p className="mt-1 break-words text-xs leading-relaxed text-fg">
-                                    {isFa ? iss.message_fa : iss.message_en}
-                                  </p>
-                                  {iss.raw_value || iss.suggested_value ? (
-                                    <p className="mt-0.5 break-words text-[11px] text-muted">
-                                      {iss.raw_value
-                                        ? `${t('imports.wizard.rawValue')}: ${iss.raw_value}`
-                                        : ''}
-                                      {iss.raw_value && iss.suggested_value && !isSwap ? ' · ' : ''}
-                                      {iss.suggested_value && !isSwap
-                                        ? `${t('imports.wizard.normalizedValue')}: ${iss.suggested_value}`
-                                        : ''}
-                                    </p>
-                                  ) : null}
-                                </div>
-
-                                {!isCommitted ? (
-                                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                                    {isOpen && isSwap ? (
-                                      <AppButton
-                                        variant="primary"
-                                        size="xs"
-                                        data-testid="issue-swap-btn"
-                                        disabled={busyIssueId === iss.id}
-                                        icon={
-                                          <ArrowLeftRight
-                                            className="h-3.5 w-3.5"
-                                            aria-hidden="true"
-                                          />
-                                        }
-                                        onClick={() => void handleIssueAction(iss, 'accept')}
-                                      >
-                                        {t('imports.wizard.swapPlateWaybill')}
-                                      </AppButton>
-                                    ) : null}
-                                    {isOpen && !isSwap && iss.severity !== 'info_normalized' ? (
-                                      <>
-                                        <AppButton
-                                          variant="secondary"
-                                          size="xs"
-                                          data-testid={`issue-override-btn-${iss.rule_code}`}
-                                          disabled={busyIssueId === iss.id}
-                                          icon={
-                                            <Edit3 className="h-3.5 w-3.5" aria-hidden="true" />
-                                          }
-                                          onClick={() =>
-                                            setOverrideTarget({
-                                              issue: iss,
-                                              value: iss.suggested_value ?? '',
-                                              note: '',
-                                              error: null,
-                                            })
-                                          }
-                                        >
-                                          {t('imports.wizard.overrideBtn')}
-                                        </AppButton>
-                                        {iss.severity === 'warning' ? (
-                                          <AppButton
-                                            variant="ghost"
-                                            size="xs"
-                                            disabled={busyIssueId === iss.id}
-                                            onClick={() => void handleIssueAction(iss, 'accept')}
-                                          >
-                                            {t('imports.wizard.acceptBtn')}
-                                          </AppButton>
-                                        ) : null}
-                                        <AppButton
-                                          variant="danger"
-                                          size="xs"
-                                          disabled={busyIssueId === iss.id}
-                                          icon={
-                                            <SkipForward
-                                              className="h-3.5 w-3.5"
-                                              aria-hidden="true"
-                                            />
-                                          }
-                                          onClick={() => void handleIssueAction(iss, 'skip')}
-                                        >
-                                          {t('imports.wizard.skipRowBtn')}
-                                        </AppButton>
-                                      </>
-                                    ) : null}
-                                    {!isOpen ? (
-                                      <AppButton
-                                        variant="ghost"
-                                        size="xs"
-                                        disabled={busyIssueId === iss.id}
-                                        icon={
-                                          <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
-                                        }
-                                        onClick={() => void handleIssueAction(iss, 'reopen')}
-                                      >
-                                        {t('imports.wizard.reopenBtn')}
-                                      </AppButton>
-                                    ) : null}
-                                  </div>
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <StatusBadge
+                                  tone={tone}
+                                  showDot={false}
+                                  label={t(`imports.severity.${iss.severity}`)}
+                                />
+                                <span title={iss.rule_code} className="text-xs font-bold text-fg">
+                                  {issueTitle}
+                                </span>
+                                {!isOpen ? (
+                                  <StatusBadge
+                                    tone="success"
+                                    showDot={false}
+                                    label={t(`imports.status.${iss.resolution}`)}
+                                  />
                                 ) : null}
                               </div>
+
+                              <div className="min-w-0">
+                                <p className="break-words text-xs leading-relaxed text-fg">
+                                  {sanitizeIssueMessage(
+                                    isFa ? iss.message_fa : iss.message_en,
+                                    isFa,
+                                  )}
+                                </p>
+                                {iss.raw_value || (iss.suggested_value && !isSwap) ? (
+                                  <p className="mt-1 break-words text-[11px] leading-relaxed text-muted">
+                                    {iss.raw_value ? (
+                                      <>
+                                        {t('imports.wizard.rawValue')}:{' '}
+                                        <bdi dir="ltr" className="font-semibold text-fg">
+                                          {formatIssueValue(iss.raw_value, t)}
+                                        </bdi>
+                                      </>
+                                    ) : null}
+                                    {iss.raw_value && iss.suggested_value && !isSwap ? ' · ' : null}
+                                    {iss.suggested_value && !isSwap ? (
+                                      <>
+                                        {t('imports.wizard.normalizedValue')}:{' '}
+                                        <bdi className="font-semibold text-fg">
+                                          {formatIssueValue(iss.suggested_value, t)}
+                                        </bdi>
+                                      </>
+                                    ) : null}
+                                  </p>
+                                ) : null}
+                              </div>
+
+                              {hasActions ? (
+                                <div className="flex flex-wrap items-center gap-1.5 border-t border-line/50 pt-2">
+                                  {isOpen && isSwap ? (
+                                    <AppButton
+                                      variant="primary"
+                                      size="sm"
+                                      data-testid="issue-swap-btn"
+                                      disabled={busyIssueId === iss.id}
+                                      icon={
+                                        <ArrowLeftRight
+                                          className="h-3.5 w-3.5"
+                                          aria-hidden="true"
+                                        />
+                                      }
+                                      onClick={() => void handleIssueAction(iss, 'accept')}
+                                    >
+                                      {t('imports.wizard.swapPlateWaybill')}
+                                    </AppButton>
+                                  ) : null}
+                                  {isOpen && !isSwap && iss.severity !== 'info_normalized' ? (
+                                    <>
+                                      <AppButton
+                                        variant="secondary"
+                                        size="sm"
+                                        data-testid={`issue-override-btn-${iss.rule_code}`}
+                                        disabled={busyIssueId === iss.id}
+                                        icon={<Edit3 className="h-3.5 w-3.5" aria-hidden="true" />}
+                                        onClick={() =>
+                                          setOverrideTarget({
+                                            issue: iss,
+                                            value: iss.suggested_value ?? '',
+                                            note: '',
+                                            error: null,
+                                          })
+                                        }
+                                      >
+                                        {t('imports.wizard.overrideBtn')}
+                                      </AppButton>
+                                      {iss.severity === 'warning' ? (
+                                        <AppButton
+                                          variant="secondary"
+                                          size="sm"
+                                          disabled={busyIssueId === iss.id}
+                                          onClick={() => void handleIssueAction(iss, 'accept')}
+                                        >
+                                          {t('imports.wizard.acceptBtn')}
+                                        </AppButton>
+                                      ) : null}
+                                      <AppButton
+                                        variant="danger"
+                                        size="sm"
+                                        disabled={busyIssueId === iss.id}
+                                        icon={
+                                          <SkipForward className="h-3.5 w-3.5" aria-hidden="true" />
+                                        }
+                                        onClick={() => void handleIssueAction(iss, 'skip')}
+                                      >
+                                        {t('imports.wizard.skipRowBtn')}
+                                      </AppButton>
+                                    </>
+                                  ) : null}
+                                  {!isOpen ? (
+                                    <AppButton
+                                      variant="secondary"
+                                      size="sm"
+                                      disabled={busyIssueId === iss.id}
+                                      icon={
+                                        <RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />
+                                      }
+                                      onClick={() => void handleIssueAction(iss, 'reopen')}
+                                    >
+                                      {t('imports.wizard.reopenBtn')}
+                                    </AppButton>
+                                  ) : null}
+                                </div>
+                              ) : null}
                             </div>
                           );
                         })}
@@ -857,7 +879,7 @@ export function ImportWizardTab({
             <div className="flex items-center gap-2 text-xs text-muted">
               <AppButton
                 variant="secondary"
-                size="xs"
+                size="sm"
                 disabled={page <= 1}
                 onClick={() => setPage((p) => Math.max(1, p - 1))}
               >
@@ -869,7 +891,7 @@ export function ImportWizardTab({
               </span>
               <AppButton
                 variant="secondary"
-                size="xs"
+                size="sm"
                 disabled={page >= totalPages}
                 onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
               >
@@ -911,51 +933,44 @@ export function ImportWizardTab({
               </div>
 
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] text-muted">{t('imports.wizard.inserted')}</p>
-                  <p
-                    className="mt-1 text-lg font-extrabold tabular-nums text-success"
-                    data-testid="commit-inserted-count"
-                  >
-                    {num(commitTotalInserted)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] text-muted">{t('imports.wizard.updated')}</p>
-                  <p className="mt-1 text-lg font-extrabold tabular-nums text-info">
-                    {num(commitTotalUpdated)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] text-muted">{t('imports.wizard.unchanged')}</p>
-                  <p
-                    className="mt-1 text-lg font-extrabold tabular-nums text-fg"
-                    data-testid="commit-unchanged-count"
-                  >
-                    {num(commitTotalUnchanged)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] text-muted">{t('imports.wizard.skipped')}</p>
-                  <p className="mt-1 text-lg font-extrabold tabular-nums text-muted">
-                    {num(commitResult.skipped_rows)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] text-muted">{t('imports.wizard.stockMovesCreated')}</p>
-                  <p
-                    className="mt-1 text-lg font-extrabold tabular-nums text-accent"
-                    data-testid="commit-moves-count"
-                  >
-                    {num(commitResult.stock_moves_created)}
-                  </p>
-                </div>
-                <div className="surface-inset rounded-xl p-3">
-                  <p className="text-[11px] text-muted">{t('imports.wizard.legacyMivsCreated')}</p>
-                  <p className="mt-1 text-lg font-extrabold tabular-nums text-fg">
-                    {num(commitResult.legacy_mivs_created)}
-                  </p>
-                </div>
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.inserted')}
+                  value={num(commitTotalInserted)}
+                  valueTone="success"
+                  valueTestId="commit-inserted-count"
+                />
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.updated')}
+                  value={num(commitTotalUpdated)}
+                  valueTone="info"
+                />
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.unchanged')}
+                  value={num(commitTotalUnchanged)}
+                  valueTestId="commit-unchanged-count"
+                />
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.skipped')}
+                  value={num(commitResult.skipped_rows)}
+                  valueTone="muted"
+                />
+                <KpiCard
+                  size="compact"
+                  highlight
+                  label={t('imports.wizard.stockMovesCreated')}
+                  value={num(commitResult.stock_moves_created)}
+                  valueTone="accent"
+                  valueTestId="commit-moves-count"
+                />
+                <KpiCard
+                  size="compact"
+                  label={t('imports.wizard.legacyMivsCreated')}
+                  value={num(commitResult.legacy_mivs_created)}
+                />
               </div>
 
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -1040,7 +1055,7 @@ export function ImportWizardTab({
 
               <div className="flex flex-wrap items-center gap-2">
                 <AppButton variant="secondary" size="md" onClick={() => setStage('review')}>
-                  {t('imports.wizard.goToReview')}
+                  {t('imports.wizard.backToReview')}
                 </AppButton>
                 <AppButton
                   variant="primary"
@@ -1074,7 +1089,13 @@ export function ImportWizardTab({
             <FormField label={t('imports.wizard.overrideFieldLabel')} htmlFor="override-field-ro">
               <TextInput
                 id="override-field-ro"
-                value={overrideTarget.issue.column_key ?? overrideTarget.issue.rule_code}
+                value={
+                  overrideTarget.issue.column_key
+                    ? formatFieldLabel(overrideTarget.issue.column_key, isFa)
+                    : t(`imports.issueTitles.${overrideTarget.issue.rule_code}`, {
+                        defaultValue: overrideTarget.issue.rule_code,
+                      })
+                }
                 readOnly
                 disabled
               />

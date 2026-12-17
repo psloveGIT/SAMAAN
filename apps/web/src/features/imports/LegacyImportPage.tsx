@@ -1,10 +1,9 @@
 import type { EntityAlias, ImportBatch, ImportMappingProfile } from '@samaan/shared';
-import { ArrowLeft, ArrowRight, Database, FileSearch, History, Layers, Upload } from 'lucide-react';
+import { Database, FileSearch, History, Layers, Upload } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { AppButton, GlassCard, SectionHeader } from '../../components/ui';
+import { AppTabs, PageHeader } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
-import { usePreferences } from '../../preferences/PreferencesProvider';
 import { useAuth } from '../auth/AuthProvider';
 import { BatchHistoryTab } from './BatchHistoryTab';
 import { ImportWizardTab } from './ImportWizardTab';
@@ -20,9 +19,7 @@ export interface LegacyImportPageProps {
 
 export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
   const { t } = useTranslation();
-  const { prefs } = usePreferences();
   const { tenancy } = useAuth();
-  const isFa = prefs.language === 'fa';
 
   const perms = tenancy?.permissions ?? [];
   const canStage = perms.includes('legacy_import.stage');
@@ -80,8 +77,6 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
     [loadProfilesAndBatches],
   );
 
-  const BackIcon = isFa ? ArrowRight : ArrowLeft;
-
   const tabs: ReadonlyArray<{ key: ImportTabKey; icon: typeof Upload }> = [
     { key: 'wizard', icon: Upload },
     { key: 'records', icon: Database },
@@ -91,54 +86,29 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
   ];
 
   return (
-    <div className="flex min-w-0 flex-col gap-4" data-testid="legacy-import-page">
-      <SectionHeader
+    <div
+      className="flex min-w-0 flex-col gap-[var(--density-gap)]"
+      data-testid="legacy-import-page"
+    >
+      <PageHeader
         title={t('imports.title')}
         subtitle={t('imports.subtitle')}
-        actions={
-          onBackToDashboard ? (
-            <AppButton
-              variant="secondary"
-              size="sm"
-              icon={<BackIcon className="h-4 w-4" aria-hidden="true" />}
-              onClick={onBackToDashboard}
-            >
-              {t('imports.backToDashboard')}
-            </AppButton>
-          ) : undefined
-        }
+        onBack={onBackToDashboard}
+        backLabel={t('imports.backToDashboard')}
       />
 
-      {/* 5 Cohesive Sub-Tabs */}
-      <GlassCard className="p-2">
-        <div
-          role="tablist"
-          aria-label={t('imports.title')}
-          className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap"
-        >
-          {tabs.map(({ key, icon: Icon }) => {
-            const active = activeTab === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                role="tab"
-                aria-selected={active}
-                data-testid={`import-tab-${key}`}
-                onClick={() => setActiveTab(key)}
-                className={`inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-semibold transition-colors duration-200 sm:text-sm ${
-                  active
-                    ? 'nav-item-active text-fg'
-                    : 'text-muted hover:bg-[rgb(var(--halo-1-rgb)/0.12)] hover:text-fg'
-                }`}
-              >
-                <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>{t(`imports.tabs.${key}`)}</span>
-              </button>
-            );
-          })}
-        </div>
-      </GlassCard>
+      <AppTabs
+        variant="primary"
+        ariaLabel={t('imports.title')}
+        value={activeTab}
+        onChange={setActiveTab}
+        items={tabs.map(({ key, icon: Icon }) => ({
+          key,
+          label: t(`imports.tabs.${key}`),
+          icon: <Icon className="h-4 w-4" aria-hidden="true" />,
+          testId: `import-tab-${key}`,
+        }))}
+      />
 
       {activeTab === 'wizard' ? (
         <ImportWizardTab

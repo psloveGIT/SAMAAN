@@ -42,7 +42,10 @@ export function BatchHistoryTab({
   return (
     <div className="flex min-w-0 flex-col gap-4">
       {canExport ? (
-        <GlassCard halo className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5">
+        <GlassCard
+          halo
+          className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:justify-between sm:p-5"
+        >
           <div className="min-w-0 flex-1">
             <h3 className="text-sm font-bold text-fg">{t('imports.history.exportCardTitle')}</h3>
             <p className="mt-1 text-xs leading-relaxed text-muted">
@@ -53,6 +56,7 @@ export function BatchHistoryTab({
             variant="primary"
             size="md"
             disabled={exporting}
+            className="w-full shrink-0 sm:w-auto"
             icon={<Download className="h-4 w-4" aria-hidden="true" />}
             onClick={() => void handleExport()}
           >
@@ -77,34 +81,56 @@ export function BatchHistoryTab({
             {batches.map((b) => {
               const dt = dateTimeTehran(b.created_at);
               return (
-                <div
+                <GlassCard
                   key={b.id}
-                  className="surface-inset flex flex-wrap items-center justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-xs"
+                  variant="inset"
+                  data-testid="history-batch-card"
+                  className="flex min-w-0 flex-col gap-3 px-3.5 py-3 text-xs sm:flex-row sm:items-center sm:justify-between"
                 >
-                  <div className="min-w-0 flex-1">
-                    <p className="truncate font-bold text-fg">{b.filename}</p>
-                    <p title={dt.fullText} className="mt-0.5 tabular-nums text-[11px] text-muted">
-                      {isFa ? dt.jalaliDateTime : dt.gregorianDateTime} ·{' '}
-                      {t('imports.history.rowsCol')}: {num(b.total_rows)}
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <StatusBadge tone="danger" showDot={false} label={num(b.error_count)} />
-                    <StatusBadge tone="warning" showDot={false} label={num(b.warning_count)} />
-                    <StatusBadge
-                      tone={batchStatusTone(b.status)}
-                      label={t(`imports.status.${b.status}`)}
-                    />
-                    <AppButton
-                      variant="secondary"
-                      size="xs"
-                      icon={<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />}
-                      onClick={() => onOpenBatch(b.id)}
+                  <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                    <p
+                      data-testid="history-batch-filename"
+                      className="break-all font-bold leading-snug text-fg"
                     >
-                      {t('imports.history.openInWizard')}
-                    </AppButton>
+                      <bdi dir="ltr">{b.filename}</bdi>
+                    </p>
+                    <p title={dt.fullText} className="tabular-nums text-[11px] text-muted">
+                      <bdi dir="ltr">{isFa ? dt.jalaliDateTime : dt.gregorianDateTime}</bdi> ·{' '}
+                      {t('imports.history.rowsCol')}:{' '}
+                      <strong className="text-fg">{num(b.total_rows)}</strong>
+                    </p>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <StatusBadge
+                        tone="danger"
+                        showDot={false}
+                        label={`${t('imports.counts.errors')}: ${num(b.error_count)}`}
+                      />
+                      <StatusBadge
+                        tone="warning"
+                        showDot={false}
+                        label={`${t('imports.counts.warnings')}: ${num(b.warning_count)}`}
+                      />
+                      <StatusBadge
+                        tone="info"
+                        showDot={false}
+                        label={`${t('imports.counts.normalized')}: ${num(b.info_count)}`}
+                      />
+                      <StatusBadge
+                        tone={batchStatusTone(b.status)}
+                        label={t(`imports.statusShort.${b.status}`)}
+                      />
+                    </div>
                   </div>
-                </div>
+                  <AppButton
+                    variant="secondary"
+                    size="sm"
+                    className="w-full shrink-0 sm:w-auto"
+                    icon={<ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => onOpenBatch(b.id)}
+                  >
+                    {t('imports.history.openInWizard')}
+                  </AppButton>
+                </GlassCard>
               );
             })}
           </div>

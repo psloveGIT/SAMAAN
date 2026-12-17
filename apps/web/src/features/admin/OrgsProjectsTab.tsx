@@ -45,6 +45,14 @@ function stripRedundantCodeSuffix(label: string, code: string): string {
   return label.replace(new RegExp(`\\s*\\(${escaped}\\)\\s*$`, 'i'), '').trim();
 }
 
+function stripRedundantUnitSuffix(label: string, code: string, lang: 'fa' | 'en'): string {
+  const withoutCode = stripRedundantCodeSuffix(label, code);
+  if (lang === 'fa') {
+    return withoutCode.replace(/\s*\([A-Za-z0-9\s/&-]+\)\s*$/u, '').trim();
+  }
+  return withoutCode;
+}
+
 export function OrgsProjectsTab() {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
@@ -84,6 +92,8 @@ export function OrgsProjectsTab() {
   const [unitCode, setUnitCode] = useState('');
   const [unitNameFa, setUnitNameFa] = useState('');
   const [unitNameEn, setUnitNameEn] = useState('');
+  const [unitCodeError, setUnitCodeError] = useState<string | null>(null);
+  const [unitNameFaError, setUnitNameFaError] = useState<string | null>(null);
   const [unitError, setUnitError] = useState<string | null>(null);
   const [unitSubmitting, setUnitSubmitting] = useState(false);
 
@@ -173,6 +183,8 @@ export function OrgsProjectsTab() {
 
   useEffect(() => {
     if (selectedProjectId) {
+      setUnitCodeError(null);
+      setUnitNameFaError(null);
       setUnitError(null);
       void loadProjectDetails(selectedProjectId);
     }
@@ -321,14 +333,16 @@ export function OrgsProjectsTab() {
   // --- Unit Handlers ---
   const handleAddUnit = async (event: FormEvent) => {
     event.preventDefault();
+    setUnitCodeError(null);
+    setUnitNameFaError(null);
     setUnitError(null);
     if (!selectedProjectId) return;
     if (!unitCode.trim()) {
-      setUnitError(t('admin.orgs.validation.unitCodeRequired'));
+      setUnitCodeError(t('admin.orgs.validation.unitCodeRequired'));
       return;
     }
     if (!unitNameFa.trim()) {
-      setUnitError(t('admin.orgs.validation.unitNameFaRequired'));
+      setUnitNameFaError(t('admin.orgs.validation.unitNameFaRequired'));
       return;
     }
 
@@ -671,45 +685,60 @@ export function OrgsProjectsTab() {
               className="surface-inset flex flex-col gap-2.5 rounded-xl p-3"
             >
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                <TextInput
-                  data-testid="new-unit-code"
-                  dir={unitCode || lang === 'en' ? 'ltr' : undefined}
-                  normalize="code"
-                  value={unitCode}
-                  onChange={(e) => {
-                    setUnitCode(e.target.value);
-                    if (unitError) setUnitError(null);
-                  }}
-                  onNormalizedChange={setUnitCode}
-                  placeholder={t('admin.orgs.addUnitCode')}
-                />
-                <TextInput
-                  data-testid="new-unit-name-fa"
-                  value={unitNameFa}
-                  onChange={(e) => {
-                    setUnitNameFa(e.target.value);
-                    if (unitError) setUnitError(null);
-                  }}
-                  placeholder={t('admin.orgs.addUnitFa')}
-                />
+                <div className="flex flex-col gap-1">
+                  <TextInput
+                    data-testid="new-unit-code"
+                    dir="ltr"
+                    className="text-left"
+                    normalize="code"
+                    value={unitCode}
+                    onChange={(e) => {
+                      setUnitCode(e.target.value);
+                      if (unitCodeError) setUnitCodeError(null);
+                      if (unitError) setUnitError(null);
+                    }}
+                    onNormalizedChange={setUnitCode}
+                    placeholder={t('admin.orgs.addUnitCode')}
+                  />
+                  {unitCodeError ? (
+                    <p
+                      role="alert"
+                      data-testid="unit-form-error"
+                      className="text-xs font-medium text-danger"
+                    >
+                      {unitCodeError}
+                    </p>
+                  ) : null}
+                </div>
+                <div className="flex flex-col gap-1">
+                  <TextInput
+                    data-testid="new-unit-name-fa"
+                    value={unitNameFa}
+                    onChange={(e) => {
+                      setUnitNameFa(e.target.value);
+                      if (unitNameFaError) setUnitNameFaError(null);
+                      if (unitError) setUnitError(null);
+                    }}
+                    placeholder={t('admin.orgs.addUnitFa')}
+                  />
+                  {unitNameFaError ? (
+                    <p
+                      role="alert"
+                      data-testid="unit-form-error"
+                      className="text-xs font-medium text-danger"
+                    >
+                      {unitNameFaError}
+                    </p>
+                  ) : null}
+                </div>
                 <TextInput
                   data-testid="new-unit-name-en"
                   dir="ltr"
+                  className="text-left sm:col-span-2"
                   value={unitNameEn}
                   onChange={(e) => setUnitNameEn(e.target.value)}
                   placeholder={t('admin.orgs.addUnitEn')}
                 />
-                <AppButton
-                  type="submit"
-                  variant="primary"
-                  size="sm"
-                  disabled={unitSubmitting}
-                  data-testid="add-unit-submit"
-                  className="min-h-[var(--control-h)] w-full whitespace-nowrap"
-                  icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-                >
-                  {t('admin.orgs.addUnitBtn')}
-                </AppButton>
               </div>
               {unitError ? (
                 <div
@@ -721,6 +750,18 @@ export function OrgsProjectsTab() {
                   <span>{unitError}</span>
                 </div>
               ) : null}
+              <div className="flex justify-end">
+                <AppButton
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={unitSubmitting}
+                  data-testid="add-unit-submit"
+                  icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                >
+                  {t('admin.orgs.addUnitBtn')}
+                </AppButton>
+              </div>
             </form>
 
             {units.length === 0 ? (
@@ -737,28 +778,32 @@ export function OrgsProjectsTab() {
                   >
                     <CodePill code={u.code} tone="accent" />
                     <span className="font-semibold text-fg">
-                      {lang === 'fa' ? u.name_fa : u.name_en}
+                      {stripRedundantUnitSuffix(
+                        lang === 'fa' ? u.name_fa : u.name_en,
+                        u.code,
+                        lang,
+                      )}
                     </span>
-                    <button
-                      type="button"
+                    <AppButton
+                      variant="ghost"
+                      size="xs"
+                      className="px-1 text-muted hover:text-accent"
                       data-testid={`edit-unit-btn-${u.code}`}
                       onClick={() => openEditUnitModal(u)}
                       aria-label={`${t('common.edit')} ${u.code}`}
                       title={t('common.edit')}
-                      className="cursor-pointer text-muted transition-colors hover:text-accent"
-                    >
-                      <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
+                      icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
+                    />
+                    <AppButton
+                      variant="ghost"
+                      size="xs"
+                      className="px-1 text-muted hover:text-danger"
                       data-testid={`delete-unit-btn-${u.code}`}
                       onClick={() => void handleDeleteUnit(u.id)}
                       aria-label={`${t('common.delete')} ${u.code}`}
                       title={t('common.delete')}
-                      className="cursor-pointer text-muted transition-colors hover:text-danger"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
+                      icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                    />
                   </div>
                 ))}
               </div>
@@ -822,27 +867,27 @@ export function OrgsProjectsTab() {
                           {stripRedundantCodeSuffix(lang === 'fa' ? w.name_fa : w.name_en, w.code)}
                         </span>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <button
-                          type="button"
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <AppButton
+                          variant="ghost"
+                          size="xs"
+                          className="px-1 text-muted hover:text-accent"
                           data-testid={`edit-warehouse-btn-${w.code}`}
                           onClick={() => openEditWarehouseModal(w)}
                           aria-label={`${t('common.edit')} ${w.code}`}
                           title={t('common.edit')}
-                          className="cursor-pointer text-muted transition-colors hover:text-accent"
-                        >
-                          <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
+                          icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
+                        />
+                        <AppButton
+                          variant="ghost"
+                          size="xs"
+                          className="px-1 text-muted hover:text-danger"
                           data-testid={`delete-warehouse-btn-${w.code}`}
                           onClick={() => void handleDeleteWarehouse(w.id)}
                           aria-label={`${t('common.delete')} ${w.code}`}
                           title={t('common.delete')}
-                          className="cursor-pointer text-muted transition-colors hover:text-danger"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        </button>
+                          icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                        />
                       </div>
                     </div>
                   ))}
@@ -858,13 +903,13 @@ export function OrgsProjectsTab() {
                       <GlassCard
                         key={loc.id}
                         variant="inset"
-                        className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 text-xs"
+                        className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs"
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                           <CodePill code={loc.code} />
-                          <span className="text-muted">{loc.level_label}</span>
-                        </div>
-                        <div className="inline-flex items-center gap-1.5">
+                          {loc.level_label ? (
+                            <span className="break-words text-muted">{loc.level_label}</span>
+                          ) : null}
                           {lang === 'fa' ? (
                             <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-[rgb(var(--halo-1-rgb)/0.4)] bg-[rgb(var(--halo-1-rgb)/0.12)] px-2 py-0.5 text-[11px] font-semibold text-accent">
                               {STORAGE_CLASS_LABELS[loc.storage_class_mapna].fa}
@@ -872,26 +917,28 @@ export function OrgsProjectsTab() {
                           ) : (
                             <CodePill code={`MAPNA ${loc.storage_class_mapna}`} tone="accent" />
                           )}
-                          <button
-                            type="button"
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          <AppButton
+                            variant="ghost"
+                            size="xs"
+                            className="px-1 text-muted hover:text-accent"
                             data-testid={`edit-location-btn-${loc.code}`}
                             onClick={() => openEditLocationModal(loc)}
                             aria-label={`${t('common.edit')} ${loc.code}`}
                             title={t('common.edit')}
-                            className="ms-1 cursor-pointer text-muted transition-colors hover:text-accent"
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
-                          <button
-                            type="button"
+                            icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
+                          />
+                          <AppButton
+                            variant="ghost"
+                            size="xs"
+                            className="px-1 text-muted hover:text-danger"
                             data-testid={`delete-location-btn-${loc.code}`}
                             onClick={() => void handleDeleteLocation(loc.id)}
                             aria-label={`${t('common.delete')} ${loc.code}`}
                             title={t('common.delete')}
-                            className="cursor-pointer text-muted transition-colors hover:text-danger"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                          </button>
+                            icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                          />
                         </div>
                       </GlassCard>
                     ))}
@@ -949,6 +996,7 @@ export function OrgsProjectsTab() {
               id="org-code-input"
               data-testid="org-code-input"
               dir="ltr"
+              className="text-left"
               normalize="code"
               value={orgCode}
               onChange={(e) => {
@@ -975,6 +1023,7 @@ export function OrgsProjectsTab() {
               id="org-en-input"
               data-testid="org-en-input"
               dir="ltr"
+              className="text-left"
               value={orgNameEn}
               onChange={(e) => {
                 setOrgNameEn(e.target.value);
@@ -1051,6 +1100,7 @@ export function OrgsProjectsTab() {
               id="proj-code-input"
               data-testid="proj-code-input"
               dir="ltr"
+              className="text-left"
               normalize="code"
               value={projCode}
               onChange={(e) => {
@@ -1077,6 +1127,7 @@ export function OrgsProjectsTab() {
               id="proj-en-input"
               data-testid="proj-en-input"
               dir="ltr"
+              className="text-left"
               value={projNameEn}
               onChange={(e) => {
                 setProjNameEn(e.target.value);
@@ -1180,6 +1231,7 @@ export function OrgsProjectsTab() {
               id="edit-unit-code"
               data-testid="edit-unit-code"
               dir="ltr"
+              className="text-left"
               normalize="code"
               value={editUnitCode}
               onChange={(e) => setEditUnitCode(e.target.value)}
@@ -1199,6 +1251,7 @@ export function OrgsProjectsTab() {
               id="edit-unit-en"
               data-testid="edit-unit-en"
               dir="ltr"
+              className="text-left"
               value={editUnitNameEn}
               onChange={(e) => setEditUnitNameEn(e.target.value)}
             />
@@ -1252,6 +1305,7 @@ export function OrgsProjectsTab() {
               id="wh-code-input"
               data-testid="wh-code-input"
               dir="ltr"
+              className="text-left"
               normalize="code"
               value={whCode}
               onChange={(e) => {
@@ -1278,6 +1332,7 @@ export function OrgsProjectsTab() {
               id="wh-en-input"
               data-testid="wh-en-input"
               dir="ltr"
+              className="text-left"
               value={whNameEn}
               onChange={(e) => setWhNameEn(e.target.value)}
             />
@@ -1366,6 +1421,7 @@ export function OrgsProjectsTab() {
               id="loc-code-input"
               data-testid="loc-code-input"
               dir="ltr"
+              className="text-left"
               normalize="code"
               value={locCode}
               onChange={(e) => {

@@ -1,4 +1,4 @@
-import type { Role } from '@samaan/shared';
+import { type Role, toLatinDigits, toPersianDigits } from '@samaan/shared';
 import {
   AlertCircle,
   Award,
@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next';
 import {
   AppButton,
   AppDrawer,
+  AppFilterPills,
   AppModal,
   CodePill,
   DataTable,
@@ -55,7 +56,7 @@ export interface UsersApprovalsTabProps {
 export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabProps) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
-  const { num, frac, mobile } = useFormat();
+  const { num, frac, mobile, effectiveDigits } = useFormat();
   const { refreshPendingUsersCount } = useAuth();
   const lang = prefs.language;
 
@@ -68,7 +69,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
   const [approveTarget, setApproveTarget] = useState<AdminUserDto | null>(null);
   const [approveProjectId, setApproveProjectId] = useState('');
   const [approveRole, setApproveRole] = useState<Exclude<Role, 'owner'>>('specialist');
-  const [approveMaxSessions, setApproveMaxSessions] = useState(1);
+  const [approveMaxSessionsInput, setApproveMaxSessionsInput] = useState('1');
   const [approveError, setApproveError] = useState<string | null>(null);
 
   // Reject Modal state
@@ -78,7 +79,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
 
   // Edit Drawer state
   const [editTarget, setEditTarget] = useState<AdminUserDto | null>(null);
-  const [editMaxSessions, setEditMaxSessions] = useState(1);
+  const [editMaxSessionsInput, setEditMaxSessionsInput] = useState('1');
   const [editProjectId, setEditProjectId] = useState('');
   const [editRole, setEditRole] = useState<Exclude<Role, 'owner'>>('storekeeper');
   const [issuedResetCode, setIssuedResetCode] = useState<string | null>(null);
@@ -135,7 +136,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
           ? pendingMembership.role
           : 'specialist';
       setApproveRole(initialRole);
-      setApproveMaxSessions(u.max_active_sessions || 1);
+      setApproveMaxSessionsInput(String(u.max_active_sessions || 1));
     },
     [projects],
   );
@@ -143,11 +144,18 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
   const handleConfirmApprove = async () => {
     if (!approveTarget || !approveProjectId) return;
     setApproveError(null);
+    const parsedMax = Math.max(
+      1,
+      Math.min(
+        10,
+        Number.parseInt(toLatinDigits(approveMaxSessionsInput).replace(/\D/g, ''), 10) || 1,
+      ),
+    );
     try {
       await samaanApi.adminApproveUser(approveTarget.id, {
         project_assignments: [{ project_id: approveProjectId, role: approveRole }],
-        allow_multi_session: approveMaxSessions > 1,
-        max_active_sessions: approveMaxSessions,
+        allow_multi_session: parsedMax > 1,
+        max_active_sessions: parsedMax,
       });
       setApproveTarget(null);
       await loadData();
@@ -185,7 +193,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
     (u: AdminUserDto) => {
       setEditTarget(u);
       setEditError(null);
-      setEditMaxSessions(u.max_active_sessions || 1);
+      setEditMaxSessionsInput(String(u.max_active_sessions || 1));
       setEditProjectId(u.memberships[0]?.project_id ?? projects[0]?.id ?? '');
       setEditRole(
         u.memberships[0] && u.memberships[0].role !== 'owner'
@@ -201,10 +209,17 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
   const handleSaveSessionPolicy = async () => {
     if (!editTarget) return;
     setEditError(null);
+    const parsedMax = Math.max(
+      1,
+      Math.min(
+        10,
+        Number.parseInt(toLatinDigits(editMaxSessionsInput).replace(/\D/g, ''), 10) || 1,
+      ),
+    );
     try {
       await samaanApi.adminUpdateSessionPolicy(editTarget.id, {
-        allow_multi_session: editMaxSessions > 1,
-        max_active_sessions: editMaxSessions,
+        allow_multi_session: parsedMax > 1,
+        max_active_sessions: parsedMax,
       });
       await loadData();
     } catch (err) {
@@ -283,20 +298,32 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
         key: 'name',
         header: t('admin.users.colName'),
         frozen: true,
-        widthPx: 174,
+        widthPx: 204,
         sensitive: true,
-        cell: (u) => (
-          <div className="flex items-center gap-1.5 overflow-hidden">
-            <span className="truncate text-xs font-bold text-fg">
-              {getLocalizedUserName(u, lang)}
-            </span>
-            {u.trusted_email_badge ? (
-              <span title={t('auth.mapnaTrustedBadge')} className="shrink-0 text-warning">
-                <Award className="h-3.5 w-3.5" aria-hidden="true" />
-              </span>
-            ) : null}
-          </div>
-        ),
+        cell: (u) => {
+          const full = getLocalizedUserName(u, lang);
+          const parenMatch = /^(.+?)\s*(\([^)]+\))$/.exec(full);
+          const primaryName = parenMatch?.[1]?.trim() ?? full;
+          const suffixNote = parenMatch?.[2] ?? null;
+          return (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="flex min-w-0 flex-col leading-snug">
+                <span className="break-words text-xs font-bold text-fg">{primaryName}</span>
+                {suffixNote ? (
+                  <span className="break-words text-[11px] font-medium text-muted">
+                    {' '}
+                    {suffixNote}
+                  </span>
+                ) : null}
+              </div>
+              {u.trusted_email_badge ? (
+                <span title={t('auth.mapnaTrustedBadge')} className="shrink-0 text-warning">
+                  <Award className="h-3.5 w-3.5" aria-hidden="true" />
+                </span>
+              ) : null}
+            </div>
+          );
+        },
         exportValue: (u) => getLocalizedUserName(u, lang),
       },
       {
@@ -415,32 +442,17 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
     <div className="flex flex-col gap-3" data-testid="admin-users-tab">
       {/* Filter Pills + Search */}
       <GlassCard className="flex flex-wrap items-center justify-between gap-3 p-3">
-        <div className="flex flex-wrap items-center gap-1.5">
-          {filterPills.map((pill) => (
-            <AppButton
-              key={pill.key}
-              variant={statusFilter === pill.key ? 'primary' : 'secondary'}
-              size="sm"
-              data-testid={`user-filter-${pill.key}`}
-              onClick={() => setStatusFilter(pill.key)}
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <span>{pill.label}</span>
-                {'badge' in pill && pill.badge > 0 ? (
-                  <span
-                    className={`inline-flex h-5 min-w-5 items-center justify-center rounded-full px-1.5 text-[11px] font-extrabold tabular-nums ${
-                      statusFilter === pill.key
-                        ? 'bg-on-accent/20 text-on-accent'
-                        : 'bg-[rgb(var(--status-warning-rgb)/0.2)] text-warning'
-                    }`}
-                  >
-                    {num(pill.badge)}
-                  </span>
-                ) : null}
-              </span>
-            </AppButton>
-          ))}
-        </div>
+        <AppFilterPills
+          ariaLabel={t('admin.tabs.users')}
+          value={statusFilter}
+          onChange={setStatusFilter}
+          items={filterPills.map((pill) => ({
+            key: pill.key,
+            label: pill.label,
+            badge: 'badge' in pill && pill.badge > 0 ? num(pill.badge) : undefined,
+            testId: `user-filter-${pill.key}`,
+          }))}
+        />
         <div className="w-full sm:w-64">
           <TextInput
             value={search}
@@ -455,7 +467,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
         getRowId={(row) => row.id}
         columns={columns}
         title={t('admin.tabs.users')}
-        heightClass="h-[420px]"
+        heightClass="max-h-[420px]"
         emptyMessage={t('admin.users.emptyMessage')}
       />
 
@@ -533,14 +545,27 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
           <FormField label={t('admin.users.sessionLimitLabel')} htmlFor="approve-max-sessions">
             <TextInput
               id="approve-max-sessions"
+              data-testid="approve-max-sessions"
               dir="ltr"
-              type="number"
-              min={1}
-              max={10}
-              value={String(approveMaxSessions)}
-              onChange={(e) =>
-                setApproveMaxSessions(Math.max(1, Math.min(10, Number(e.target.value) || 1)))
+              className="text-left tabular-nums"
+              type="text"
+              inputMode="numeric"
+              value={
+                effectiveDigits === 'fa'
+                  ? toPersianDigits(approveMaxSessionsInput)
+                  : approveMaxSessionsInput
               }
+              onChange={(e) => {
+                const clean = toLatinDigits(e.target.value).replace(/\D/g, '').slice(0, 2);
+                setApproveMaxSessionsInput(clean);
+              }}
+              onBlur={() => {
+                const clamped = Math.max(
+                  1,
+                  Math.min(10, Number.parseInt(approveMaxSessionsInput, 10) || 1),
+                );
+                setApproveMaxSessionsInput(String(clamped));
+              }}
             />
           </FormField>
         </div>
@@ -622,14 +647,27 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
               <FormField label={t('admin.users.sessionLimitLabel')} htmlFor="edit-max-sessions">
                 <TextInput
                   id="edit-max-sessions"
+                  data-testid="edit-max-sessions"
                   dir="ltr"
-                  type="number"
-                  min={1}
-                  max={10}
-                  value={String(editMaxSessions)}
-                  onChange={(e) =>
-                    setEditMaxSessions(Math.max(1, Math.min(10, Number(e.target.value) || 1)))
+                  className="text-left tabular-nums"
+                  type="text"
+                  inputMode="numeric"
+                  value={
+                    effectiveDigits === 'fa'
+                      ? toPersianDigits(editMaxSessionsInput)
+                      : editMaxSessionsInput
                   }
+                  onChange={(e) => {
+                    const clean = toLatinDigits(e.target.value).replace(/\D/g, '').slice(0, 2);
+                    setEditMaxSessionsInput(clean);
+                  }}
+                  onBlur={() => {
+                    const clamped = Math.max(
+                      1,
+                      Math.min(10, Number.parseInt(editMaxSessionsInput, 10) || 1),
+                    );
+                    setEditMaxSessionsInput(String(clamped));
+                  }}
                 />
               </FormField>
               <AppButton variant="primary" size="sm" onClick={() => void handleSaveSessionPolicy()}>
