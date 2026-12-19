@@ -25,6 +25,7 @@
     "db:migrate": "pnpm --filter @samaan/api db:migrate",
     "db:push": "pnpm --filter @samaan/api db:push",
     "db:seed": "pnpm --filter @samaan/api db:seed",
+    "db:reset": "node scripts/reset-local-db.mjs",
     "samaan:create-owner": "pnpm --filter @samaan/api samaan:create-owner",
     "samaan:reset-owner": "pnpm --filter @samaan/api samaan:reset-owner",
     "guard:privacy": "node scripts/privacy-guard.mjs"

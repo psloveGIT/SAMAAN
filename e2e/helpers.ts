@@ -37,8 +37,10 @@ export function collectExternalRequests(page: Page): string[] {
 export async function gotoAuthenticatedDashboard(page: Page): Promise<void> {
   await page.goto('/', { waitUntil: 'networkidle' });
   const quickOwnerBtn = page.getByTestId('quick-demo-owner-login');
+  const dashboardTable = page.getByTestId('data-table-section');
+  await expect(quickOwnerBtn.or(dashboardTable)).toBeVisible({ timeout: 15_000 });
   if (await quickOwnerBtn.isVisible()) {
     await quickOwnerBtn.click();
   }
-  await expect(page.getByTestId('data-table-section')).toBeVisible();
+  await expect(dashboardTable).toBeVisible({ timeout: 15_000 });
 }

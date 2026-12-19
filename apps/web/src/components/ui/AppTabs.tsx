@@ -110,53 +110,71 @@ export function AppTabs<T extends string = string>({
 
   const isPrimary = variant === 'primary';
 
+  const tabButtons = items.map((item) => {
+    const active = item.key === value;
+    const activeClasses = isPrimary
+      ? 'nav-item-active font-bold text-fg'
+      : 'sub-tab-active font-bold text-accent';
+    const inactiveClasses = isPrimary
+      ? 'border-transparent text-muted hover:bg-[rgb(var(--halo-1-rgb)/0.12)] hover:text-fg'
+      : 'border-transparent font-medium text-muted hover:bg-[rgb(var(--surface-rgb)/0.48)] hover:text-fg';
+
+    return (
+      <button
+        key={item.key}
+        type="button"
+        role="tab"
+        aria-selected={active}
+        disabled={item.disabled}
+        data-testid={item.testId}
+        title={item.title}
+        onClick={() => onChange(item.key)}
+        className={`inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-xl border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 ${
+          isPrimary
+            ? 'min-h-[38px] gap-2 px-3.5 py-1.5 text-xs font-bold'
+            : 'min-h-[30px] gap-1.5 px-3 py-1 text-xs'
+        } ${active ? activeClasses : inactiveClasses}`}
+      >
+        {item.icon ? <span className="inline-flex shrink-0 items-center">{item.icon}</span> : null}
+        <span className="[font-variant-numeric:proportional-nums]">{item.label}</span>
+        {item.badge !== undefined && item.badge !== '' ? (
+          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-lg bg-[rgb(var(--status-warning-rgb)/0.2)] px-1.5 text-[10px] font-extrabold tabular-nums text-warning">
+            {item.badge}
+          </span>
+        ) : null}
+      </button>
+    );
+  });
+
+  if (isPrimary) {
+    return (
+      <GlassCard variant="glass" className={`p-1.5 sm:p-2 ${className}`.trim()}>
+        <div
+          ref={scrollerRef}
+          role="tablist"
+          aria-label={ariaLabel}
+          style={fadeStyle}
+          className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:gap-2"
+        >
+          {tabButtons}
+        </div>
+      </GlassCard>
+    );
+  }
+
   return (
-    <GlassCard
-      variant={isPrimary ? 'glass' : 'inset'}
-      className={`${isPrimary ? 'p-1.5 sm:p-2' : 'p-1.5'} ${className}`.trim()}
+    <div
+      className={`rounded-xl border border-line/60 bg-[rgb(var(--inset-rgb)/0.48)] px-1.5 py-1 ${className}`.trim()}
     >
       <div
         ref={scrollerRef}
         role="tablist"
         aria-label={ariaLabel}
         style={fadeStyle}
-        className="no-scrollbar flex flex-nowrap items-center gap-1.5 overflow-x-auto sm:flex-wrap sm:gap-2"
+        className="no-scrollbar flex flex-nowrap items-center gap-1 overflow-x-auto sm:flex-wrap sm:gap-1.5"
       >
-        {items.map((item) => {
-          const active = item.key === value;
-          return (
-            <button
-              key={item.key}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              disabled={item.disabled}
-              data-testid={item.testId}
-              title={item.title}
-              onClick={() => onChange(item.key)}
-              className={`inline-flex shrink-0 cursor-pointer items-center whitespace-nowrap rounded-xl border transition-colors duration-200 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-accent disabled:cursor-not-allowed disabled:opacity-45 ${
-                isPrimary
-                  ? 'min-h-[38px] gap-2 px-3.5 py-1.5 text-xs font-bold'
-                  : 'min-h-[34px] gap-1.5 px-3 py-1.5 text-xs font-semibold'
-              } ${
-                active
-                  ? 'nav-item-active font-bold text-fg'
-                  : 'border-transparent text-muted hover:bg-[rgb(var(--halo-1-rgb)/0.12)] hover:text-fg'
-              }`}
-            >
-              {item.icon ? (
-                <span className="inline-flex shrink-0 items-center">{item.icon}</span>
-              ) : null}
-              <span>{item.label}</span>
-              {item.badge !== undefined && item.badge !== '' ? (
-                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-lg bg-[rgb(var(--status-warning-rgb)/0.2)] px-1.5 text-[10px] font-extrabold tabular-nums text-warning">
-                  {item.badge}
-                </span>
-              ) : null}
-            </button>
-          );
-        })}
+        {tabButtons}
       </div>
-    </GlassCard>
+    </div>
   );
 }

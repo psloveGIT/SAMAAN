@@ -99,10 +99,49 @@ input::-ms-clear {
   display: none;
 }
 
-/* Ensure native select dropdown options respect dark/light theme surface & text tokens */
-select option {
+/* Ensure native select & dropdown options respect dark/light theme surface & text tokens */
+select option,
+select optgroup {
   background-color: rgb(var(--surface-rgb));
   color: rgb(var(--text-rgb));
+}
+
+select option:checked {
+  background-color: rgb(var(--inset-rgb));
+  color: rgb(var(--accent-rgb));
+}
+
+html[data-theme="navy-gold"]:not([data-sunlight="on"]) select,
+html[data-theme="black-silver"]:not([data-sunlight="on"]) select,
+html[data-theme="green-orange"]:not([data-sunlight="on"]) select {
+  color-scheme: dark;
+  background-color: rgb(var(--inset-rgb));
+  color: rgb(var(--text-rgb));
+}
+
+html[data-theme="navy-gold"]:not([data-sunlight="on"]) select option,
+html[data-theme="navy-gold"]:not([data-sunlight="on"]) select optgroup,
+html[data-theme="black-silver"]:not([data-sunlight="on"]) select option,
+html[data-theme="black-silver"]:not([data-sunlight="on"]) select optgroup,
+html[data-theme="green-orange"]:not([data-sunlight="on"]) select option,
+html[data-theme="green-orange"]:not([data-sunlight="on"]) select optgroup {
+  color-scheme: dark;
+  background-color: rgb(var(--surface-rgb));
+  color: rgb(var(--text-rgb));
+}
+
+html[data-sunlight="on"] select,
+html[data-sunlight="on"] select option {
+  color-scheme: light;
+  background-color: #ffffff;
+  color: #000000;
+}
+
+@media (min-width: 1024px) {
+  .topbar-util-btn {
+    padding-inline: 0.5rem;
+    min-width: 2rem;
+  }
 }
 
 /* Custom subtle scrollbars */

@@ -567,6 +567,8 @@ export const importStagingRows = pgTable(
     customFields: jsonb('custom_fields').$type<Record<string, unknown>>().default({}).notNull(),
     errorCount: integer('error_count').default(0).notNull(),
     warningCount: integer('warning_count').default(0).notNull(),
+    openErrorCount: integer('open_error_count').default(0).notNull(),
+    openWarningCount: integer('open_warning_count').default(0).notNull(),
     infoCount: integer('info_count').default(0).notNull(),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
@@ -578,6 +580,8 @@ export const importStagingRows = pgTable(
       table.sourceRowNo,
     ),
     index('import_staging_rows_project_batch_idx').on(table.projectId, table.batchId),
+    index('import_staging_rows_batch_id_idx').on(table.batchId, table.id),
+    index('import_staging_rows_batch_sheet_id_idx').on(table.batchId, table.sheetType, table.id),
   ],
 );
 
@@ -616,6 +620,13 @@ export const importIssues = pgTable(
     index('import_issues_batch_sev_res_idx').on(table.batchId, table.severity, table.resolution),
     index('import_issues_row_idx').on(table.stagingRowId),
     index('import_issues_project_batch_idx').on(table.projectId, table.batchId),
+    index('import_issues_batch_res_sev_code_idx').on(
+      table.batchId,
+      table.resolution,
+      table.severity,
+      table.ruleCode,
+    ),
+    index('import_issues_row_code_idx').on(table.stagingRowId, table.ruleCode),
   ],
 );
 
@@ -659,6 +670,12 @@ export const inTransitRecords = pgTable(
     uniqueIndex('in_transit_records_project_hash_uidx').on(table.projectId, table.legacyRowHash),
     index('in_transit_records_project_idx').on(table.projectId),
     index('in_transit_records_release_idx').on(table.projectId, table.releaseNoNorm),
+    index('in_transit_records_project_id_idx').on(table.projectId, table.id),
+    index('in_transit_records_project_source_row_idx').on(
+      table.projectId,
+      table.sourceRowNo,
+      table.id,
+    ),
   ],
 );
 
@@ -703,6 +720,12 @@ export const generalArrivals = pgTable(
     uniqueIndex('general_arrivals_project_hash_uidx').on(table.projectId, table.legacyRowHash),
     index('general_arrivals_project_idx').on(table.projectId),
     index('general_arrivals_an_idx').on(table.projectId, table.arrivalNoticeNoNorm),
+    index('general_arrivals_project_id_idx').on(table.projectId, table.id),
+    index('general_arrivals_project_source_row_idx').on(
+      table.projectId,
+      table.sourceRowNo,
+      table.id,
+    ),
   ],
 );
 
@@ -786,6 +809,9 @@ export const stockLots = pgTable(
       table.packageNoNorm,
     ),
     index('stock_lots_tag_idx').on(table.projectId, table.tagKksNorm),
+    index('stock_lots_project_id_idx').on(table.projectId, table.id),
+    index('stock_lots_project_source_row_idx').on(table.projectId, table.sourceRowNo, table.id),
+    index('stock_lots_project_packing_no_idx').on(table.projectId, table.packingListNo),
     check(
       'stock_lots_storage_class_md1_chk',
       sql`${table.storageClass} IS NULL OR ${table.storageClass} IN ('A', 'B', 'C', 'D')`,
@@ -825,6 +851,7 @@ export const stockLotLegacyMivs = pgTable(
       table.seqNo,
     ),
     index('stock_lot_legacy_mivs_lot_idx').on(table.lotId),
+    index('stock_lot_legacy_mivs_project_lot_idx').on(table.projectId, table.lotId),
   ],
 );
 
@@ -906,6 +933,12 @@ export const freightLiquidityRecords = pgTable(
     ),
     index('freight_liquidity_records_project_idx').on(table.projectId),
     index('freight_liquidity_records_req_idx').on(table.projectId, table.requestNoNorm),
+    index('freight_liquidity_records_project_id_idx').on(table.projectId, table.id),
+    index('freight_liquidity_records_project_source_row_idx').on(
+      table.projectId,
+      table.sourceRowNo,
+      table.id,
+    ),
   ],
 );
 
@@ -925,15 +958,22 @@ export const legacyPdfAttachments = pgTable(
     matchedLabel: text('matched_label'),
     confidence: integer('confidence').default(0).notNull(),
     status: text('status').default('linked').notNull(),
+    matchSource: text('match_source').default('filename').notNull(),
+    isImageScan: boolean('is_image_scan').default(false).notNull(),
     createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
     createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
-    uniqueIndex('legacy_pdf_attachments_project_filename_uidx').on(table.projectId, table.filename),
+    uniqueIndex('legacy_pdf_attachments_project_file_target_uidx').on(
+      table.projectId,
+      table.filename,
+      table.matchedDocType,
+      sql`COALESCE(${table.matchedDocNo}, '')`,
+    ),
     index('legacy_pdf_attachments_project_idx').on(table.projectId),
     check(
       'legacy_pdf_attachments_doc_type_chk',
-      sql`${table.matchedDocType} IN ('an', 'opi', 'miv', 'smr', 'packing', 'unknown')`,
+      sql`${table.matchedDocType} IN ('an', 'opi', 'opi_invite', 'mer', 'rep', 'gcv', 'miv', 'smr', 'bmr', 'daor', 'mnf', 'packing', 'unknown')`,
     ),
     check(
       'legacy_pdf_attachments_status_chk',

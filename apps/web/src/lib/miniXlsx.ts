@@ -1,10 +1,14 @@
 import type { ImportSheetType } from '@samaan/shared';
 
+export type MiniXlsxColAlign = 'text' | 'text_wrap' | 'center' | 'multiline' | 'number' | 'row_no';
+
 export interface MiniXlsxSheet {
   name: string;
   sheetType: ImportSheetType;
   headers: readonly string[];
   rows: ReadonlyArray<ReadonlyArray<string | number | boolean | null | undefined>>;
+  columnWidths?: readonly number[];
+  columnAligns?: readonly MiniXlsxColAlign[];
 }
 
 const CRC_TABLE = new Uint32Array(256);
@@ -48,6 +52,16 @@ function escapeXml(value: string): string {
 function buildWorksheetXml(sheet: MiniXlsxSheet): string {
   const rowsXml: string[] = [];
 
+  const colsXml =
+    sheet.headers.length > 0
+      ? `<cols>${sheet.headers
+          .map(
+            (_h, ci) =>
+              `<col min="${ci + 1}" max="${ci + 1}" width="${sheet.columnWidths?.[ci] ?? 16}" customWidth="1"/>`,
+          )
+          .join('')}</cols>`
+      : '';
+
   // Row 1: header
   const headerCells = sheet.headers
     .map(
@@ -55,35 +69,53 @@ function buildWorksheetXml(sheet: MiniXlsxSheet): string {
         `<c r="${colLetter(ci)}1" s="1" t="inlineStr"><is><t xml:space="preserve">${escapeXml(h)}</t></is></c>`,
     )
     .join('');
-  rowsXml.push(`<row r="1">${headerCells}</row>`);
+  rowsXml.push(`<row r="1" ht="30" customHeight="1">${headerCells}</row>`);
 
   // Data rows
   for (let ri = 0; ri < sheet.rows.length; ri += 1) {
     const row = sheet.rows[ri];
     if (!row) continue;
     const excelRow = ri + 2;
+    let maxLines = 1;
     const cells: string[] = [];
     for (let ci = 0; ci < sheet.headers.length; ci += 1) {
       const val = row[ci];
       if (val === null || val === undefined || val === '') continue;
       const ref = `${colLetter(ci)}${excelRow}`;
+      const align = sheet.columnAligns?.[ci] ?? 'text';
       if (typeof val === 'number' && Number.isFinite(val)) {
-        cells.push(`<c r="${ref}"><v>${val}</v></c>`);
+        const styleIdx = align === 'row_no' ? 8 : Number.isInteger(val) ? 6 : 7;
+        cells.push(`<c r="${ref}" s="${styleIdx}"><v>${val}</v></c>`);
       } else if (typeof val === 'boolean') {
-        cells.push(`<c r="${ref}" t="b"><v>${val ? 1 : 0}</v></c>`);
+        cells.push(`<c r="${ref}" s="3" t="b"><v>${val ? 1 : 0}</v></c>`);
       } else {
+        const text = String(val).replace(/\r\n?/g, '\n');
+        if (text.includes('\n')) {
+          maxLines = Math.max(maxLines, text.split('\n').length);
+        }
+        const styleIdx =
+          text.includes('\n') || align === 'multiline'
+            ? 4
+            : align === 'text_wrap'
+              ? 5
+              : align === 'center'
+                ? 3
+                : 2;
         cells.push(
-          `<c r="${ref}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(String(val))}</t></is></c>`,
+          `<c r="${ref}" s="${styleIdx}" t="inlineStr"><is><t xml:space="preserve">${escapeXml(text)}</t></is></c>`,
         );
       }
     }
-    rowsXml.push(`<row r="${excelRow}">${cells.join('')}</row>`);
+    const rowHeight = maxLines > 1 ? Math.max(24, maxLines * 17 + 8) : 22;
+    rowsXml.push(`<row r="${excelRow}" ht="${rowHeight}" customHeight="1">${cells.join('')}</row>`);
   }
 
   return (
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
     '<sheetViews><sheetView rightToLeft="1" workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
+    '<sheetFormatPr defaultRowHeight="20"/>' +
+    colsXml +
     `<sheetData>${rowsXml.join('')}</sheetData>` +
     '</worksheet>'
   );
@@ -230,11 +262,42 @@ export function buildMiniXlsxBlob(sheets: readonly MiniXlsxSheet[]): Blob {
   const stylesXml =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>' +
     '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-    '<fonts count="2"><font><sz val="10"/><name val="Tahoma"/></font><font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font></fonts>' +
-    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill></fills>' +
-    '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
+    '<numFmts count="2">' +
+    '<numFmt numFmtId="164" formatCode="#,##0"/>' +
+    '<numFmt numFmtId="165" formatCode="#,##0.###"/>' +
+    '</numFmts>' +
+    '<fonts count="2">' +
+    '<font><sz val="10"/><name val="Tahoma"/></font>' +
+    '<font><b/><sz val="10"/><color rgb="FFFFFFFF"/><name val="Tahoma"/></font>' +
+    '</fonts>' +
+    '<fills count="3">' +
+    '<fill><patternFill patternType="none"/></fill>' +
+    '<fill><patternFill patternType="gray125"/></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF1E3A5F"/></patternFill></fill>' +
+    '</fills>' +
+    '<borders count="2">' +
+    '<border><left/><right/><top/><bottom/><diagonal/></border>' +
+    '<border>' +
+    '<left style="thin"><color rgb="FF94A3B8"/></left>' +
+    '<right style="thin"><color rgb="FF94A3B8"/></right>' +
+    '<top style="thin"><color rgb="FF94A3B8"/></top>' +
+    '<bottom style="thin"><color rgb="FF94A3B8"/></bottom>' +
+    '<diagonal/>' +
+    '</border>' +
+    '</borders>' +
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-    '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="0" xfId="0" applyFont="1" applyFill="1"/></cellXfs>' +
+    '<cellXfs count="9">' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center" wrapText="1"/></xf>' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0" applyFont="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1" wrapText="1"/></xf>' +
+    '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>' +
+    '<xf numFmtId="165" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment horizontal="right" vertical="center" indent="1"/></xf>' +
+    '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1" applyFont="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf>' +
+    '</cellXfs>' +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
     '</styleSheet>';
 
   const entries: ZipEntryInput[] = [

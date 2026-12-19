@@ -769,41 +769,48 @@ export function OrgsProjectsTab() {
                 {t('admin.orgs.emptyUnits')}
               </p>
             ) : (
-              <div className="flex flex-wrap gap-2" data-testid="project-units-list">
+              <div
+                className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+                data-testid="project-units-list"
+              >
                 {units.map((u) => (
                   <div
                     key={u.id}
                     data-testid={`unit-chip-${u.code}`}
-                    className="surface-inset inline-flex items-center gap-2 rounded-xl px-2.5 py-1.5 text-xs"
+                    className="surface-inset flex min-w-0 items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-xs"
                   >
-                    <CodePill code={u.code} tone="accent" />
-                    <span className="font-semibold text-fg">
-                      {stripRedundantUnitSuffix(
-                        lang === 'fa' ? u.name_fa : u.name_en,
-                        u.code,
-                        lang,
-                      )}
-                    </span>
-                    <AppButton
-                      variant="ghost"
-                      size="xs"
-                      className="px-1 text-muted hover:text-accent"
-                      data-testid={`edit-unit-btn-${u.code}`}
-                      onClick={() => openEditUnitModal(u)}
-                      aria-label={`${t('common.edit')} ${u.code}`}
-                      title={t('common.edit')}
-                      icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
-                    />
-                    <AppButton
-                      variant="ghost"
-                      size="xs"
-                      className="px-1 text-muted hover:text-danger"
-                      data-testid={`delete-unit-btn-${u.code}`}
-                      onClick={() => void handleDeleteUnit(u.id)}
-                      aria-label={`${t('common.delete')} ${u.code}`}
-                      title={t('common.delete')}
-                      icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
-                    />
+                    <div className="flex min-w-0 items-center gap-2">
+                      <CodePill code={u.code} tone="accent" />
+                      <span className="truncate font-semibold text-fg">
+                        {stripRedundantUnitSuffix(
+                          lang === 'fa' ? u.name_fa : u.name_en,
+                          u.code,
+                          lang,
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <AppButton
+                        variant="ghost"
+                        size="xs"
+                        className="px-1 text-muted hover:text-accent"
+                        data-testid={`edit-unit-btn-${u.code}`}
+                        onClick={() => openEditUnitModal(u)}
+                        aria-label={`${t('common.edit')} ${u.code}`}
+                        title={t('common.edit')}
+                        icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
+                      />
+                      <AppButton
+                        variant="ghost"
+                        size="xs"
+                        className="px-1 text-muted hover:text-danger"
+                        data-testid={`delete-unit-btn-${u.code}`}
+                        onClick={() => void handleDeleteUnit(u.id)}
+                        aria-label={`${t('common.delete')} ${u.code}`}
+                        title={t('common.delete')}
+                        icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>
@@ -851,10 +858,7 @@ export function OrgsProjectsTab() {
               </div>
             ) : (
               <>
-                <div
-                  className="grid grid-cols-1 gap-2 sm:grid-cols-2"
-                  data-testid="project-warehouses-list"
-                >
+                <div className="grid grid-cols-1 gap-2" data-testid="project-warehouses-list">
                   {warehouses.map((w) => (
                     <div
                       key={w.id}
@@ -863,7 +867,7 @@ export function OrgsProjectsTab() {
                     >
                       <div className="flex min-w-0 items-center gap-2">
                         <CodePill code={w.code} tone="accent" />
-                        <span className="truncate font-semibold text-fg">
+                        <span className="break-words font-semibold text-fg">
                           {stripRedundantCodeSuffix(lang === 'fa' ? w.name_fa : w.name_en, w.code)}
                         </span>
                       </div>

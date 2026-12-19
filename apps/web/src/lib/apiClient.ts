@@ -2,6 +2,7 @@ import type {
   AuthEventType,
   CreateImportMappingProfileInput,
   ImportBatch,
+  ImportBulkResolveInput,
   ImportCommitResult,
   ImportMappingProfile,
   ImportResolutionInput,
@@ -18,7 +19,9 @@ import {
   type AdminUserDto,
   ApiClientError,
   type AuditLogDto,
+  type BulkResolveImportIssuesResponseDto,
   type CaptchaResponseDto,
+  type ClearImportProjectDataResponseDto,
   type ExportLegacyWorkbookResultDto,
   type ImportProfilesResponseDto,
   type ImportRecordsResponseDto,
@@ -45,9 +48,86 @@ import { DEMO_MODE } from './demoMode';
 
 export type BackendMode = 'api' | 'demo';
 
+export interface CheckModeOptions {
+  retries?: number;
+  retryDelayMs?: number;
+}
+
+type BackendModeListener = (mode: BackendMode) => void;
+type LiveDegradedListener = (degraded: boolean) => void;
+
+const modeListeners = new Set<BackendModeListener>();
+const liveDegradedListeners = new Set<LiveDegradedListener>();
+
 let activeMode: BackendMode = DEMO_MODE ? 'demo' : 'api';
+let liveSessionEstablished = false;
+let liveConnectionDegraded = false;
 let cachedCsrfToken: string | null = null;
 let cachedProjectId: string | null = null;
+
+function setLiveConnectionDegraded(degraded: boolean): void {
+  if (liveConnectionDegraded === degraded) return;
+  liveConnectionDegraded = degraded;
+  for (const listener of liveDegradedListeners) {
+    listener(degraded);
+  }
+}
+
+export function setLiveSessionEstablished(active: boolean): void {
+  liveSessionEstablished = active;
+  if (!active) {
+    setLiveConnectionDegraded(false);
+  }
+}
+
+export function isLiveSessionEstablished(): boolean {
+  return liveSessionEstablished;
+}
+
+export function isLiveConnectionDegraded(): boolean {
+  return liveConnectionDegraded;
+}
+
+export function subscribeLiveConnectionDegraded(listener: LiveDegradedListener): () => void {
+  liveDegradedListeners.add(listener);
+  return () => {
+    liveDegradedListeners.delete(listener);
+  };
+}
+
+function setActiveMode(next: BackendMode): void {
+  if (next === 'demo' && liveSessionEstablished) {
+    return;
+  }
+  if (activeMode === next) return;
+  if (activeMode === 'demo' && next === 'api') {
+    cachedCsrfToken = null;
+    cachedProjectId = null;
+  }
+  activeMode = next;
+  for (const listener of modeListeners) {
+    listener(next);
+  }
+}
+
+export function subscribeBackendMode(listener: BackendModeListener): () => void {
+  modeListeners.add(listener);
+  return () => {
+    modeListeners.delete(listener);
+  };
+}
+
+function isLocalhostRuntime(): boolean {
+  if (typeof window === 'undefined') return false;
+  const host = window.location.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '[::1]';
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, ms);
+  });
+}
 
 function readCookie(name: string): string | null {
   if (typeof document === 'undefined') return null;
@@ -157,14 +237,27 @@ function shouldFallbackToDemo(error: unknown): boolean {
 }
 
 async function withFallback<T>(apiFn: () => Promise<T>, demoFn: () => Promise<T>): Promise<T> {
-  if (activeMode === 'demo') {
+  if (activeMode === 'demo' && !liveSessionEstablished) {
     return demoFn();
   }
   try {
-    return await apiFn();
+    const result = await apiFn();
+    if (liveSessionEstablished && liveConnectionDegraded) {
+      setLiveConnectionDegraded(false);
+    }
+    return result;
   } catch (error) {
     if (shouldFallbackToDemo(error)) {
-      activeMode = 'demo';
+      if (liveSessionEstablished) {
+        setLiveConnectionDegraded(true);
+        throw new ApiClientError(
+          error instanceof ApiClientError ? error.status : 0,
+          'LIVE_API_TEMPORARILY_UNREACHABLE',
+          'ارتباط با سرور زنده موقتاً قطع شد. نشست شما حفظ شده است؛ لطفاً دوباره تلاش کنید.',
+          error instanceof ApiClientError ? error.details : undefined,
+        );
+      }
+      setActiveMode('demo');
       return demoFn();
     }
     throw error;
@@ -172,19 +265,34 @@ async function withFallback<T>(apiFn: () => Promise<T>, demoFn: () => Promise<T>
 }
 
 export const samaanApi = {
-  async checkMode(): Promise<BackendMode> {
+  async checkMode(options?: CheckModeOptions): Promise<BackendMode> {
     if (DEMO_MODE) {
-      activeMode = 'demo';
+      setActiveMode('demo');
       return 'demo';
     }
-    try {
-      await httpRequest<{ status: string }>('/api/v1/health');
-      activeMode = 'api';
+    const defaultRetries = isLocalhostRuntime() ? 3 : 0;
+    const retries = Math.max(0, options?.retries ?? defaultRetries);
+    const retryDelayMs = Math.max(0, options?.retryDelayMs ?? 800);
+    for (let attempt = 0; attempt <= retries; attempt += 1) {
+      try {
+        await httpRequest<{ status: string }>('/api/v1/health');
+        setActiveMode('api');
+        if (liveConnectionDegraded) {
+          setLiveConnectionDegraded(false);
+        }
+        return 'api';
+      } catch {
+        if (attempt < retries) {
+          await delay(retryDelayMs);
+        }
+      }
+    }
+    if (liveSessionEstablished) {
+      setLiveConnectionDegraded(true);
       return 'api';
-    } catch {
-      activeMode = 'demo';
-      return 'demo';
     }
+    setActiveMode('demo');
+    return 'demo';
   },
 
   getCaptcha(): Promise<CaptchaResponseDto> {
@@ -257,6 +365,7 @@ export const samaanApi = {
     } finally {
       cachedCsrfToken = null;
       cachedProjectId = null;
+      setLiveSessionEstablished(false);
     }
   },
 
@@ -1174,11 +1283,20 @@ export const samaanApi = {
 
   importGetBatchRows(
     batchId: string,
-    opts?: { sheet?: string; severity?: string; page?: number; page_size?: number },
+    opts?: {
+      sheet?: string;
+      severity?: string;
+      issueCode?: string;
+      search?: string;
+      page?: number;
+      page_size?: number;
+    },
   ): Promise<ImportRowsResponseDto> {
     const params = new URLSearchParams();
     if (opts?.sheet && opts.sheet !== 'all') params.set('sheet', opts.sheet);
     if (opts?.severity && opts.severity !== 'all') params.set('severity', opts.severity);
+    if (opts?.issueCode?.trim()) params.set('issueCode', opts.issueCode.trim());
+    if (opts?.search?.trim()) params.set('search', opts.search.trim());
     if (opts?.page) params.set('page', String(opts.page));
     if (opts?.page_size) params.set('page_size', String(opts.page_size));
     const qs = params.toString();
@@ -1203,6 +1321,20 @@ export const samaanApi = {
           { method: 'PATCH', body: payload },
         ),
       () => demoBackend.importResolveIssue(batchId, issueId, payload),
+    );
+  },
+
+  importBulkResolveIssues(
+    batchId: string,
+    payload: ImportBulkResolveInput,
+  ): Promise<BulkResolveImportIssuesResponseDto> {
+    return withFallback(
+      () =>
+        httpRequest<BulkResolveImportIssuesResponseDto>(
+          `/api/v1/imports/batches/${encodeURIComponent(batchId)}/issues/bulk-resolve`,
+          { method: 'POST', body: payload },
+        ),
+      () => demoBackend.importBulkResolveIssues(batchId, payload),
     );
   },
 
@@ -1302,6 +1434,29 @@ export const samaanApi = {
           { method: 'POST', body: { links } },
         ),
       () => demoBackend.importSavePdfLinks(links),
+    );
+  },
+
+  importDeletePdfLink(
+    linkId: string,
+  ): Promise<{ deleted_id: string; links: LegacyPdfAttachment[] }> {
+    return withFallback(
+      () =>
+        httpRequest<{ deleted_id: string; links: LegacyPdfAttachment[] }>(
+          `/api/v1/imports/pdf-links/${encodeURIComponent(linkId)}`,
+          { method: 'DELETE' },
+        ),
+      () => demoBackend.importDeletePdfLink(linkId),
+    );
+  },
+
+  importClearProjectData(): Promise<ClearImportProjectDataResponseDto> {
+    return withFallback(
+      () =>
+        httpRequest<ClearImportProjectDataResponseDto>('/api/v1/imports/project-data', {
+          method: 'DELETE',
+        }),
+      () => demoBackend.importClearProjectData(),
     );
   },
 };

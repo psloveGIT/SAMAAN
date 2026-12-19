@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import {
+  add,
   dec,
   formatIranPlate,
   formatJalali,
@@ -12,10 +13,13 @@ import {
   normalizeLetters,
   normalizeText,
   type ParsedLegacyMivEntry,
+  type PreservedLegacyDate,
   parseDecimalInput,
   parseIranPlate,
   parseJalaliInput,
+  QTY_SCALE,
   roundTo,
+  searchKey,
   stripBidiControls,
   toLatinDigits,
 } from '@samaan/shared';
@@ -140,6 +144,12 @@ const BUILTIN_STATUS_ALIASES: Readonly<Record<string, string>> = {
   PLANNED: 'PLANNED',
   PLAN: 'PLANNED',
   برنامه‌ریزی: 'PLANNED',
+  برنامه‌ریزی‌شده: 'PLANNED',
+  'برنامه ریزی شده': 'PLANNED',
+  برنامهریزیشده: 'PLANNED',
+  'لغو شده': 'CANCELLED',
+  لغوشده: 'CANCELLED',
+  لغو‌شده: 'CANCELLED',
   CANCEL: 'CANCELLED',
   CANCELLED: 'CANCELLED',
   CANCELED: 'CANCELLED',
@@ -492,8 +502,11 @@ export function parseLegacyDate(
 
   if (!text) return { ok: false, error: 'invalid_format' };
 
-  // Check ISO/Gregorian YYYY-MM-DD or YYYY/MM/DD (1900..2100)
-  const gregMatch = /^(19\d{2}|20\d{2}|2100)[./-](\d{1,2})[./-](\d{1,2})(?:[T\s].*)?$/.exec(text);
+  // Check ISO/Gregorian YYYY-MM-DD or YYYY/MM/DD (1900..2100); require HH:MM if time follows so two space-separated dates never match as one
+  const gregMatch =
+    /^(19\d{2}|20\d{2}|2100)[./-](\d{1,2})[./-](\d{1,2})(?:[T\s]\d{1,2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?$/.exec(
+      text,
+    );
   if (gregMatch) {
     const gy = Number(gregMatch[1]);
     const gm = Number(gregMatch[2]);
@@ -509,8 +522,10 @@ export function parseLegacyDate(
     };
   }
 
-  // Handle backslash separators as well
-  const slashNormalized = text.replace(/\\/g, '/');
+  // Handle backslash separators and internal spaces around uniform separators (e.g. "1402 / 06 / 08")
+  const slashNormalized = text
+    .replace(/\\/g, '/')
+    .replace(/^(\d{2,4})\s*([./-])\s*(\d{1,2})\s*\2\s*(\d{1,2})$/, '$1$2$3$2$4');
   const twoDigitMatch = /^(\d{2})[./-](\d{1,2})[./-](\d{1,2})$/.exec(slashNormalized);
   const parsed = parseJalaliInput(slashNormalized, { pivot });
   if (parsed.ok) {
@@ -540,6 +555,287 @@ export function parseLegacyDate(
   }
 
   return { ok: false, error: 'invalid_format' };
+}
+
+export type ParseMultiJalaliDatesResult =
+  | {
+      ok: true;
+      dates: PreservedLegacyDate[];
+      isMulti: boolean;
+      primary: PreservedLegacyDate;
+      hadNormalization: boolean;
+      singleRuleCode?: 'TWO_DIGIT_JALALI' | 'EXCEL_SERIAL_DATE' | 'GREGORIAN_CONVERTED';
+    }
+  | {
+      ok: false;
+      error: 'impossible_date' | 'invalid_format';
+      invalidTokens: string[];
+    };
+
+const COMPACT_DATE_TOKEN_RE =
+  /(?:(?:13|14|19|20|21)\d{2}|\d{2})(?:\.\d{1,2}\.\d{1,2}|[/\\]\d{1,2}[/\\]\d{1,2}|-\d{1,2}-\d{1,2})\.?/g;
+const DATE_TOKEN_PUNCT_ONLY_RE = /^(?:[-–—/\\،,;؛و.]+|تا)+$/;
+
+/**
+ * Parses either a single date cell OR a stacked/delimited multi-date cell
+ * (e.g. `02.06.08\n02.06.09`, `02.06.08 02.06.09`, `1402/06/08, 1402/06/09`,
+ * ExcelJS RichText, ranges with `-`/`/`/`تا`/`و`, Persian/Arabic digits)
+ * into deduplicated ordered Jalali + Gregorian ISO entries with zero data loss.
+ */
+export function parseMultiJalaliDates(
+  raw: unknown,
+  options: { pivot?: number } = {},
+): ParseMultiJalaliDatesResult {
+  if (raw instanceof Date || typeof raw === 'number') {
+    const single = parseLegacyDate(raw, options);
+    if (!single.ok) {
+      return { ok: false, error: single.error, invalidTokens: [String(raw)] };
+    }
+    const primary = { iso: single.iso, jalali: single.jalali };
+    return {
+      ok: true,
+      dates: [primary],
+      isMulti: false,
+      primary,
+      hadNormalization: single.normalized,
+      singleRuleCode: single.ruleCode,
+    };
+  }
+
+  if (typeof raw === 'object' && raw !== null) {
+    const obj = raw as Record<string, unknown>;
+    if ('result' in obj && (obj.result instanceof Date || typeof obj.result === 'number')) {
+      const single = parseLegacyDate(obj.result, options);
+      if (!single.ok) {
+        return { ok: false, error: single.error, invalidTokens: [String(obj.result)] };
+      }
+      const primary = { iso: single.iso, jalali: single.jalali };
+      return {
+        ok: true,
+        dates: [primary],
+        isMulti: false,
+        primary,
+        hadNormalization: single.normalized,
+        singleRuleCode: single.ruleCode,
+      };
+    }
+  }
+
+  const rawText =
+    typeof raw === 'object' && raw !== null ? extractCellText(raw, true) : String(raw ?? '');
+
+  const cleaned = toLatinDigits(normalizeLetters(stripBidiControls(rawText)))
+    .replace(/[\u00A0\u202F\u2009\u200C]+/g, ' ')
+    .replace(/\r\n?/g, '\n')
+    .trim();
+  if (!cleaned) {
+    return { ok: false, error: 'invalid_format', invalidTokens: [] };
+  }
+
+  const direct = parseLegacyDate(cleaned, options);
+  if (direct.ok) {
+    const primary = { iso: direct.iso, jalali: direct.jalali };
+    return {
+      ok: true,
+      dates: [primary],
+      isMulti: false,
+      primary,
+      hadNormalization: direct.normalized,
+      singleRuleCode: direct.ruleCode,
+    };
+  }
+
+  const tokens: string[] = [];
+  const majorSegments = cleaned.split(/(?:[\n,;،؛|&+]+|\s+(?:و|تا)\s+)/);
+  for (const rawSeg of majorSegments) {
+    const seg = rawSeg.trim();
+    if (!seg || DATE_TOKEN_PUNCT_ONLY_RE.test(seg) || isEmptyPlaceholder(seg)) continue;
+    if (parseLegacyDate(seg, options).ok) {
+      tokens.push(seg);
+      continue;
+    }
+
+    const subChunks = seg.split(/(?:\s+[-–—/\\]\s+|\s+|(?<=[\d.])تا(?=\d))/);
+    for (const rawSub of subChunks) {
+      const sub = rawSub.trim();
+      if (!sub || DATE_TOKEN_PUNCT_ONLY_RE.test(sub) || isEmptyPlaceholder(sub)) continue;
+      if (parseLegacyDate(sub, options).ok) {
+        tokens.push(sub);
+        continue;
+      }
+
+      const matchSpans = Array.from(sub.matchAll(COMPACT_DATE_TOKEN_RE));
+      if (matchSpans.length >= 2) {
+        let leftover = '';
+        let cursor = 0;
+        for (const m of matchSpans) {
+          const idx = m.index ?? 0;
+          leftover += sub.slice(cursor, idx);
+          cursor = idx + m[0].length;
+        }
+        leftover += sub.slice(cursor);
+        if (/^(?:[/\-–—\\،,;؛و\s]|تا)*$/.test(leftover)) {
+          for (const m of matchSpans) {
+            tokens.push(m[0]);
+          }
+          continue;
+        }
+      }
+
+      tokens.push(sub);
+    }
+  }
+
+  if (tokens.length === 0) {
+    return { ok: false, error: 'invalid_format', invalidTokens: [cleaned] };
+  }
+
+  const dates: PreservedLegacyDate[] = [];
+  const seenIso = new Set<string>();
+  const invalidTokens: string[] = [];
+  let anyImpossible = false;
+  let hadNormalization = false;
+  let firstRuleCode: 'TWO_DIGIT_JALALI' | 'EXCEL_SERIAL_DATE' | 'GREGORIAN_CONVERTED' | undefined;
+
+  for (const tok of tokens) {
+    const parsed = parseLegacyDate(tok, options);
+    if (!parsed.ok) {
+      invalidTokens.push(tok);
+      if (parsed.error === 'impossible_date') anyImpossible = true;
+      continue;
+    }
+    if (parsed.normalized) hadNormalization = true;
+    if (!firstRuleCode && parsed.ruleCode) firstRuleCode = parsed.ruleCode;
+    if (!seenIso.has(parsed.iso)) {
+      seenIso.add(parsed.iso);
+      dates.push({ iso: parsed.iso, jalali: parsed.jalali });
+    }
+  }
+
+  if (invalidTokens.length > 0 || dates.length === 0) {
+    return {
+      ok: false,
+      error: anyImpossible ? 'impossible_date' : 'invalid_format',
+      invalidTokens: invalidTokens.length > 0 ? invalidTokens : [cleaned],
+    };
+  }
+
+  const primary = dates[0] ?? { iso: '', jalali: '' };
+  return {
+    ok: true,
+    dates,
+    isMulti: dates.length >= 2,
+    primary,
+    hadNormalization: hadNormalization || dates.length > 1 || tokens.length > 1,
+    singleRuleCode: dates.length === 1 ? firstRuleCode : undefined,
+  };
+}
+
+export interface ReplacementSignalMatch {
+  keyword: string;
+  field: string;
+  isPersian: boolean;
+}
+
+const STRUCTURED_REP_FIELDS = [
+  'شماره REP',
+  'وضعیت REP',
+  'توضیحات REP',
+  'rep_no',
+  'rep_status',
+  'rep_remarks',
+] as const;
+
+const PERSIAN_REPLACEMENT_PATTERNS: readonly string[] = [
+  'ارسال مجدد',
+  'خرید مجدد',
+  'تامین مجدد',
+  'جایگزین',
+  'جبران',
+  'کسری',
+  'تکمیلی',
+  'اصلاحی',
+  'اضافی',
+  'بخش دوم',
+  'پارت دوم',
+  'مرحله دوم',
+  'مرجوعی',
+  'گارانتی',
+  'معیوب',
+  'آسیب',
+  'خسارت',
+  'مجدد',
+];
+
+const ENGLISH_REPLACEMENT_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> = [
+  { label: 'replacement', regex: /\breplacement\b/i },
+  { label: 'replace', regex: /\breplace\b/i },
+  { label: 're-supply', regex: /\bre-?supply\b/i },
+  { label: 're-ship', regex: /\bre-?ship\b/i },
+  { label: 'shortage', regex: /\bshortage\b/i },
+  { label: 'substitute', regex: /\bsubstitute\b/i },
+  { label: 'supplemental', regex: /\bsupplemental\b/i },
+  { label: 'part 2', regex: /\bpart\s*2\b/i },
+  { label: 'partial', regex: /\bpartial\b/i },
+  { label: 'warranty', regex: /\bwarranty\b/i },
+  { label: 'claim', regex: /\bclaim\b/i },
+  { label: 'damaged', regex: /\bdamaged\b/i },
+  { label: 'rework', regex: /\brework\b/i },
+  { label: 'extra', regex: /\bextra\b/i },
+  { label: 'balance', regex: /\bbalance\b/i },
+  { label: 'rep', regex: /\brep\b/i },
+];
+
+/**
+ * Scans structured REP columns and free-text/descriptive columns (including `شرح کالا`)
+ * for Persian/English replacement, re-supply, shortage, split, or warranty signals.
+ */
+export function detectReplacementSignal(
+  fields: Readonly<Record<string, unknown>>,
+): ReplacementSignalMatch | null {
+  for (const repField of STRUCTURED_REP_FIELDS) {
+    const raw = fields[repField];
+    if (typeof raw !== 'string') continue;
+    const trimmed = toLatinDigits(normalizeLetters(stripBidiControls(raw))).trim();
+    if (!trimmed) continue;
+    if (/^[-–—_?؟.\s]+$/.test(trimmed)) continue;
+    if (/^(?:na|n\/a|none|null|ندارد|خیر|no|-)$/i.test(trimmed)) continue;
+    return {
+      keyword: trimmed.slice(0, 60),
+      field: repField,
+      isPersian: /[\u0600-\u06FF]/.test(trimmed),
+    };
+  }
+
+  for (const [field, raw] of Object.entries(fields)) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+
+    const faNormSpaced = toLatinDigits(normalizeLetters(stripBidiControls(trimmed)))
+      .replace(/\u200C/g, ' ')
+      .replace(/[أإآ]/g, 'ا')
+      .replace(/\s+/g, ' ')
+      .trim();
+    const faNormCompact = searchKey(trimmed).replace(/[أإآ]/g, 'ا');
+
+    for (const pat of PERSIAN_REPLACEMENT_PATTERNS) {
+      const patSpaced = pat.replace(/\u200C/g, ' ').replace(/[أإآ]/g, 'ا');
+      const patCompact = searchKey(pat).replace(/[أإآ]/g, 'ا');
+      if (faNormSpaced.includes(patSpaced) || faNormCompact.includes(patCompact)) {
+        return { keyword: pat, field, isPersian: true };
+      }
+    }
+
+    for (const { label, regex } of ENGLISH_REPLACEMENT_PATTERNS) {
+      const m = regex.exec(faNormSpaced);
+      if (m) {
+        return { keyword: m[0] || label, field, isPersian: false };
+      }
+    }
+  }
+
+  return null;
 }
 
 export function isoToLegacyJalali(iso: string | null | undefined): string | null {
@@ -664,6 +960,8 @@ export function isFreeTextShipmentRef(raw: string): boolean {
 export interface SplitMultilineMivResult {
   entries: ParsedLegacyMivEntry[];
   isAggregated: boolean;
+  dateCount: number;
+  preservedDates: PreservedLegacyDate[];
   unequalDateCounts: boolean;
   unequalQtyCounts: boolean;
   dateErrors: Array<{ lineIndex: number; raw: string }>;
@@ -688,13 +986,15 @@ export function splitMultilineMivEntries(
   pivot = 50,
 ): SplitMultilineMivResult {
   const docs = splitCellLines(docNoRaw);
-  const dates = splitCellLines(dateRaw);
+  const dateLines = splitCellLines(dateRaw);
   const qtys = splitCellLines(qtyRaw);
 
   if (docs.length === 0) {
     return {
       entries: [],
       isAggregated: false,
+      dateCount: 0,
+      preservedDates: [],
       unequalDateCounts: false,
       unequalQtyCounts: false,
       dateErrors: [],
@@ -703,9 +1003,23 @@ export function splitMultilineMivEntries(
   }
 
   const isAggregated = docs.length > 1;
-  const unequalDateCounts = dates.length > 0 && dates.length !== docs.length;
   const unequalQtyCounts = qtys.length > 1 && qtys.length !== docs.length;
   const dateErrors: Array<{ lineIndex: number; raw: string }> = [];
+  const parsedDates: PreservedLegacyDate[] = [];
+
+  for (let i = 0; i < dateLines.length; i += 1) {
+    const line = dateLines[i] ?? '';
+    if (!line || isQuestionPlaceholder(line)) continue;
+    const res = parseMultiJalaliDates(line, { pivot });
+    if (res.ok) {
+      parsedDates.push(...res.dates);
+    } else {
+      dateErrors.push({ lineIndex: i + 1, raw: line });
+    }
+  }
+
+  const dateCount = parsedDates.length;
+  const unequalDateCounts = dateCount > 0 && dateCount !== docs.length;
 
   let qtySum = dec(0);
   let hasLineQtys = qtys.length === docs.length && qtys.length > 0;
@@ -725,23 +1039,54 @@ export function splitMultilineMivEntries(
 
   const entries: ParsedLegacyMivEntry[] = docs.map((doc, idx) => {
     const normDoc = normalizeTrackingCode(doc).value;
-    const rawDate = dates[idx] ?? null;
-    let isoDate: string | null = null;
-    if (rawDate && !isQuestionPlaceholder(rawDate)) {
-      const parsedDate = parseLegacyDate(rawDate, { pivot });
-      if (parsedDate.ok) {
-        isoDate = parsedDate.iso;
+    let docDate: string | null = null;
+    let docDateRaw: string | null = null;
+    let docDates: PreservedLegacyDate[] | undefined;
+
+    if (dateCount > 0) {
+      if (docs.length === 1 && dateCount >= 2) {
+        docDate = parsedDates[0]?.iso ?? null;
+        docDateRaw = parsedDates.map((d) => d.jalali).join('\n');
+        docDates = [...parsedDates];
+      } else if (docs.length > 1 && dateCount === 1) {
+        const only = parsedDates[0];
+        if (only) {
+          docDate = only.iso;
+          docDateRaw = only.jalali;
+          docDates = [only];
+        }
+      } else if (docs.length > 1 && dateCount > docs.length) {
+        if (idx < docs.length - 1) {
+          const item = parsedDates[idx];
+          if (item) {
+            docDate = item.iso;
+            docDateRaw = item.jalali;
+            docDates = [item];
+          }
+        } else {
+          const tail = parsedDates.slice(idx);
+          docDate = tail[0]?.iso ?? null;
+          docDateRaw = tail.map((d) => d.jalali).join('\n');
+          docDates = tail;
+        }
       } else {
-        dateErrors.push({ lineIndex: idx + 1, raw: rawDate });
+        const matched = parsedDates[idx];
+        if (matched) {
+          docDate = matched.iso;
+          docDateRaw = matched.jalali;
+          docDates = [matched];
+        }
       }
     }
+
     return {
       entry_type: entryType,
       seq_no: idx + 1,
       doc_no: normDoc,
       doc_no_norm: normalizeCode(normDoc),
-      doc_date: isoDate,
-      doc_date_raw: rawDate,
+      doc_date: docDate,
+      doc_date_raw: docDateRaw,
+      ...(docDates ? { doc_dates: docDates } : {}),
       qty: hasLineQtys ? (parsedQtys[idx] ?? null) : null,
       is_legacy_aggregated: isAggregated,
       pairing_warning: unequalDateCounts || unequalQtyCounts,
@@ -751,6 +1096,8 @@ export function splitMultilineMivEntries(
   return {
     entries,
     isAggregated,
+    dateCount,
+    preservedDates: parsedDates,
     unequalDateCounts,
     unequalQtyCounts,
     dateErrors,
@@ -766,6 +1113,26 @@ export function computeLegacyRowHash(
   const normalized = keyParts.map((part) => normalizeCode(String(part ?? '')));
   const payload = `${sheetType}|${normalized.join('|')}|#${occurrence}`;
   return createHash('sha256').update(payload, 'utf8').digest('hex');
+}
+
+export function sumLegacyQtyValue(raw: unknown): string {
+  if (raw === null || raw === undefined) return '0';
+  const text = String(raw).trim();
+  if (!text) return '0';
+  let total = '0';
+  for (const token of text.split(/[\r\n,;،]+/)) {
+    const trimmed = token.trim();
+    if (!trimmed || isEmptyPlaceholder(trimmed)) continue;
+    const parsed = parseLegacyDecimal(trimmed, QTY_SCALE);
+    if (parsed.ok && parsed.value !== null && !dec(parsed.value).isNegative()) {
+      total = add(total, parsed.value);
+    }
+  }
+  return roundTo(total, QTY_SCALE);
+}
+
+export function formatCompactQty(value: string): string {
+  return dec(value).toDecimalPlaces(QTY_SCALE).toFixed();
 }
 
 export function decimalToExcelNumber(

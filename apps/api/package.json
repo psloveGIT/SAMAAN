@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "tsx watch src/server.ts",
+    "dev": "tsx watch --ignore \"**/.pglite/**\" --ignore \"apps/api/.pglite/**\" --ignore \".pglite/**\" --ignore \"../../.pglite/**\" src/server.ts",
     "start": "node dist/server.js",
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit",

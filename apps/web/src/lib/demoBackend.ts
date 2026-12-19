@@ -7,6 +7,7 @@ import {
   effectiveSessionLimit,
   evaluatePasswordStrength,
   getEffectivePermissions,
+  type ImportBulkResolveInput,
   type ImportResolutionInput,
   type ImportSheetType,
   isAllowedEmailDomain,
@@ -2843,12 +2844,22 @@ export const demoBackend = {
   },
   async importGetBatchRows(
     batchId: string,
-    opts?: { sheet?: string; severity?: string; page?: number; page_size?: number },
+    opts?: {
+      sheet?: string;
+      severity?: string;
+      issueCode?: string;
+      search?: string;
+      page?: number;
+      page_size?: number;
+    },
   ) {
     return demoImports.getBatchRows(buildDemoImportContext(loadDb()), batchId, opts);
   },
   async importResolveIssue(batchId: string, issueId: string, input: ImportResolutionInput) {
     return demoImports.resolveIssue(buildDemoImportContext(loadDb()), batchId, issueId, input);
+  },
+  async importBulkResolveIssues(batchId: string, input: ImportBulkResolveInput) {
+    return demoImports.bulkResolveIssues(buildDemoImportContext(loadDb()), batchId, input);
   },
   async importCommitBatch(batchId: string) {
     return demoImports.commitBatch(buildDemoImportContext(loadDb()), batchId);
@@ -2870,5 +2881,13 @@ export const demoBackend = {
   },
   async importSavePdfLinks(links: readonly LegacyPdfMatchCandidate[]) {
     return demoImports.savePdfLinks(buildDemoImportContext(loadDb()), links);
+  },
+  async importDeletePdfLink(linkId: string) {
+    return demoImports.deletePdfLink(buildDemoImportContext(loadDb()), linkId);
+  },
+  async importClearProjectData() {
+    const db = loadDb();
+    requireOwnerDemoSession(db);
+    return demoImports.clearProjectData(buildDemoImportContext(db));
   },
 };

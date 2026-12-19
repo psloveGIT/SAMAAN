@@ -1,9 +1,11 @@
 import {
+  AlertTriangle,
   Building2,
   FileSpreadsheet,
   Info,
   Link2,
   Lock,
+  RefreshCw,
   Search,
   ShieldCheck,
   User,
@@ -43,7 +45,8 @@ export function AppShell({
 }: AppShellProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
-  const { user, tenancy, quickUnlock, lockScreen } = useAuth();
+  const { user, tenancy, quickUnlock, lockScreen, liveApiDegraded, reconnectingApi, retryLiveApi } =
+    useAuth();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountFocusPin, setAccountFocusPin] = useState(false);
@@ -136,6 +139,34 @@ export function AppShell({
             setAccountOpen(true);
           }}
         />
+
+        {liveApiDegraded && (
+          <div
+            role="status"
+            data-testid="live-api-degraded-banner"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[rgb(var(--status-warning-rgb)/0.45)] bg-[rgb(var(--status-warning-rgb)/0.14)] px-3 py-2 text-xs text-fg"
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <AlertTriangle className="h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+              <span>{t('app.liveApiDegradedMsg')}</span>
+            </div>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              disabled={reconnectingApi}
+              icon={
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${reconnectingApi ? 'animate-spin' : ''}`}
+                  aria-hidden="true"
+                />
+              }
+              onClick={() => void retryLiveApi()}
+              data-testid="live-api-retry-btn"
+            >
+              {reconnectingApi ? t('app.demoRetrying') : t('common.refresh')}
+            </AppButton>
+          </div>
+        )}
 
         <main
           ref={mainScrollRef}

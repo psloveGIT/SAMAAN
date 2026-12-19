@@ -164,7 +164,7 @@ export function DashboardPage({ searchQuery }: DashboardPageProps) {
       {
         key: 'date',
         header: prefs.dualDate ? t('dashboard.table.colDateDual') : t('dashboard.table.colDate'),
-        widthPx: prefs.dualDate ? 236 : 132,
+        widthPx: prefs.dualDate ? 280 : 140,
         cell: (row) => {
           const d = date(row.dateIso);
           return (

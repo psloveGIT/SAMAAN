@@ -15,6 +15,7 @@ export interface DataTableColumn<T> {
   align?: 'start' | 'center' | 'end';
   sensitive?: boolean;
   frozen?: boolean;
+  frozenEnd?: boolean;
   widthPx?: number;
   widthClass?: string;
 }
@@ -28,6 +29,8 @@ export interface DataTableProps<T> {
   heightClass?: string;
   headerActions?: ReactNode;
   emptyMessage?: string;
+  compactCells?: boolean;
+  totalCount?: number;
 }
 
 const DENSITY_ROW_HEIGHT = {
@@ -45,11 +48,14 @@ export function DataTable<T>({
   heightClass = 'max-h-[440px]',
   headerActions,
   emptyMessage,
+  compactCells = false,
+  totalCount,
 }: DataTableProps<T>) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
   const { num } = useFormat();
   const scrollParentRef = useRef<HTMLDivElement>(null);
+  const tableRef = useRef<HTMLTableElement>(null);
   const [copied, setCopied] = useState(false);
   const [hasTrailingOverflow, setHasTrailingOverflow] = useState(false);
 
@@ -87,6 +93,10 @@ export function DataTable<T>({
       : heightClass;
 
   useEffect(() => {
+    if (rows.length === 0) {
+      setHasTrailingOverflow(false);
+      return undefined;
+    }
     const el = scrollParentRef.current;
     if (!el) return undefined;
 
@@ -104,11 +114,15 @@ export function DataTable<T>({
     updateOverflow();
     el.addEventListener('scroll', updateOverflow, { passive: true });
     window.addEventListener('resize', updateOverflow, { passive: true });
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateOverflow) : null;
+    ro?.observe(el);
+    if (tableRef.current) ro?.observe(tableRef.current);
     return () => {
       el.removeEventListener('scroll', updateOverflow);
       window.removeEventListener('resize', updateOverflow);
+      ro?.disconnect();
     };
-  }, [totalMinWidth]);
+  }, [rows.length, totalMinWidth]);
 
   const handleCopyExcel = async () => {
     const headerRow = columns.map((col) => col.header);
@@ -123,6 +137,15 @@ export function DataTable<T>({
     } catch {
       // Clipboard may be unavailable in non-secure contexts
     }
+  };
+
+  const isRtl = prefs.language === 'fa';
+  const hasFrozenEnd = columns.some((c) => c.frozenEnd);
+  const cellPadX = compactCells ? 'px-2.5' : 'px-3.5';
+  const getAlignClass = (align?: 'start' | 'center' | 'end') => {
+    if (align === 'center') return 'text-center';
+    if (align === 'end') return isRtl ? 'text-left' : 'text-right';
+    return isRtl ? 'text-right' : 'text-left';
   };
 
   const gridCellClass = prefs.tableGridlines ? 'samaan-gridline-cell' : '';
@@ -145,7 +168,11 @@ export function DataTable<T>({
             className="inline-flex items-center gap-1 px-1 text-xs font-medium tabular-nums text-muted"
           >
             <span>{`${t('common.rowsCount')}:`}</span>
-            <strong className="font-semibold text-fg">{num(rows.length)}</strong>
+            <strong className="font-semibold text-fg">
+              {totalCount !== undefined && totalCount > rows.length
+                ? `${num(rows.length)} ${t('common.of')} ${num(totalCount)}`
+                : num(totalCount ?? rows.length)}
+            </strong>
           </span>
           {prefs.excelSafeCopy ? (
             <AppButton
@@ -181,6 +208,7 @@ export function DataTable<T>({
             className={`samaan-scroll-contain ${containerHeightClass} overflow-auto ${useVirtual ? 'pb-3.5 pe-2' : 'pb-1'}`}
           >
             <table
+              ref={tableRef}
               style={{ minWidth: `${totalMinWidth}px` }}
               className="w-full table-fixed border-separate border-spacing-0 text-sm"
             >
@@ -190,24 +218,26 @@ export function DataTable<T>({
                 ))}
               </colgroup>
 
-              <thead className="sticky top-0 z-30">
+              <thead className="table-header-opaque sticky top-0 z-30 shadow-[0_2px_6px_-2px_rgb(var(--shadow-rgb)/0.16)]">
                 <tr>
                   {columns.map((col) => {
-                    const alignClass =
-                      col.align === 'center'
-                        ? 'text-center'
-                        : col.align === 'end'
-                          ? 'text-end'
-                          : 'text-start';
+                    const alignClass = getAlignClass(col.align);
                     const frozenClass = col.frozen
                       ? 'table-sticky-shadow md:sticky md:start-0 md:z-40 md:border-e md:border-line'
-                      : '';
+                      : col.frozenEnd
+                        ? `md:sticky md:end-0 md:z-40 ${
+                            hasTrailingOverflow
+                              ? 'table-sticky-shadow-end md:border-s md:border-line'
+                              : ''
+                          }`
+                        : '';
                     return (
                       <th
                         key={col.key}
                         scope="col"
                         data-frozen={col.frozen ? 'true' : undefined}
-                        className={`table-header-opaque whitespace-nowrap border-b-2 border-line px-3.5 py-2.5 text-xs font-bold text-muted ${alignClass} ${frozenClass} ${gridCellClass} ${col.widthClass ?? ''}`.trim()}
+                        data-frozen-end={col.frozenEnd ? 'true' : undefined}
+                        className={`table-header-opaque sticky top-0 z-30 whitespace-nowrap border-b-2 border-line ${cellPadX} py-2.5 text-xs font-bold text-muted ${alignClass} ${frozenClass} ${gridCellClass} ${col.widthClass ?? ''}`.trim()}
                       >
                         {col.header}
                       </th>
@@ -216,7 +246,7 @@ export function DataTable<T>({
                 </tr>
               </thead>
 
-              <tbody>
+              <tbody className="relative z-0">
                 {paddingTop > 0 ? (
                   <tr>
                     <td
@@ -234,24 +264,30 @@ export function DataTable<T>({
                     return (
                       <tr
                         key={getRowId(row)}
-                        style={{ height: `${rowHeight}px` }}
+                        style={
+                          useVirtual
+                            ? { height: `${rowHeight}px` }
+                            : { minHeight: `${rowHeight}px` }
+                        }
                         className={`samaan-row-hover transition-colors duration-150 ease-out ${isZebra ? 'samaan-zebra-row' : ''}`}
                       >
                         {columns.map((col) => {
-                          const alignClass =
-                            col.align === 'center'
-                              ? 'text-center'
-                              : col.align === 'end'
-                                ? 'text-end'
-                                : 'text-start';
+                          const alignClass = getAlignClass(col.align);
                           const frozenClass = col.frozen
                             ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} table-sticky-shadow md:sticky md:start-0 md:z-20 md:border-e md:border-line`
-                            : '';
+                            : col.frozenEnd
+                              ? `${isZebra ? 'table-sticky-cell-zebra' : 'table-sticky-cell'} md:sticky md:end-0 md:z-20 ${
+                                  hasTrailingOverflow
+                                    ? 'table-sticky-shadow-end md:border-s md:border-line'
+                                    : ''
+                                }`
+                              : '';
                           return (
                             <td
                               key={col.key}
                               data-frozen={col.frozen ? 'true' : undefined}
-                              className={`overflow-hidden px-3.5 py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass} ${gridRowClass}`.trim()}
+                              data-frozen-end={col.frozenEnd ? 'true' : undefined}
+                              className={`overflow-hidden ${cellPadX} py-[var(--density-cell-py)] align-middle text-fg ${alignClass} ${frozenClass} ${gridCellClass} ${gridRowClass}`.trim()}
                             >
                               {col.sensitive ? (
                                 <div data-sensitive="true" className="privacy-sensitive min-w-0">
@@ -283,7 +319,7 @@ export function DataTable<T>({
         {rows.length > 0 && hasTrailingOverflow ? (
           <div
             aria-hidden="true"
-            className="table-scroll-fade-trail pointer-events-none absolute inset-y-0 end-2 z-20 w-7"
+            className={`table-scroll-fade-trail pointer-events-none absolute inset-y-0 end-2 z-20 w-7 ${hasFrozenEnd ? 'md:hidden' : ''}`.trim()}
           />
         ) : null}
       </div>

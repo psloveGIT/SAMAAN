@@ -3,6 +3,10 @@ import {
   type ImportBatchStatus,
   type ImportMappingProfile,
   type ImportStagingRowStatus,
+  normalizeLetters,
+  stripBidiControls,
+  toLatinDigits,
+  toPersianDigits,
 } from '@samaan/shared';
 import type { TFunction } from 'i18next';
 import type { StatusTone } from '../../components/ui';
@@ -10,6 +14,52 @@ import type { StatusTone } from '../../components/ui';
 export const PURE_LATIN_CODE_RE = /^[A-Za-z0-9_.\-/\s:]+$/;
 export const FINANCIAL_CUSTOM_KEY_RE =
   /مبلغ|کرایه|تخلیه|نقدینگی|ریال|freight|cost|price|amount|\birr\b/i;
+export const IDENTIFIER_CUSTOM_KEY_RE =
+  /شماره|کد|پلاک|بارنامه|تگ|ردیف|شناسه|آیتم|نگله|پکینگ|رلیز|فاکتور|قرارداد|سریال|\b(?:no|num|number|code|id|tag|kks|plate|waybill|bol|pl|pkg|item|serial|invoice|contract)\b/i;
+export const DATE_CUSTOM_KEY_RE = /تاریخ|درخواست بازرسی|اعلام حمل به مپنا|\bdate\b/i;
+
+export const GENERAL_PROMOTED_CUSTOM_KEYS: ReadonlySet<string> = new Set([
+  'مبلغ کرایه حمل',
+  'شرح کالا',
+  'شماره نگله',
+  'واحد',
+  'جزیره',
+  'سیستم',
+  'ساب سیستم',
+  'محل ارسال',
+  'تاریخ رلیز',
+  'شماره بارنامه',
+  'شماره خودرو',
+  'شماره دعوتنامه OPI',
+  'تاریخ دعوتنامه OPI',
+  'شماره صورتجلسه ورود کارفرما',
+  'نام راننده',
+  'مدارک صورت وضعیت',
+]);
+
+export const IN_TRANSIT_PROMOTED_CUSTOM_KEYS: ReadonlySet<string> = new Set([
+  'تاریخ ورود',
+  'درخواست بازرسی',
+  'اعلام حمل به مپنا',
+  'شماره علی الحساب',
+  'تاریخ علی الحساب',
+  'کد تامین تجهیزات',
+]);
+
+export const DETAIL_PROMOTED_CUSTOM_KEYS: ReadonlySet<string> = new Set([
+  'جزیره',
+  'شرح کلی',
+  'سیستم',
+  'ساب سیستم',
+  'کد راهکاران',
+  'شماره REP',
+  'وضعیت REP',
+  'توضیحات REP',
+  'توضیحات SMR پیمانکار',
+  'توضیحات SMR مپنا',
+  'موجودی مپنا',
+  'موجودی پیمانکار',
+]);
 
 export function isPureLatinCode(value: string | null | undefined): boolean {
   if (!value) return false;
@@ -204,20 +254,268 @@ export function formatFieldLabel(fieldKey: string | null | undefined, isFa: bool
   return KNOWN_FIELD_LABELS_EN[fieldKey] ?? KNOWN_CUSTOM_FIELD_LABELS_EN[fieldKey] ?? fieldKey;
 }
 
-export function formatIssueValue(value: string, t: TFunction): string {
-  const trimmed = value.trim();
-  if (trimmed === 'true') return t('common.yesActive');
-  if (trimmed === 'false') return t('common.no');
-  return trimmed;
+export interface IranPlateParts {
+  d2: string;
+  letter: string;
+  d3: string;
+  region: string;
 }
 
-export function sanitizeIssueMessage(message: string, isFa: boolean): string {
+const IRAN_PLATE_PARTS_RE =
+  /^(\d{2})\s*[-/]?\s*(الف|[بپتثجدزسشصطعفقکگلمنوهیژ])\s*[-/]?\s*(\d{3})\s*[-–/]?\s*(?:ایران)?\s*(\d{2})$/;
+
+export function parseIranPlateParts(raw: string | null | undefined): IranPlateParts | null {
+  if (!raw) return null;
+  const cleaned = toLatinDigits(normalizeLetters(stripBidiControls(raw)))
+    .replace(/\s+/g, ' ')
+    .trim();
+  const m = IRAN_PLATE_PARTS_RE.exec(cleaned);
+  if (!m?.[1] || !m[2] || !m[3] || !m[4]) return null;
+  return { d2: m[1], letter: m[2], d3: m[3], region: m[4] };
+}
+
+export function formatIranPlateText(raw: string, digits: 'fa' | 'latin'): string {
+  const parts = parseIranPlateParts(raw);
+  if (!parts) return raw;
+  const fmt = (s: string) => (digits === 'fa' ? toPersianDigits(s) : toLatinDigits(s));
+  return `\u2067\u2066${fmt(parts.d2)}\u2069 ${parts.letter} \u2066${fmt(parts.d3)}\u2069 - ایران \u2066${fmt(parts.region)}\u2069\u2069`;
+}
+
+const KNOWN_CANONICAL_STATUSES = new Set([
+  'IN_TRANSIT',
+  'ARRIVED',
+  'PLANNED',
+  'CANCELLED',
+  'OPEN',
+  'CLOSED',
+  'PENDING',
+  'PARTIAL',
+  'NA',
+]);
+
+const PERSIAN_LETTERS_RE = /[\u0600-\u065F\u0670-\u06EF\u06FA-\u06FF]/;
+const DATE_LIKE_LINE_RE = /^\d{2,4}[./-]\d{1,2}[./-]\d{1,2}$/;
+const JALALI_4_LINE_RE = /^(13|14)\d{2}[./-]\d{1,2}[./-]\d{1,2}$/;
+const PIPE_DELIMITED_KEY_RULES = new Set([
+  'REPLACEMENT_ROW_DETECTED',
+  'PARTIAL_DUPLICATE_REVIEW',
+  'EXACT_FULL_ROW_DUPLICATE',
+]);
+
+export function formatIssueValue(
+  value: string,
+  t: TFunction,
+  isFa = false,
+  digits: 'fa' | 'latin' = isFa ? 'fa' : 'latin',
+  ruleCode?: string,
+): { text: string; dir: 'ltr' | 'rtl' | 'auto' } {
+  const trimmed = value.trim();
+  if (trimmed === 'true') return { text: t('common.yesActive'), dir: isFa ? 'rtl' : 'ltr' };
+  if (trimmed === 'false') return { text: t('common.no'), dir: isFa ? 'rtl' : 'ltr' };
+  const upper = trimmed.toUpperCase();
+  if (KNOWN_CANONICAL_STATUSES.has(upper)) {
+    return {
+      text: isFa ? formatRecordStatus(upper, t) : trimmed,
+      dir: isFa ? 'rtl' : 'ltr',
+    };
+  }
+  if (ruleCode && PIPE_DELIMITED_KEY_RULES.has(ruleCode) && trimmed.includes('|')) {
+    const parts = trimmed
+      .split('|')
+      .map((p) => p.trim())
+      .filter(Boolean);
+    if (parts.length > 0) {
+      return { text: parts.join(' · '), dir: 'ltr' };
+    }
+  }
+  const lines = trimmed
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (lines.length > 0 && lines.every((l) => DATE_LIKE_LINE_RE.test(toLatinDigits(l)))) {
+    const converted = lines.map((l) => {
+      const lat = toLatinDigits(l);
+      if (JALALI_4_LINE_RE.test(lat)) {
+        return isFa && digits === 'fa' ? toPersianDigits(lat) : lat;
+      }
+      return lat;
+    });
+    if (converted.length === 1) {
+      return { text: converted[0] ?? trimmed, dir: 'ltr' };
+    }
+    if (isFa) {
+      return {
+        text: converted.map((d) => `\u2066${d}\u2069`).join('، '),
+        dir: 'rtl',
+      };
+    }
+    return { text: converted.join(', '), dir: 'ltr' };
+  }
+  if (/^\d{2,4}[./-]\d{1,2}[./-]\d{1,2}$/.test(trimmed)) {
+    return { text: trimmed, dir: 'ltr' };
+  }
+  if (/[A-Za-z0-9\u06F0-\u06F9]/.test(trimmed) && !PERSIAN_LETTERS_RE.test(trimmed)) {
+    return { text: trimmed, dir: 'ltr' };
+  }
+  return { text: trimmed, dir: 'auto' };
+}
+
+export function extractRecordIsoDates(
+  primaryIso: string | null | undefined,
+  customFields: Record<string, unknown> | null | undefined,
+  fieldKey: string,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const multiMap = customFields?._multi_dates as
+    | Record<string, Array<{ iso?: string; jalali?: string }>>
+    | undefined;
+  const list = multiMap?.[fieldKey];
+  if (Array.isArray(list)) {
+    for (const entry of list) {
+      const iso = typeof entry?.iso === 'string' ? entry.iso.trim() : '';
+      if (iso && !seen.has(iso)) {
+        seen.add(iso);
+        out.push(iso);
+      }
+    }
+  }
+  const primary = primaryIso?.trim() ?? '';
+  if (primary && !seen.has(primary)) {
+    out.unshift(primary);
+  }
+  return out;
+}
+
+export function sanitizeIssueMessage(
+  message: string,
+  isFa: boolean,
+  t?: TFunction,
+  digits: 'fa' | 'latin' = isFa ? 'fa' : 'latin',
+): string {
   if (!isFa) {
     return message.replace(/\blegacy_aggregated\b/g, 'aggregated legacy');
   }
-  return message
+
+  let out = stripBidiControls(message)
     .replace(/\(legacy_aggregated\)/g, '(تجمیع‌شده از فایل قدیمی)')
-    .replace(/\blegacy_aggregated\b/g, 'تجمیع‌شده از فایل قدیمی');
+    .replace(/\blegacy_aggregated\b/g, 'تجمیع‌شده از فایل قدیمی')
+    .replace(/تعداد شماره‌های حواله MIV \(([\d۰-۹]+)\)/g, 'تعداد شماره‌های حواله ($1)');
+
+  if (t) {
+    out = out.replace(
+      /«(IN_TRANSIT|ARRIVED|PLANNED|CANCELLED|OPEN|CLOSED|PENDING|PARTIAL|NA)»/g,
+      (_, code: string) => `«${t(`imports.recordStatuses.${code}`)}»`,
+    );
+    out = out.replace(/\bIN_TRANSIT\b/g, t('imports.recordStatuses.IN_TRANSIT'));
+  }
+
+  const tokens: string[] = [];
+  const hold = (val: string) => {
+    const idx = tokens.push(val) - 1;
+    return String.fromCharCode(0xe100 + idx);
+  };
+
+  // Isolate Iranian plates (e.g. "12 ع 345 - ایران 62") before date/code regexes
+  out = out.replace(
+    /([\d۰-۹]{2}\s*[-/]?\s*(?:الف|[بپتثجدزسشصطعفقکگلمنوهیژ])\s*[-/]?\s*[\d۰-۹]{3}\s*[-–/]?\s*(?:ایران)?\s*[\d۰-۹]{2})/g,
+    (m) => hold(formatIranPlateText(m, digits)),
+  );
+
+  // Isolate guillemet-quoted non-Persian values (e.g. «SYN- PL - 024», «02.06.08 02.06.09», «1403/10/12»)
+  // before individual date regexes so space-separated date pairs stay one atomic LTR run.
+  out = out.replace(/«([^«»]+)»/g, (full, inner: string) => {
+    if (/[A-Za-z0-9\u06F0-\u06F9]/.test(inner) && !PERSIAN_LETTERS_RE.test(inner)) {
+      const innerClean = inner.trim();
+      const lat = toLatinDigits(innerClean);
+      const is4DigitJalali = /^(13|14)\d{2}\/\d{1,2}\/\d{1,2}$/.test(lat);
+      const formattedInner = is4DigitJalali
+        ? digits === 'fa'
+          ? toPersianDigits(lat)
+          : lat
+        : innerClean;
+      return hold(`«\u2066${formattedInner}\u2069»`);
+    }
+    return full;
+  });
+
+  // Isolate ISO Gregorian dates and comma-separated ISO lists (e.g. 2025-02-17, 2023-08-30, 2023-08-31)
+  out = out.replace(
+    /(?<![A-Za-z0-9\u06F0-\u06F9])(?:19|20|21|۱۹|۲۰|۲۱)[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2}(?:\s*[,،]\s*(?:19|20|21|۱۹|۲۰|۲۱)[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2})*(?![A-Za-z0-9\u06F0-\u06F9])/g,
+    (m) => hold(`\u2066${toLatinDigits(m).replace(/\s*[,،]\s*/g, ', ')}\u2069`),
+  );
+
+  // Isolate 4-digit Jalali dates (Latin or Persian digits) with active digit script
+  out = out.replace(
+    /(?<![A-Za-z0-9\u06F0-\u06F9])(?:13|14|۱۳|۱۴)[\d\u06F0-\u06F9]{2}[./-][\d\u06F0-\u06F9]{1,2}[./-][\d\u06F0-\u06F9]{1,2}(?![A-Za-z0-9\u06F0-\u06F9])/g,
+    (m) => {
+      const lat = toLatinDigits(m);
+      return hold(`\u2066${digits === 'fa' ? toPersianDigits(lat) : lat}\u2069`);
+    },
+  );
+
+  // Isolate 2-digit Jalali dates (e.g. 03.10.12)
+  out = out.replace(
+    /(?<![\d\u06F0-\u06F9A-Za-z])[\d\u06F0-\u06F9]{2}\.[\d\u06F0-\u06F9]{1,2}\.[\d\u06F0-\u06F9]{1,2}(?![\d\u06F0-\u06F9A-Za-z])/g,
+    (m) => hold(`\u2066${toLatinDigits(m)}\u2069`),
+  );
+
+  if (digits === 'fa') {
+    out = toPersianDigits(out);
+  }
+
+  return out.replace(/[\uE100-\uE1FF]/g, (ch) => tokens[ch.charCodeAt(0) - 0xe100] ?? ch);
+}
+
+export interface BidiRun {
+  dir: 'ltr' | 'rtl' | null;
+  text: string;
+}
+
+/**
+ * Splits a string strictly along balanced top-level Unicode LRI (`\u2066`) and
+ * RLI (`\u2067`) / PDI (`\u2069`) isolates, preserving any nested isolates
+ * (such as digits inside an RTL Iranian plate run) intact.
+ */
+export function splitTopLevelBidiRuns(text: string): BidiRun[] {
+  const runs: BidiRun[] = [];
+  let buf = '';
+  let depth = 0;
+  let currentDir: 'ltr' | 'rtl' | null = null;
+
+  for (const ch of text) {
+    if (ch === '\u2066' || ch === '\u2067') {
+      if (depth === 0) {
+        if (buf) {
+          runs.push({ dir: null, text: buf });
+          buf = '';
+        }
+        currentDir = ch === '\u2066' ? 'ltr' : 'rtl';
+        depth = 1;
+      } else {
+        depth += 1;
+        buf += ch;
+      }
+    } else if (ch === '\u2069' && depth > 0) {
+      depth -= 1;
+      if (depth === 0) {
+        if (buf) {
+          runs.push({ dir: currentDir, text: buf });
+          buf = '';
+        }
+        currentDir = null;
+      } else {
+        buf += ch;
+      }
+    } else {
+      buf += ch;
+    }
+  }
+
+  if (buf) {
+    runs.push({ dir: depth > 0 ? currentDir : null, text: buf });
+  }
+  return runs;
 }
 
 export function formatRecordStatus(status: string | null | undefined, t: TFunction): string {
@@ -232,16 +530,25 @@ export function isBuiltinDefaultProfile(
   return profile.is_default && /MAPNA MD1 Standard/i.test(profile.name);
 }
 
+export function applyDigitScript(text: string, digits: 'fa' | 'latin'): string {
+  return digits === 'fa' ? toPersianDigits(text) : toLatinDigits(text);
+}
+
 export function formatProfileName(
   profile: Pick<ImportMappingProfile, 'name' | 'is_default'>,
   t: TFunction,
   isFa: boolean,
+  digits: 'fa' | 'latin' = isFa ? 'fa' : 'latin',
 ): string {
   if (isBuiltinDefaultProfile(profile)) {
-    return t('imports.wizard.profileDefault');
+    const label = t('imports.wizard.profileDefault');
+    return isFa ? applyDigitScript(label, digits) : label;
   }
   if (isFa) {
-    return profile.name.replace(/\((\d+\s*\/\s*\d+\s*\/\s*\d+\s*\/\s*\d+)\)/g, ' (\u2066$1\u2069)');
+    return profile.name.replace(
+      /\s*\((\d+\s*\/\s*\d+\s*\/\s*\d+\s*\/\s*\d+)\)/g,
+      (_, nums: string) => ` (\u2066${applyDigitScript(nums, digits)}\u2069)`,
+    );
   }
   return profile.name;
 }
@@ -279,6 +586,24 @@ export function formatBytes(
     return isFa ? `${fmt(bytes / 1024, 1)} کیلوبایت` : `${fmt(bytes / 1024, 1)} KB`;
   }
   return isFa ? `${fmt(bytes / (1024 * 1024), 2)} مگابایت` : `${fmt(bytes / (1024 * 1024), 2)} MB`;
+}
+
+export function formatBatchOptionLabel(
+  filename: string,
+  stamp: string,
+  formattedRowCount: string,
+  rowUnit: string,
+  isFa: boolean,
+): string {
+  const cleanName = stripBidiControls(filename).trim();
+  const shortName =
+    cleanName.length > 26 ? `${cleanName.slice(0, 13)}…${cleanName.slice(-10)}` : cleanName;
+  const cleanStamp = stripBidiControls(stamp).trim();
+  const rowLabel = `${formattedRowCount} ${rowUnit}`;
+  if (isFa) {
+    return `\u2066${shortName}\u2069 \u200F·\u200F \u2066${cleanStamp}\u2069 \u200F(${rowLabel})`;
+  }
+  return `${shortName} · ${cleanStamp} (${rowLabel})`;
 }
 
 export function isPlainNumericString(value: string): boolean {

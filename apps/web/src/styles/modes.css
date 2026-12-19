@@ -103,6 +103,17 @@ html[data-sunlight="on"] .nav-item-active svg {
   color: #ffffff !important;
 }
 
+html[data-sunlight="on"] .sub-tab-active {
+  background-color: #f0f0f0;
+  color: #000000;
+  border-color: transparent;
+}
+
+html[data-sunlight="on"] .sub-tab-active::after {
+  height: 3px;
+  background-color: #0f1754;
+}
+
 /* Uniform crisp 1.5px #0F1754 borders on inactive TopBar utility buttons in Sunlight AAA */
 html[data-sunlight="on"] .topbar-util-btn:not(:disabled),
 html[data-sunlight="on"] .topbar-status-pill {

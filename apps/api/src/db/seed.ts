@@ -17,6 +17,8 @@ import { createDb, type DbHandle } from './client.js';
 import { ensureSchema } from './migrate.js';
 import {
   devices,
+  entityAliases,
+  importMappingProfiles,
   locations,
   organizations,
   parties,
@@ -587,6 +589,8 @@ export async function seedDevDatabase(
     });
   }
 
+  await ensureDefaultImportConfig(orm, project.id, ownerUserId);
+
   return {
     organizationId: org.id,
     projectId: project.id,
@@ -597,6 +601,66 @@ export async function seedDevDatabase(
     unitIds,
     warehouseIds,
   };
+}
+
+export const DEFAULT_IMPORT_PROFILE_NAME = 'MAPNA MD1 Standard (20/32/52/8)';
+export const DEFAULT_IMPORT_PROFILE_DESC = 'Default Neka combined-cycle 4-sheet mapping profile';
+export const DEFAULT_IMPORT_UNIT_ALIASES = [
+  { sourceValue: '1', canonicalValue: 'GAS1' },
+  { sourceValue: '2', canonicalValue: 'GAS2' },
+] as const;
+
+/**
+ * Idempotently seeds the default MAPNA MD1 mapping profile and default unit aliases
+ * for a project when it has none yet (never overwrites user-managed rows).
+ */
+export async function ensureDefaultImportConfig(
+  orm: DbHandle['orm'],
+  projectId: string,
+  createdBy: string | null = null,
+): Promise<void> {
+  const now = new Date();
+  const [existingProfile] = await orm
+    .select({ id: importMappingProfiles.id })
+    .from(importMappingProfiles)
+    .where(eq(importMappingProfiles.projectId, projectId))
+    .limit(1);
+  if (!existingProfile) {
+    await orm.insert(importMappingProfiles).values({
+      id: uuidv7(),
+      projectId,
+      name: DEFAULT_IMPORT_PROFILE_NAME,
+      description: DEFAULT_IMPORT_PROFILE_DESC,
+      sheetAliases: {},
+      columnMappings: {},
+      headerRowHints: {},
+      options: { date_pivot: 50, max_rows_per_sheet: 100_000 },
+      isDefault: true,
+      createdBy,
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+
+  const [existingAlias] = await orm
+    .select({ id: entityAliases.id })
+    .from(entityAliases)
+    .where(eq(entityAliases.projectId, projectId))
+    .limit(1);
+  if (!existingAlias) {
+    for (const a of DEFAULT_IMPORT_UNIT_ALIASES) {
+      await orm.insert(entityAliases).values({
+        id: uuidv7(),
+        projectId,
+        aliasType: 'unit',
+        sourceValue: a.sourceValue,
+        sourceValueNorm: a.sourceValue.trim().toLowerCase(),
+        canonicalValue: a.canonicalValue,
+        createdBy,
+        createdAt: now,
+      });
+    }
+  }
 }
 
 // Direct CLI execution support: `pnpm --filter @samaan/api db:seed`

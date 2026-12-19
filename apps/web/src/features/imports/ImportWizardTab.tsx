@@ -10,17 +10,28 @@ import {
 import {
   AlertTriangle,
   ArrowLeftRight,
+  CheckCheck,
   CheckCircle2,
   Edit3,
   FileSpreadsheet,
   FolderUp,
   RotateCcw,
+  Search,
   ShieldAlert,
   SkipForward,
   Sparkles,
   Upload,
 } from 'lucide-react';
-import { type DragEvent, type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import {
+  type DragEvent,
+  type FormEvent,
+  Fragment,
+  type ReactNode,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import {
   AppButton,
@@ -36,10 +47,15 @@ import {
   TextInput,
 } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
+import { ApiClientError, type ImportIssueCodeSummaryDto } from '../../lib/apiTypes';
+import { DEMO_MODE } from '../../lib/demoMode';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
+import { useAuth } from '../auth/AuthProvider';
 import {
+  applyDigitScript,
   batchStatusTone,
+  formatBatchOptionLabel,
   formatBytes,
   formatFieldLabel,
   formatIssueValue,
@@ -47,7 +63,45 @@ import {
   isPureLatinCode,
   rowStatusTone,
   sanitizeIssueMessage,
+  splitTopLevelBidiRuns,
 } from './importHelpers';
+import { PlateOrCode } from './PlateOrCode';
+
+function renderBidiIsolatedText(text: string): ReactNode {
+  const runs = splitTopLevelBidiRuns(text);
+  const seen = new Map<string, number>();
+  return runs.map((run) => {
+    const tokenKey = `${run.dir ?? 'plain'}:${run.text}`;
+    const occ = (seen.get(tokenKey) ?? 0) + 1;
+    seen.set(tokenKey, occ);
+    const key = `${tokenKey}#${occ}`;
+    if (run.dir === 'ltr') {
+      return (
+        <bdi
+          key={key}
+          dir="ltr"
+          style={{ direction: 'ltr', unicodeBidi: 'isolate' }}
+          className="inline-block whitespace-pre-line [direction:ltr] [unicode-bidi:isolate]"
+        >
+          {`\u2066${run.text}\u2069`}
+        </bdi>
+      );
+    }
+    if (run.dir === 'rtl') {
+      return (
+        <bdi
+          key={key}
+          dir="rtl"
+          style={{ direction: 'rtl', unicodeBidi: 'isolate' }}
+          className="inline-block whitespace-pre-line [direction:rtl] [unicode-bidi:isolate]"
+        >
+          {`\u2067${run.text}\u2069`}
+        </bdi>
+      );
+    }
+    return <Fragment key={key}>{run.text}</Fragment>;
+  });
+}
 
 type WizardStage = 'upload' | 'review' | 'commit';
 
@@ -57,7 +111,9 @@ export interface ImportWizardTabProps {
   profiles: readonly ImportMappingProfile[];
   batches: readonly ImportBatch[];
   activeBatchId: string | null;
+  isArchiveView?: boolean;
   onSelectBatch: (batchId: string) => void;
+  onStartNewUpload?: () => void;
   onBatchesChanged: (nextBatch?: ImportBatch) => Promise<void>;
   onGoToRecords: () => void;
 }
@@ -68,17 +124,22 @@ export function ImportWizardTab({
   profiles,
   batches,
   activeBatchId,
+  isArchiveView = false,
   onSelectBatch,
+  onStartNewUpload,
   onBatchesChanged,
   onGoToRecords,
 }: ImportWizardTabProps) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
+  const { backendMode, reconnectingApi, retryLiveApi } = useAuth();
   const { num, dateTimeTehran, effectiveDigits } = useFormat();
   const isFa = prefs.language === 'fa';
+  const isDemoMode = backendMode === 'demo';
 
   const [stage, setStage] = useState<WizardStage>('upload');
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [demoFileBlocked, setDemoFileBlocked] = useState(false);
   const [selectedProfileId, setSelectedProfileId] = useState<string>('');
   const [dragActive, setDragActive] = useState(false);
   const [busyStage, setBusyStage] = useState(false);
@@ -90,6 +151,15 @@ export function ImportWizardTab({
   const [activeBatch, setActiveBatch] = useState<ImportBatch | null>(null);
   const [sheetFilter, setSheetFilter] = useState<string>('all');
   const [severityFilter, setSeverityFilter] = useState<string>('all');
+  const [issueCodeFilter, setIssueCodeFilter] = useState<string>('');
+  const [searchInput, setSearchInput] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
+  const [issueCodes, setIssueCodes] = useState<ImportIssueCodeSummaryDto[]>([]);
+  const [matchingOpenWarnings, setMatchingOpenWarnings] = useState(0);
+  const [matchingOpenErrors, setMatchingOpenErrors] = useState(0);
+  const [bulkTarget, setBulkTarget] = useState<'accept' | 'skip' | null>(null);
+  const [busyBulk, setBusyBulk] = useState(false);
+  const [bulkNotice, setBulkNotice] = useState<string | null>(null);
   const [page, setPage] = useState(1);
   const [rowsLoading, setRowsLoading] = useState(false);
   const [rows, setRows] = useState<ImportStagingRow[]>([]);
@@ -106,6 +176,21 @@ export function ImportWizardTab({
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
+    if (!isDemoMode) setDemoFileBlocked(false);
+  }, [isDemoMode]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      setDebouncedSearch(searchInput.trim());
+    }, 200);
+    return () => window.clearTimeout(timer);
+  }, [searchInput]);
+
+  useEffect(() => {
+    setIssueCodeFilter('');
+    setSearchInput('');
+    setDebouncedSearch('');
+    setBulkNotice(null);
     if (!activeBatchId) {
       setActiveBatch(null);
       return;
@@ -122,18 +207,30 @@ export function ImportWizardTab({
   }, [activeBatchId, batches]);
 
   const loadRows = useCallback(
-    async (batchId: string, nextSheet: string, nextSeverity: string, nextPage: number) => {
+    async (
+      batchId: string,
+      nextSheet: string,
+      nextSeverity: string,
+      nextIssueCode: string,
+      nextSearch: string,
+      nextPage: number,
+    ) => {
       setRowsLoading(true);
       setErrorMsg(null);
       try {
         const res = await samaanApi.importGetBatchRows(batchId, {
           sheet: nextSheet,
           severity: nextSeverity,
+          issueCode: nextIssueCode || undefined,
+          search: nextSearch || undefined,
           page: nextPage,
           page_size: 25,
         });
         setRows(res.rows);
         setTotalRows(res.total);
+        setIssueCodes(res.issue_codes ?? []);
+        setMatchingOpenWarnings(res.matching_open_warnings ?? 0);
+        setMatchingOpenErrors(res.matching_open_errors ?? 0);
       } catch (err) {
         setErrorMsg(err instanceof Error ? err.message : t('common.emptyList'));
       } finally {
@@ -145,9 +242,25 @@ export function ImportWizardTab({
 
   useEffect(() => {
     if (stage === 'review' && activeBatch?.id) {
-      void loadRows(activeBatch.id, sheetFilter, severityFilter, page);
+      void loadRows(
+        activeBatch.id,
+        sheetFilter,
+        severityFilter,
+        issueCodeFilter,
+        debouncedSearch,
+        page,
+      );
     }
-  }, [activeBatch?.id, loadRows, page, severityFilter, sheetFilter, stage]);
+  }, [
+    activeBatch?.id,
+    debouncedSearch,
+    issueCodeFilter,
+    loadRows,
+    page,
+    severityFilter,
+    sheetFilter,
+    stage,
+  ]);
 
   if (!canStage) {
     return (
@@ -171,6 +284,8 @@ export function ImportWizardTab({
     const incoming = Array.from(list).slice(0, 8);
     setSelectedFiles(incoming);
     setErrorMsg(null);
+    setNoticeKey(null);
+    setDemoFileBlocked(isDemoMode);
   };
 
   const handleDrop = (e: DragEvent<HTMLDivElement>) => {
@@ -181,9 +296,16 @@ export function ImportWizardTab({
 
   const handleStageSelected = async () => {
     if (selectedFiles.length === 0) return;
+    if (isDemoMode) {
+      setErrorMsg(null);
+      setNoticeKey(null);
+      setDemoFileBlocked(true);
+      return;
+    }
     setBusyStage(true);
     setErrorMsg(null);
     setNoticeKey(null);
+    setDemoFileBlocked(false);
     setCommitResult(null);
     try {
       const res = await samaanApi.importStageFiles(selectedFiles, selectedProfileId || undefined);
@@ -193,6 +315,10 @@ export function ImportWizardTab({
       setSelectedFiles([]);
       setNoticeKey('imports.wizard.stageSuccess');
     } catch (err) {
+      if (err instanceof ApiClientError && err.code === 'DEMO_MODE_REAL_FILE_UNSUPPORTED') {
+        setDemoFileBlocked(true);
+        return;
+      }
       setErrorMsg(err instanceof Error ? err.message : 'Staging failed');
     } finally {
       setBusyStage(false);
@@ -203,12 +329,14 @@ export function ImportWizardTab({
     setBusyStage(true);
     setErrorMsg(null);
     setNoticeKey(null);
+    setDemoFileBlocked(false);
     setCommitResult(null);
     try {
       const res = await samaanApi.importStageSynthetic(selectedProfileId || undefined);
       setActiveBatch(res.batch);
       onSelectBatch(res.batch.id);
       await onBatchesChanged(res.batch);
+      setSelectedFiles([]);
       setNoticeKey('imports.wizard.stageSuccess');
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Staging failed');
@@ -227,11 +355,60 @@ export function ImportWizardTab({
         setActiveBatch(res.batch);
         await onBatchesChanged(res.batch);
       }
-      await loadRows(activeBatch.id, sheetFilter, severityFilter, page);
+      await loadRows(
+        activeBatch.id,
+        sheetFilter,
+        severityFilter,
+        issueCodeFilter,
+        debouncedSearch,
+        page,
+      );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Update failed');
     } finally {
       setBusyIssueId(null);
+    }
+  };
+
+  const handleBulkResolve = async () => {
+    if (!activeBatch || !bulkTarget) return;
+    setBusyBulk(true);
+    setErrorMsg(null);
+    setBulkNotice(null);
+    try {
+      const res = await samaanApi.importBulkResolveIssues(activeBatch.id, {
+        action: bulkTarget,
+        sheet: sheetFilter !== 'all' ? (sheetFilter as ImportSheetType) : undefined,
+        severity:
+          severityFilter !== 'all'
+            ? (severityFilter as 'error' | 'warning' | 'info_normalized')
+            : undefined,
+        issueCode: issueCodeFilter || undefined,
+      });
+      if (res.batch) {
+        setActiveBatch(res.batch);
+        await onBatchesChanged(res.batch);
+      }
+      setBulkTarget(null);
+      setBulkNotice(
+        t('imports.wizard.bulkDoneMsg', {
+          count: num(res.resolved_count),
+          rows: num(res.affected_rows),
+        }),
+      );
+      await loadRows(
+        activeBatch.id,
+        sheetFilter,
+        severityFilter,
+        issueCodeFilter,
+        debouncedSearch,
+        page,
+      );
+    } catch (err) {
+      setBulkTarget(null);
+      setErrorMsg(err instanceof Error ? err.message : 'Bulk resolve failed');
+    } finally {
+      setBusyBulk(false);
     }
   };
 
@@ -255,7 +432,14 @@ export function ImportWizardTab({
         await onBatchesChanged(res.batch);
       }
       setOverrideTarget(null);
-      await loadRows(activeBatch.id, sheetFilter, severityFilter, page);
+      await loadRows(
+        activeBatch.id,
+        sheetFilter,
+        severityFilter,
+        issueCodeFilter,
+        debouncedSearch,
+        page,
+      );
     } catch (err) {
       setOverrideTarget({
         ...overrideTarget,
@@ -266,10 +450,41 @@ export function ImportWizardTab({
     }
   };
 
+  const handleStartNewUpload = () => {
+    setStage('upload');
+    setSelectedFiles([]);
+    setCommitResult(null);
+    setNoticeKey(null);
+    setErrorMsg(null);
+    setBulkNotice(null);
+    setActiveBatch(null);
+    onStartNewUpload?.();
+  };
+
+  const goToStage = (next: WizardStage) => {
+    if (next === 'upload' && activeBatch?.status === 'committed' && !isArchiveView) {
+      handleStartNewUpload();
+      return;
+    }
+    setStage(next);
+    setNoticeKey(null);
+    setBulkNotice(null);
+    if (next !== 'review') {
+      setIssueCodeFilter('');
+      setSearchInput('');
+      setDebouncedSearch('');
+    }
+    setPage(1);
+    if (next === 'commit' && !commitResult && activeBatch?.commit_result) {
+      setCommitResult(activeBatch.commit_result);
+    }
+  };
+
   const handleCommit = async () => {
     if (!activeBatch) return;
     setBusyCommit(true);
     setErrorMsg(null);
+    setNoticeKey(null);
     try {
       const res = await samaanApi.importCommitBatch(activeBatch.id);
       setCommitResult(res);
@@ -285,34 +500,61 @@ export function ImportWizardTab({
 
   const totalPages = Math.max(1, Math.ceil(totalRows / 25));
 
-  const summarizeRow = (row: ImportStagingRow): { primary: string; secondary: string } => {
+  const summarizeRow = (
+    row: ImportStagingRow,
+  ): { primary: string; secondaryParts: Array<{ id: string; node: ReactNode }> } => {
     const n = row.normalized_json;
     const s = (k: string) => (n[k] ? String(n[k]) : '');
+    const parts: Array<{ id: string; node: ReactNode }> = [];
     if (row.sheet_type === 'in_transit') {
+      if (s('waybill_no')) {
+        parts.push({ id: 'wb', node: <PlateOrCode value={s('waybill_no')} /> });
+      }
+      if (s('vehicle_plate')) {
+        parts.push({ id: 'pl', node: <PlateOrCode value={s('vehicle_plate')} /> });
+      }
+      if (s('description')) {
+        parts.push({ id: 'desc', node: <span>{s('description')}</span> });
+      }
       return {
         primary: s('packing_list_no') || s('release_no') || `#${row.source_row_no}`,
-        secondary: [s('waybill_no'), s('vehicle_plate'), s('description')]
-          .filter(Boolean)
-          .join(' · '),
+        secondaryParts: parts,
       };
     }
     if (row.sheet_type === 'general') {
+      if (s('supplier_name')) {
+        parts.push({ id: 'sup', node: <PlateOrCode value={s('supplier_name')} /> });
+      }
+      if (s('release_no')) {
+        parts.push({ id: 'rel', node: <PlateOrCode value={s('release_no')} /> });
+      }
       return {
         primary: s('arrival_notice_no') || s('packing_list_no') || `#${row.source_row_no}`,
-        secondary: [s('supplier_name'), s('release_no')].filter(Boolean).join(' · '),
+        secondaryParts: parts,
       };
     }
     if (row.sheet_type === 'freight_liquidity') {
+      const ship = s('shipment_no').replace(/\n/g, ', ');
+      if (ship) parts.push({ id: 'ship', node: <PlateOrCode value={ship} /> });
       return {
         primary: s('request_no') || `#${row.source_row_no}`,
-        secondary: [s('shipment_no').replace(/\n/g, ', ')].filter(Boolean).join(' · '),
+        secondaryParts: parts,
       };
+    }
+    if (s('description_en')) {
+      parts.push({ id: 'desc', node: <PlateOrCode value={s('description_en')} /> });
+    }
+    if (s('unit_code')) {
+      parts.push({ id: 'unit', node: <PlateOrCode value={s('unit_code')} /> });
+    }
+    if (s('uom')) {
+      parts.push({ id: 'uom', node: <PlateOrCode value={s('uom')} /> });
     }
     return {
       primary:
         [s('packing_list_no'), s('package_no'), s('tag_kks')].filter(Boolean).join(' · ') ||
         `#${row.source_row_no}`,
-      secondary: [s('description_en'), s('unit_code'), s('uom')].filter(Boolean).join(' · '),
+      secondaryParts: parts,
     };
   };
 
@@ -329,8 +571,22 @@ export function ImportWizardTab({
   const defaultProfile = profiles.find((p) => p.is_default) ?? null;
   const nonDefaultProfiles = profiles.filter((p) => p.id !== defaultProfile?.id);
   const defaultProfileLabel = defaultProfile
-    ? formatProfileName(defaultProfile, t, isFa)
-    : t('imports.wizard.profileDefault');
+    ? formatProfileName(defaultProfile, t, isFa, effectiveDigits)
+    : isFa
+      ? applyDigitScript(t('imports.wizard.profileDefault'), effectiveDigits)
+      : t('imports.wizard.profileDefault');
+  const openBatches = batches.filter((b) => b.status === 'staged' || b.status === 'reviewed');
+  const isBatchCommitted = activeBatch?.status === 'committed';
+  const showArchiveBanner = Boolean(isArchiveView && isBatchCommitted);
+  const showStage1BatchSummary = Boolean(activeBatch && (!isBatchCommitted || isArchiveView));
+  const needsReview = Boolean(
+    activeBatch &&
+      !isBatchCommitted &&
+      (activeBatch.error_count > 0 || activeBatch.warning_count > 0),
+  );
+  const dropTitle = t('imports.wizard.dropTitle');
+  const extToken = '(.xlsx / .xlsm)';
+  const extIdx = dropTitle.indexOf(extToken);
 
   return (
     <div className="flex min-w-0 flex-col gap-4">
@@ -339,10 +595,7 @@ export function ImportWizardTab({
         variant="sub"
         ariaLabel={t('imports.wizard.stagesAria')}
         value={stage}
-        onChange={(key) => {
-          setStage(key);
-          setPage(1);
-        }}
+        onChange={goToStage}
         items={(['upload', 'review', 'commit'] as const).map((key) => ({
           key,
           label: t(`imports.stages.${key}`),
@@ -350,6 +603,27 @@ export function ImportWizardTab({
           testId: `wizard-stage-${key}`,
         }))}
       />
+
+      {showArchiveBanner ? (
+        <GlassCard
+          data-testid="wizard-archive-banner"
+          className="flex flex-wrap items-center justify-between gap-3 border-[rgb(var(--status-info-rgb)/0.45)] bg-[rgb(var(--status-info-rgb)/0.1)] p-3.5 text-xs"
+        >
+          <div className="min-w-0 flex-1">
+            <p className="font-bold text-fg">{t('imports.wizard.archiveBannerTitle')}</p>
+            <p className="mt-0.5 text-muted">{t('imports.wizard.archiveBannerDesc')}</p>
+          </div>
+          <AppButton
+            variant="primary"
+            size="sm"
+            data-testid="wizard-start-new-upload-btn"
+            icon={<RotateCcw className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={handleStartNewUpload}
+          >
+            {t('imports.wizard.startNewUploadBtn')}
+          </AppButton>
+        </GlassCard>
+      ) : null}
 
       {errorMsg ? (
         <div
@@ -386,26 +660,32 @@ export function ImportWizardTab({
                   <option value="">{defaultProfileLabel}</option>
                   {nonDefaultProfiles.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {formatProfileName(p, t, isFa)}
+                      {formatProfileName(p, t, isFa, effectiveDigits)}
                     </option>
                   ))}
                 </select>
               </FormField>
 
-              {batches.length > 0 ? (
+              {openBatches.length > 0 ? (
                 <FormField
                   label={t('imports.wizard.activeBatchLabel')}
                   htmlFor="import-batch-select"
                 >
                   <select
                     id="import-batch-select"
-                    value={activeBatch?.id ?? ''}
+                    value={activeBatch && !isBatchCommitted ? activeBatch.id : ''}
                     onChange={(e) => {
-                      if (e.target.value) onSelectBatch(e.target.value);
+                      if (e.target.value) {
+                        setNoticeKey(null);
+                        onSelectBatch(e.target.value);
+                      }
                     }}
                     className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-3 py-1.5 text-sm text-fg focus-visible:outline-2 focus-visible:outline-accent"
                   >
-                    {batches.map((b) => {
+                    <option value="" disabled>
+                      —
+                    </option>
+                    {openBatches.map((b) => {
                       const dt = dateTimeTehran(b.created_at);
                       const stamp = (isFa ? dt.jalaliDateTime : dt.gregorianDateTime).replace(
                         ' · ',
@@ -413,7 +693,13 @@ export function ImportWizardTab({
                       );
                       return (
                         <option key={b.id} value={b.id}>
-                          {`${b.filename} · ${stamp} — ${t(`imports.statusShort.${b.status}`)} (${num(b.total_rows)} ${t('imports.history.rowUnit')})`}
+                          {formatBatchOptionLabel(
+                            b.filename,
+                            stamp,
+                            num(b.total_rows),
+                            t('imports.history.rowUnit'),
+                            isFa,
+                          )}
                         </option>
                       );
                     })}
@@ -440,7 +726,19 @@ export function ImportWizardTab({
                 <FolderUp className="h-6 w-6" aria-hidden="true" />
               </span>
               <div className="max-w-xl">
-                <p className="text-sm font-bold text-fg">{t('imports.wizard.dropTitle')}</p>
+                <p className="text-sm font-bold text-fg">
+                  {extIdx >= 0 ? (
+                    <>
+                      {dropTitle.slice(0, extIdx)}
+                      <span dir="ltr" className="inline-block">
+                        {extToken}
+                      </span>
+                      {dropTitle.slice(extIdx + extToken.length)}
+                    </>
+                  ) : (
+                    dropTitle
+                  )}
+                </p>
                 <p className="mt-1 text-xs leading-relaxed text-muted">
                   {t('imports.wizard.dropHint')}
                 </p>
@@ -474,7 +772,43 @@ export function ImportWizardTab({
                   {busyStage ? t('imports.wizard.staging') : t('imports.wizard.stageSyntheticBtn')}
                 </AppButton>
               </div>
+              {isDemoMode && !demoFileBlocked && selectedFiles.length === 0 ? (
+                <p className="text-xs font-medium text-warning">
+                  {renderBidiIsolatedText(t('imports.wizard.demoDropHint'))}
+                </p>
+              ) : null}
             </section>
+
+            {demoFileBlocked || (isDemoMode && selectedFiles.length > 0) ? (
+              <div
+                role="alert"
+                data-testid="demo-real-file-notice"
+                className="flex flex-col gap-2.5 rounded-2xl border border-[rgb(var(--status-warning-rgb)/0.45)] bg-[rgb(var(--status-warning-rgb)/0.12)] px-4 py-3 text-xs text-warning sm:flex-row sm:items-center sm:justify-between"
+              >
+                <div className="flex min-w-0 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div className="min-w-0 space-y-1">
+                    <p className="font-bold text-fg">
+                      {t('imports.wizard.demoRealFileNoticeTitle')}
+                    </p>
+                    <p className="leading-relaxed text-fg/90">
+                      {renderBidiIsolatedText(t('imports.wizard.demoRealFileNotice'))}
+                    </p>
+                  </div>
+                </div>
+                {!DEMO_MODE ? (
+                  <AppButton
+                    variant="secondary"
+                    size="sm"
+                    className="shrink-0 self-start sm:self-center"
+                    disabled={reconnectingApi}
+                    onClick={() => void retryLiveApi()}
+                  >
+                    {reconnectingApi ? t('app.demoRetrying') : t('imports.wizard.retryLiveApiBtn')}
+                  </AppButton>
+                ) : null}
+              </div>
+            ) : null}
 
             {selectedFiles.length > 0 ? (
               <div className="surface-inset flex flex-col gap-2 rounded-2xl p-3">
@@ -483,13 +817,21 @@ export function ImportWizardTab({
                     {num(selectedFiles.length)} {t('imports.wizard.selectedFilesCount')}
                   </p>
                   <div className="flex flex-wrap items-center gap-2">
-                    <AppButton variant="ghost" size="xs" onClick={() => setSelectedFiles([])}>
+                    <AppButton
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        setSelectedFiles([]);
+                        setDemoFileBlocked(false);
+                      }}
+                    >
                       {t('imports.wizard.clearFiles')}
                     </AppButton>
                     <AppButton
                       variant="primary"
                       size="sm"
-                      disabled={busyStage}
+                      data-testid="import-stage-selected-btn"
+                      disabled={busyStage || isDemoMode}
                       onClick={() => void handleStageSelected()}
                     >
                       {busyStage
@@ -509,7 +851,9 @@ export function ImportWizardTab({
                           className="h-3.5 w-3.5 shrink-0 text-accent"
                           aria-hidden="true"
                         />
-                        <span className="truncate">{f.name}</span>
+                        <span className="truncate">
+                          <bdi dir="ltr">{f.name}</bdi>
+                        </span>
                       </span>
                       <span className="shrink-0 tabular-nums">
                         {formatBytes(f.size, isFa, effectiveDigits)}
@@ -522,7 +866,7 @@ export function ImportWizardTab({
           </GlassCard>
 
           {/* Active Batch Summary Cards */}
-          {activeBatch ? (
+          {showStage1BatchSummary && activeBatch ? (
             <GlassCard
               className="flex min-w-0 flex-col gap-4 p-4 sm:p-5"
               data-testid="import-batch-summary"
@@ -541,90 +885,164 @@ export function ImportWizardTab({
                 </div>
                 <div className="flex shrink-0 flex-wrap items-center gap-2">
                   <AppButton
-                    variant="secondary"
+                    variant={needsReview ? 'primary' : 'secondary'}
                     size="sm"
                     data-testid="wizard-go-review-btn"
-                    onClick={() => {
-                      setStage('review');
-                      setPage(1);
-                    }}
+                    onClick={() => goToStage('review')}
                   >
-                    {t('imports.wizard.goToReview')}
+                    {isBatchCommitted
+                      ? t('imports.wizard.viewReviewRows')
+                      : t('imports.wizard.goToReview')}
                   </AppButton>
                   <AppButton
-                    variant="primary"
+                    variant={isBatchCommitted || needsReview ? 'secondary' : 'primary'}
                     size="sm"
                     data-testid="wizard-go-commit-btn"
-                    onClick={() => setStage('commit')}
+                    onClick={() => goToStage('commit')}
                   >
-                    {t('imports.wizard.goToCommit')}
+                    {isBatchCommitted
+                      ? t('imports.wizard.viewCommitSummary')
+                      : t('imports.wizard.goToCommit')}
                   </AppButton>
                 </div>
               </div>
 
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
-                <KpiCard
-                  size="compact"
-                  label={t('imports.wizard.totalRows')}
-                  value={num(activeBatch.total_rows)}
-                  valueTestId="summary-total-rows"
-                />
-                <KpiCard
-                  size="compact"
-                  label={t('imports.wizard.errors')}
-                  value={num(activeBatch.error_count)}
-                  valueTone="danger"
-                />
-                <KpiCard
-                  size="compact"
-                  label={t('imports.wizard.warnings')}
-                  value={num(activeBatch.warning_count)}
-                  valueTone="warning"
-                  valueTestId="summary-warning-count"
-                />
-                <KpiCard
-                  size="compact"
-                  label={t('imports.wizard.normalized')}
-                  value={num(activeBatch.info_count)}
-                  valueTone="info"
-                />
-              </div>
+              {(() => {
+                const sheets = activeBatch.summary.sheets ?? [];
+                const hasSheets = sheets.length > 0;
+                const sheetSumRows = hasSheets
+                  ? sheets.reduce((acc, s) => acc + s.total_rows, 0)
+                  : activeBatch.total_rows;
+                const sheetSumErrors = hasSheets
+                  ? sheets.reduce((acc, s) => acc + s.error_count, 0)
+                  : activeBatch.error_count;
+                const sheetSumWarnings = hasSheets
+                  ? sheets.reduce((acc, s) => acc + s.warning_count, 0)
+                  : activeBatch.warning_count;
+                const sheetSumInfo = hasSheets
+                  ? sheets.reduce((acc, s) => acc + s.info_count, 0)
+                  : activeBatch.info_count;
+                const skippedRows = activeBatch.commit_result?.skipped_rows ?? 0;
 
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
-                {activeBatch.summary.sheets.map((sh) => (
-                  <GlassCard
-                    key={sh.sheet_type}
-                    variant="inset"
-                    halo
-                    data-testid={`sheet-summary-${sh.sheet_type}`}
-                    className="flex flex-col gap-2 overflow-hidden p-3"
-                  >
-                    <p className="text-xs font-bold text-fg">
-                      {t(`imports.sheets.${sh.sheet_type}`)}
-                    </p>
-                    <p className="text-xs text-muted">
-                      {t('common.rowsCount')}:{' '}
-                      <strong className="tabular-nums text-fg">{num(sh.total_rows)}</strong>
-                    </p>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <StatusBadge
-                        tone="danger"
-                        showDot={false}
-                        label={`${t('imports.counts.errors')}: ${num(sh.error_count)}`}
-                      />
-                      <StatusBadge
-                        tone="warning"
-                        showDot={false}
-                        label={`${t('imports.counts.warnings')}: ${num(sh.warning_count)}`}
-                      />
-                      <StatusBadge
-                        tone="info"
-                        showDot={false}
-                        label={`${t('imports.counts.normalized')}: ${num(sh.info_count)}`}
-                      />
-                    </div>
-                  </GlassCard>
-                ))}
+                const errKpiVal = isBatchCommitted ? sheetSumErrors : activeBatch.error_count;
+                const errKpiSub = isBatchCommitted
+                  ? activeBatch.error_count === 0
+                    ? t('imports.wizard.allReviewedHint')
+                    : t('imports.wizard.remainingCountHint', {
+                        count: num(activeBatch.error_count),
+                      })
+                  : sheetSumErrors !== activeBatch.error_count
+                    ? t('imports.wizard.initialCountHint', { count: num(sheetSumErrors) })
+                    : undefined;
+
+                const warnKpiVal = isBatchCommitted ? sheetSumWarnings : activeBatch.warning_count;
+                const warnKpiSub = isBatchCommitted
+                  ? activeBatch.warning_count === 0
+                    ? t('imports.wizard.allReviewedHint')
+                    : t('imports.wizard.remainingCountHint', {
+                        count: num(activeBatch.warning_count),
+                      })
+                  : sheetSumWarnings !== activeBatch.warning_count
+                    ? t('imports.wizard.initialCountHint', { count: num(sheetSumWarnings) })
+                    : undefined;
+
+                const infoKpiSub =
+                  activeBatch.info_count !== sheetSumInfo
+                    ? t(
+                        isBatchCommitted
+                          ? 'imports.wizard.committedRowsHint'
+                          : 'imports.wizard.activeRowsHint',
+                        { count: num(activeBatch.info_count) },
+                      )
+                    : undefined;
+
+                return (
+                  <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+                    <KpiCard
+                      size="compact"
+                      label={t('imports.wizard.totalRows')}
+                      value={num(sheetSumRows)}
+                      valueTestId="summary-total-rows"
+                      subtitle={
+                        isBatchCommitted && skippedRows > 0
+                          ? t('imports.wizard.skippedRowsHint', { count: num(skippedRows) })
+                          : undefined
+                      }
+                    />
+                    <KpiCard
+                      size="compact"
+                      label={
+                        isBatchCommitted
+                          ? t('imports.wizard.errorsRecorded')
+                          : t('imports.wizard.errors')
+                      }
+                      value={num(errKpiVal)}
+                      valueTone="danger"
+                      subtitle={errKpiSub}
+                    />
+                    <KpiCard
+                      size="compact"
+                      label={
+                        isBatchCommitted
+                          ? t('imports.wizard.warningsRecorded')
+                          : t('imports.wizard.warnings')
+                      }
+                      value={num(warnKpiVal)}
+                      valueTone="warning"
+                      valueTestId="summary-warning-count"
+                      subtitle={warnKpiSub}
+                    />
+                    <KpiCard
+                      size="compact"
+                      label={t('imports.wizard.normalized')}
+                      value={num(sheetSumInfo)}
+                      valueTone="info"
+                      subtitle={infoKpiSub}
+                    />
+                  </div>
+                );
+              })()}
+
+              <div className="flex flex-col gap-2">
+                <p className="text-[11px] font-medium text-muted">
+                  {t('imports.wizard.sheetBreakdownCaption')}
+                </p>
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {activeBatch.summary.sheets.map((sh) => (
+                    <GlassCard
+                      key={sh.sheet_type}
+                      variant="inset"
+                      halo
+                      data-testid={`sheet-summary-${sh.sheet_type}`}
+                      className="flex flex-col items-start gap-2 overflow-hidden p-3 text-start"
+                    >
+                      <p className="text-xs font-bold text-fg">
+                        {t(`imports.sheets.${sh.sheet_type}`)}
+                      </p>
+                      <p className="text-xs text-muted">
+                        {t('common.rowsCount')}:{' '}
+                        <strong className="tabular-nums text-fg">{num(sh.total_rows)}</strong>
+                      </p>
+                      <div className="flex w-full flex-wrap items-center justify-start gap-1.5">
+                        <StatusBadge
+                          tone="danger"
+                          showDot={false}
+                          label={`${t('imports.counts.errors')}: ${num(sh.error_count)}`}
+                        />
+                        <StatusBadge
+                          tone="warning"
+                          showDot={false}
+                          label={`${t('imports.counts.warnings')}: ${num(sh.warning_count)}`}
+                        />
+                        <StatusBadge
+                          tone="info"
+                          showDot={false}
+                          label={`${t('imports.counts.normalized')}: ${num(sh.info_count)}`}
+                        />
+                      </div>
+                    </GlassCard>
+                  ))}
+                </div>
               </div>
             </GlassCard>
           ) : (
@@ -645,6 +1063,7 @@ export function ImportWizardTab({
               value={sheetFilter}
               onChange={(key) => {
                 setSheetFilter(key);
+                setIssueCodeFilter('');
                 setPage(1);
               }}
               items={(['all', ...IMPORT_SHEET_TYPES] as const).map((key) => ({
@@ -668,6 +1087,89 @@ export function ImportWizardTab({
             />
           </div>
 
+          <div className="flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="relative min-w-0 flex-1 sm:max-w-xs">
+                <Search
+                  className="pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
+                  aria-hidden="true"
+                />
+                <TextInput
+                  data-testid="review-search-input"
+                  value={searchInput}
+                  onChange={(e) => {
+                    setSearchInput(e.target.value);
+                    setPage(1);
+                  }}
+                  placeholder={t('imports.wizard.searchPlaceholder')}
+                  className="ps-9"
+                />
+              </div>
+
+              <select
+                id="review-issue-code-select"
+                data-testid="review-issue-code-select"
+                aria-label={t('imports.wizard.issueCodeFilterAria')}
+                value={issueCodeFilter}
+                onChange={(e) => {
+                  setIssueCodeFilter(e.target.value);
+                  setPage(1);
+                }}
+                className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-3 py-1.5 text-xs text-fg focus-visible:outline-2 focus-visible:outline-accent sm:w-auto sm:min-w-[230px]"
+              >
+                <option value="">{t('imports.wizard.allIssueCodes')}</option>
+                {issueCodes.map((ic) => {
+                  const title = t(`imports.issueTitles.${ic.rule_code}`, {
+                    defaultValue: ic.rule_code,
+                  });
+                  return (
+                    <option key={`${ic.rule_code}-${ic.severity}`} value={ic.rule_code}>
+                      {`${title} (${num(ic.open_count > 0 ? ic.open_count : ic.total_count)})`}
+                    </option>
+                  );
+                })}
+              </select>
+            </div>
+
+            {!isBatchCommitted ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <AppButton
+                  variant="secondary"
+                  size="sm"
+                  data-testid="bulk-accept-warnings-btn"
+                  disabled={matchingOpenWarnings === 0 || busyBulk}
+                  icon={<CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={() => setBulkTarget('accept')}
+                >
+                  {`${t('imports.wizard.bulkAcceptBtn')} (${num(matchingOpenWarnings)})`}
+                </AppButton>
+                {matchingOpenErrors > 0 ? (
+                  <AppButton
+                    variant="danger"
+                    size="sm"
+                    data-testid="bulk-skip-errors-btn"
+                    disabled={busyBulk}
+                    icon={<SkipForward className="h-3.5 w-3.5" aria-hidden="true" />}
+                    onClick={() => setBulkTarget('skip')}
+                  >
+                    {`${t('imports.wizard.bulkSkipErrorsBtn')} (${num(matchingOpenErrors)})`}
+                  </AppButton>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {bulkNotice ? (
+            <div
+              role="status"
+              data-testid="bulk-resolve-notice"
+              className="flex items-start gap-2 rounded-2xl border border-[rgb(var(--status-success-rgb)/0.45)] bg-[rgb(var(--status-success-rgb)/0.12)] px-3.5 py-2.5 text-xs font-semibold text-success"
+            >
+              <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+              <span className="min-w-0 break-words">{bulkNotice}</span>
+            </div>
+          ) : null}
+
           {rowsLoading ? (
             <GlassSkeleton lines={5} />
           ) : rows.length === 0 ? (
@@ -675,7 +1177,7 @@ export function ImportWizardTab({
           ) : (
             <div className="flex min-w-0 flex-col gap-2.5">
               {rows.map((row) => {
-                const { primary, secondary } = summarizeRow(row);
+                const { primary, secondaryParts } = summarizeRow(row);
                 const rowIssues = row.issues ?? [];
                 return (
                   <div
@@ -701,8 +1203,19 @@ export function ImportWizardTab({
                             <span className="break-words text-xs font-bold text-fg">{primary}</span>
                           )}
                         </div>
-                        {secondary ? (
-                          <p className="break-words text-xs text-muted">{secondary}</p>
+                        {secondaryParts.length > 0 ? (
+                          <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted">
+                            {secondaryParts.map((part, partIdx) => (
+                              <Fragment key={part.id}>
+                                {partIdx > 0 ? (
+                                  <span aria-hidden="true" className="text-muted/60">
+                                    ·
+                                  </span>
+                                ) : null}
+                                {part.node}
+                              </Fragment>
+                            ))}
+                          </div>
                         ) : null}
                       </div>
                       <StatusBadge
@@ -742,7 +1255,7 @@ export function ImportWizardTab({
                                 <StatusBadge
                                   tone={tone}
                                   showDot={false}
-                                  label={t(`imports.severity.${iss.severity}`)}
+                                  label={t(`imports.severitySingular.${iss.severity}`)}
                                 />
                                 <span title={iss.rule_code} className="text-xs font-bold text-fg">
                                   {issueTitle}
@@ -758,31 +1271,113 @@ export function ImportWizardTab({
 
                               <div className="min-w-0">
                                 <p className="break-words text-xs leading-relaxed text-fg">
-                                  {sanitizeIssueMessage(
-                                    isFa ? iss.message_fa : iss.message_en,
-                                    isFa,
+                                  {renderBidiIsolatedText(
+                                    sanitizeIssueMessage(
+                                      isFa ? iss.message_fa : iss.message_en,
+                                      isFa,
+                                      t,
+                                      effectiveDigits,
+                                    ),
                                   )}
                                 </p>
                                 {iss.raw_value || (iss.suggested_value && !isSwap) ? (
-                                  <p className="mt-1 break-words text-[11px] leading-relaxed text-muted">
+                                  <div className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-relaxed text-muted">
                                     {iss.raw_value ? (
-                                      <>
-                                        {t('imports.wizard.rawValue')}:{' '}
-                                        <bdi dir="ltr" className="font-semibold text-fg">
-                                          {formatIssueValue(iss.raw_value, t)}
-                                        </bdi>
-                                      </>
+                                      <span className="inline-flex flex-wrap items-center gap-1">
+                                        <span>{t('imports.wizard.rawValue')}:</span>
+                                        {isSwap
+                                          ? (() => {
+                                              const swapParts = iss.raw_value
+                                                .split('|')
+                                                .map((p) => p.trim())
+                                                .filter(Boolean);
+                                              const seen = new Map<string, number>();
+                                              return swapParts.map((part, pIdx) => {
+                                                const occ = (seen.get(part) ?? 0) + 1;
+                                                seen.set(part, occ);
+                                                return (
+                                                  <Fragment key={`${part}#${occ}`}>
+                                                    {pIdx > 0 ? (
+                                                      <span aria-hidden="true">|</span>
+                                                    ) : null}
+                                                    <PlateOrCode
+                                                      value={part}
+                                                      className="font-semibold text-fg"
+                                                    />
+                                                  </Fragment>
+                                                );
+                                              });
+                                            })()
+                                          : (() => {
+                                              const rawFmt = formatIssueValue(
+                                                iss.raw_value,
+                                                t,
+                                                isFa,
+                                                effectiveDigits,
+                                                iss.rule_code,
+                                              );
+                                              if (rawFmt.text.includes('\u2066')) {
+                                                return (
+                                                  <span
+                                                    data-testid="issue-raw-value"
+                                                    className="inline font-semibold text-fg"
+                                                  >
+                                                    {renderBidiIsolatedText(rawFmt.text)}
+                                                  </span>
+                                                );
+                                              }
+                                              return (
+                                                <bdi
+                                                  data-testid="issue-raw-value"
+                                                  dir={rawFmt.dir}
+                                                  className={`inline-block whitespace-pre-line [unicode-bidi:isolate] ${rawFmt.dir === 'ltr' ? '[direction:ltr]' : rawFmt.dir === 'rtl' ? '[direction:rtl]' : ''} font-semibold text-fg`.trim()}
+                                                >
+                                                  {rawFmt.dir === 'ltr'
+                                                    ? `\u2066${rawFmt.text}\u2069`
+                                                    : rawFmt.text}
+                                                </bdi>
+                                              );
+                                            })()}
+                                      </span>
                                     ) : null}
-                                    {iss.raw_value && iss.suggested_value && !isSwap ? ' · ' : null}
-                                    {iss.suggested_value && !isSwap ? (
-                                      <>
-                                        {t('imports.wizard.normalizedValue')}:{' '}
-                                        <bdi className="font-semibold text-fg">
-                                          {formatIssueValue(iss.suggested_value, t)}
-                                        </bdi>
-                                      </>
+                                    {iss.raw_value && iss.suggested_value && !isSwap ? (
+                                      <span aria-hidden="true">·</span>
                                     ) : null}
-                                  </p>
+                                    {iss.suggested_value && !isSwap
+                                      ? (() => {
+                                          const sugFmt = formatIssueValue(
+                                            iss.suggested_value,
+                                            t,
+                                            isFa,
+                                            effectiveDigits,
+                                            iss.rule_code,
+                                          );
+                                          return (
+                                            <span className="inline-flex flex-wrap items-center gap-1">
+                                              <span>{t('imports.wizard.normalizedValue')}:</span>
+                                              {sugFmt.text.includes('\u2066') ? (
+                                                <span
+                                                  data-testid="issue-normalized-value"
+                                                  className="inline font-semibold text-fg"
+                                                >
+                                                  {renderBidiIsolatedText(sugFmt.text)}
+                                                </span>
+                                              ) : (
+                                                <bdi
+                                                  data-testid="issue-normalized-value"
+                                                  dir={sugFmt.dir}
+                                                  className={`inline-block whitespace-pre-line [unicode-bidi:isolate] ${sugFmt.dir === 'ltr' ? '[direction:ltr]' : sugFmt.dir === 'rtl' ? '[direction:rtl]' : ''} font-semibold text-fg`.trim()}
+                                                >
+                                                  {sugFmt.dir === 'ltr'
+                                                    ? `\u2066${sugFmt.text}\u2069`
+                                                    : sugFmt.text}
+                                                </bdi>
+                                              )}
+                                            </span>
+                                          );
+                                        })()
+                                      : null}
+                                  </div>
                                 ) : null}
                               </div>
 
@@ -898,14 +1493,35 @@ export function ImportWizardTab({
                 {t('imports.records.nextPage')}
               </AppButton>
             </div>
-            <AppButton
-              variant="primary"
-              size="sm"
-              data-testid="review-continue-commit-btn"
-              onClick={() => setStage('commit')}
-            >
-              {t('imports.wizard.goToCommit')}
-            </AppButton>
+            {isBatchCommitted ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <AppButton
+                  variant="secondary"
+                  size="sm"
+                  data-testid="review-continue-commit-btn"
+                  onClick={() => goToStage('commit')}
+                >
+                  {t('imports.wizard.viewCommitSummary')}
+                </AppButton>
+                <AppButton
+                  variant="secondary"
+                  size="sm"
+                  data-testid="review-view-records-btn"
+                  onClick={onGoToRecords}
+                >
+                  {t('imports.wizard.viewCommittedBtn')}
+                </AppButton>
+              </div>
+            ) : (
+              <AppButton
+                variant="primary"
+                size="sm"
+                data-testid="review-continue-commit-btn"
+                onClick={() => goToStage('commit')}
+              >
+                {t('imports.wizard.goToCommit')}
+              </AppButton>
+            )}
           </div>
         </GlassCard>
       ) : null}
@@ -935,6 +1551,7 @@ export function ImportWizardTab({
               <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
                 <KpiCard
                   size="compact"
+                  className="h-full"
                   label={t('imports.wizard.inserted')}
                   value={num(commitTotalInserted)}
                   valueTone="success"
@@ -942,24 +1559,28 @@ export function ImportWizardTab({
                 />
                 <KpiCard
                   size="compact"
+                  className="h-full"
                   label={t('imports.wizard.updated')}
                   value={num(commitTotalUpdated)}
                   valueTone="info"
                 />
                 <KpiCard
                   size="compact"
+                  className="h-full"
                   label={t('imports.wizard.unchanged')}
                   value={num(commitTotalUnchanged)}
                   valueTestId="commit-unchanged-count"
                 />
                 <KpiCard
                   size="compact"
+                  className="h-full"
                   label={t('imports.wizard.skipped')}
                   value={num(commitResult.skipped_rows)}
                   valueTone="muted"
                 />
                 <KpiCard
                   size="compact"
+                  className="h-full"
                   highlight
                   label={t('imports.wizard.stockMovesCreated')}
                   value={num(commitResult.stock_moves_created)}
@@ -968,6 +1589,7 @@ export function ImportWizardTab({
                 />
                 <KpiCard
                   size="compact"
+                  className="h-full"
                   label={t('imports.wizard.legacyMivsCreated')}
                   value={num(commitResult.legacy_mivs_created)}
                 />
@@ -1004,10 +1626,7 @@ export function ImportWizardTab({
                   variant="secondary"
                   size="md"
                   data-testid="commit-stage-another-btn"
-                  onClick={() => {
-                    setCommitResult(null);
-                    setStage('upload');
-                  }}
+                  onClick={handleStartNewUpload}
                 >
                   {t('imports.wizard.stageAnotherBtn')}
                 </AppButton>
@@ -1054,7 +1673,7 @@ export function ImportWizardTab({
               ) : null}
 
               <div className="flex flex-wrap items-center gap-2">
-                <AppButton variant="secondary" size="md" onClick={() => setStage('review')}>
+                <AppButton variant="secondary" size="md" onClick={() => goToStage('review')}>
                   {t('imports.wizard.backToReview')}
                 </AppButton>
                 <AppButton
@@ -1137,6 +1756,48 @@ export function ImportWizardTab({
               </AppButton>
             </div>
           </form>
+        ) : null}
+      </AppModal>
+
+      {/* Bulk Resolve Confirmation Modal */}
+      <AppModal
+        open={Boolean(bulkTarget)}
+        onClose={() => !busyBulk && setBulkTarget(null)}
+        title={
+          bulkTarget === 'skip'
+            ? t('imports.wizard.bulkSkipTitle')
+            : t('imports.wizard.bulkAcceptTitle')
+        }
+        size="md"
+        testId="bulk-resolve-modal"
+      >
+        {bulkTarget ? (
+          <div className="flex flex-col gap-4">
+            <p className="text-xs leading-relaxed text-fg">
+              {bulkTarget === 'skip'
+                ? t('imports.wizard.bulkSkipDesc', { count: num(matchingOpenErrors) })
+                : t('imports.wizard.bulkAcceptDesc', { count: num(matchingOpenWarnings) })}
+            </p>
+            <div className="flex items-center justify-end gap-2">
+              <AppButton
+                variant="secondary"
+                size="sm"
+                disabled={busyBulk}
+                onClick={() => setBulkTarget(null)}
+              >
+                {t('common.cancel')}
+              </AppButton>
+              <AppButton
+                variant={bulkTarget === 'skip' ? 'danger' : 'primary'}
+                size="sm"
+                data-testid="bulk-resolve-confirm-btn"
+                disabled={busyBulk}
+                onClick={() => void handleBulkResolve()}
+              >
+                {t('imports.wizard.bulkConfirmBtn')}
+              </AppButton>
+            </div>
+          </div>
         ) : null}
       </AppModal>
     </div>

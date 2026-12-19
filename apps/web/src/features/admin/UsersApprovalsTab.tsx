@@ -298,7 +298,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
         key: 'name',
         header: t('admin.users.colName'),
         frozen: true,
-        widthPx: 204,
+        widthPx: 188,
         sensitive: true,
         cell: (u) => {
           const full = getLocalizedUserName(u, lang);
@@ -329,7 +329,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'contact',
         header: t('admin.users.colContact'),
-        widthPx: 242,
+        widthPx: 224,
         sensitive: true,
         cell: (u) => (
           <div className="flex flex-col gap-0.5 overflow-hidden">
@@ -348,7 +348,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'status',
         header: t('admin.users.colStatus'),
-        widthPx: 118,
+        widthPx: 112,
         cell: (u) => (
           <StatusBadge
             tone={USER_STATUS_TONES[u.status] ?? 'neutral'}
@@ -360,7 +360,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'projects',
         header: t('admin.users.colProjects'),
-        widthPx: 172,
+        widthPx: 160,
         cell: (u) => (
           <div className="flex flex-wrap items-center gap-1">
             {u.memberships.map((m) => (
@@ -380,7 +380,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'sessions',
         header: t('admin.users.colSessions'),
-        widthPx: 82,
+        widthPx: 76,
         align: 'center',
         cell: (u) => (
           <span className="whitespace-nowrap font-sans text-xs font-semibold tabular-nums text-fg">
@@ -392,7 +392,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
       {
         key: 'actions',
         header: t('admin.users.colActions'),
-        widthPx: 138,
+        widthPx: 204,
         align: 'end',
         cell: (u) => (
           <div className="flex items-center justify-end gap-1.5">
@@ -400,7 +400,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
               <>
                 <AppButton
                   variant="primary"
-                  size="xs"
+                  size="sm"
                   className="shrink-0 whitespace-nowrap"
                   data-testid={`approve-user-btn-${u.id}`}
                   onClick={() => openApproveModal(u)}
@@ -410,7 +410,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
                 </AppButton>
                 <AppButton
                   variant="danger"
-                  size="xs"
+                  size="sm"
                   className="shrink-0 whitespace-nowrap"
                   data-testid={`reject-user-btn-${u.id}`}
                   onClick={() => setRejectTarget(u)}
@@ -422,7 +422,7 @@ export function UsersApprovalsTab({ onPendingCountChange }: UsersApprovalsTabPro
             ) : (
               <AppButton
                 variant="secondary"
-                size="xs"
+                size="sm"
                 className="shrink-0 whitespace-nowrap"
                 data-testid={`manage-user-btn-${u.id}`}
                 onClick={() => openEditDrawer(u)}

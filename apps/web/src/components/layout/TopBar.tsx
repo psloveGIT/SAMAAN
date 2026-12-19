@@ -19,6 +19,7 @@ import { type RefObject, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { PowerCubeLogo } from '../../brand/PowerCubeLogo';
 import { getLocalizedUserName, useAuth } from '../../features/auth/AuthProvider';
+import { DEMO_MODE } from '../../lib/demoMode';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppButton, CodePill, StatusBadge } from '../ui';
 
@@ -76,14 +77,25 @@ export function TopBar({
 }: TopBarProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
-  const { user, tenancy, quickUnlock, backendMode, switchProject, lockScreen } = useAuth();
+  const {
+    user,
+    tenancy,
+    quickUnlock,
+    backendMode,
+    reconnectingApi,
+    retryLiveApi,
+    switchProject,
+    lockScreen,
+  } = useAuth();
   const lang = prefs.language;
 
   const [online, setOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
   );
   const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [retryFeedback, setRetryFeedback] = useState<string | null>(null);
   const switcherRef = useRef<HTMLDivElement>(null);
+  const retryTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     const onOnline = () => setOnline(true);
@@ -106,6 +118,20 @@ export function TopBar({
     window.addEventListener('mousedown', onOutside);
     return () => window.removeEventListener('mousedown', onOutside);
   }, [switcherOpen]);
+
+  useEffect(() => {
+    if (backendMode === 'api') {
+      setRetryFeedback(null);
+    }
+  }, [backendMode]);
+
+  useEffect(() => {
+    return () => {
+      if (retryTimerRef.current !== null) {
+        window.clearTimeout(retryTimerRef.current);
+      }
+    };
+  }, []);
 
   const toggleLanguage = () => {
     setPrefs({ language: prefs.language === 'fa' ? 'en' : 'fa' });
@@ -145,7 +171,7 @@ export function TopBar({
   return (
     <header
       data-testid="top-bar"
-      className="glass halo-top z-30 flex w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-2 rounded-2xl px-2.5 py-2 sm:flex-nowrap sm:px-3"
+      className="glass halo-top z-30 flex w-full min-w-0 shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-2xl px-2.5 py-2 sm:flex-nowrap sm:px-2.5"
     >
       {/* Brand (Mobile) + Multi-Tenant Active Plant Switcher */}
       <div className="flex min-w-0 shrink-0 items-center gap-1.5 sm:gap-2">
@@ -233,14 +259,55 @@ export function TopBar({
         </div>
 
         {backendMode === 'demo' ? (
-          <span className="hidden md:inline-flex">
-            <StatusBadge tone="info" label={t('app.demoBadge')} />
-          </span>
+          <div className="relative hidden md:inline-flex">
+            <button
+              type="button"
+              data-testid="demo-mode-retry-btn"
+              disabled={reconnectingApi}
+              title={DEMO_MODE ? t('app.demoBadgeStaticTitle') : t('app.demoBadgeTitle')}
+              aria-label={DEMO_MODE ? t('app.demoBadgeStaticTitle') : t('app.demoBadgeTitle')}
+              onClick={() => {
+                if (reconnectingApi) return;
+                if (retryTimerRef.current !== null) {
+                  window.clearTimeout(retryTimerRef.current);
+                  retryTimerRef.current = null;
+                }
+                setRetryFeedback(null);
+                void retryLiveApi().then((mode) => {
+                  if (mode === 'demo') {
+                    setRetryFeedback(
+                      DEMO_MODE ? t('app.demoStaticBuildHint') : t('app.demoRetryFailed'),
+                    );
+                    retryTimerRef.current = window.setTimeout(() => {
+                      setRetryFeedback(null);
+                      retryTimerRef.current = null;
+                    }, 4000);
+                  }
+                });
+              }}
+              className="inline-flex cursor-pointer rounded-full border-0 bg-transparent p-0 transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-accent disabled:cursor-wait disabled:opacity-75"
+            >
+              <StatusBadge
+                tone="info"
+                label={reconnectingApi ? t('app.demoRetrying') : t('app.demoBadge')}
+                className={reconnectingApi ? 'animate-pulse' : ''}
+              />
+            </button>
+            {retryFeedback ? (
+              <div
+                role="status"
+                data-testid="demo-mode-retry-feedback"
+                className="glass-panel absolute start-0 top-full z-50 mt-2 w-72 rounded-xl border border-[rgb(var(--status-warning-rgb)/0.45)] px-3 py-2 text-[11px] leading-relaxed text-fg shadow-xl"
+              >
+                {retryFeedback}
+              </div>
+            ) : null}
+          </div>
         ) : null}
       </div>
 
-      {/* Global Command Search (Ctrl+K) — Guaranteed min-width 200px on desktop */}
-      <div className="relative order-3 w-full min-w-0 sm:order-2 sm:min-w-[200px] sm:max-w-md sm:flex-1">
+      {/* Global Command Search (Ctrl+K) — Guaranteed unclipped placeholder on desktop */}
+      <div className="relative order-3 w-full min-w-0 sm:order-2 sm:min-w-[200px] sm:max-w-lg sm:flex-1 lg:min-w-[240px]">
         <Search
           className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted"
           aria-hidden="true"
@@ -251,12 +318,16 @@ export function TopBar({
           type="search"
           value={searchQuery}
           onChange={(event) => onSearchChange(event.target.value)}
-          placeholder={t('common.searchPlaceholder')}
+          placeholder={
+            backendMode === 'demo'
+              ? t('common.searchPlaceholderCompact')
+              : t('common.searchPlaceholder')
+          }
           aria-label={t('common.searchPlaceholder')}
-          className="surface-inset min-h-[var(--control-h)] w-full rounded-xl py-1.5 pe-3 ps-8 text-xs text-fg placeholder:text-muted/80 transition-colors duration-200 ease-out focus-visible:outline-2 focus-visible:outline-accent sm:pe-14 sm:text-sm"
+          className="surface-inset min-h-[var(--control-h)] w-full rounded-xl py-1.5 pe-3 ps-8 text-xs text-fg placeholder:text-muted/80 transition-colors duration-200 ease-out focus-visible:outline-2 focus-visible:outline-accent sm:pe-[58px]"
         />
         <span className="pointer-events-none absolute end-1.5 top-1/2 hidden -translate-y-1/2 sm:inline-flex">
-          <CodePill code="Ctrl+K" className="px-1.5 text-[11px]" />
+          <CodePill code="Ctrl+K" className="!px-1.5 text-[10.5px]" />
         </span>
       </div>
 

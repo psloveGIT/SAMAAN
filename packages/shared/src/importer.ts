@@ -227,6 +227,18 @@ export const ImportResolutionInputSchema = z
   });
 export type ImportResolutionInput = z.infer<typeof ImportResolutionInputSchema>;
 
+export const ImportBulkResolveActionSchema = z.enum(['accept', 'skip']);
+export type ImportBulkResolveAction = z.infer<typeof ImportBulkResolveActionSchema>;
+
+export const ImportBulkResolveInputSchema = z.object({
+  action: ImportBulkResolveActionSchema,
+  sheet: ImportSheetTypeSchema.optional(),
+  severity: ImportIssueSeveritySchema.optional(),
+  issueCode: z.string().trim().min(1).max(80).optional(),
+  note: z.string().trim().max(500).optional(),
+});
+export type ImportBulkResolveInput = z.infer<typeof ImportBulkResolveInputSchema>;
+
 export const ImportStageFileItemSchema = z.object({
   filename: z.string().trim().min(1).max(255),
   content_base64: z.string().min(16),
@@ -307,6 +319,12 @@ export const LegacyExportOptionsSchema = z.object({
 });
 export type LegacyExportOptions = z.infer<typeof LegacyExportOptionsSchema>;
 
+export const PreservedLegacyDateSchema = z.object({
+  iso: IsoDateSchema,
+  jalali: z.string().regex(/^\d{4}\/\d{2}\/\d{2}$/),
+});
+export type PreservedLegacyDate = z.infer<typeof PreservedLegacyDateSchema>;
+
 export const ParsedLegacyMivEntrySchema = z.object({
   entry_type: LegacyMivEntryTypeSchema,
   seq_no: z.number().int().min(1),
@@ -314,6 +332,7 @@ export const ParsedLegacyMivEntrySchema = z.object({
   doc_no_norm: z.string().min(1),
   doc_date: IsoDateSchema.nullable(),
   doc_date_raw: z.string().nullable(),
+  doc_dates: z.array(PreservedLegacyDateSchema).optional(),
   qty: z.string().nullable(),
   is_legacy_aggregated: z.boolean(),
   pairing_warning: z.boolean(),
@@ -322,15 +341,42 @@ export type ParsedLegacyMivEntry = z.infer<typeof ParsedLegacyMivEntrySchema>;
 
 export const LegacyDetailStorageClassSchema = MapnaStorageClassSchema.nullable();
 
-export const LegacyPdfDocTypeSchema = z.enum(['an', 'opi', 'miv', 'smr', 'packing', 'unknown']);
+export const LEGACY_PDF_DOC_TYPES = [
+  'an',
+  'opi',
+  'opi_invite',
+  'mer',
+  'rep',
+  'gcv',
+  'miv',
+  'smr',
+  'bmr',
+  'daor',
+  'mnf',
+  'packing',
+  'unknown',
+] as const;
+export const LegacyPdfDocTypeSchema = z.enum(LEGACY_PDF_DOC_TYPES);
 export type LegacyPdfDocType = z.infer<typeof LegacyPdfDocTypeSchema>;
 
 export const LegacyPdfLinkStatusSchema = z.enum(['matched', 'unmatched', 'linked']);
 export type LegacyPdfLinkStatus = z.infer<typeof LegacyPdfLinkStatusSchema>;
 
+export const LegacyPdfMatchSourceSchema = z.enum([
+  'filename',
+  'pdf_text',
+  'form_code',
+  'manual',
+  'none',
+]);
+export type LegacyPdfMatchSource = z.infer<typeof LegacyPdfMatchSourceSchema>;
+
 export const LegacyPdfFileInputSchema = z.object({
   filename: z.string().trim().min(1).max(255),
   file_size_bytes: z.number().int().nonnegative().default(0),
+  extracted_text: z.string().max(40_000).optional(),
+  has_text_layer: z.boolean().optional(),
+  pages_scanned: z.number().int().min(0).max(10).optional(),
 });
 export type LegacyPdfFileInput = z.infer<typeof LegacyPdfFileInputSchema>;
 
@@ -349,6 +395,11 @@ export const LegacyPdfMatchCandidateSchema = z.object({
   matched_label: z.string().nullable(),
   confidence: z.number().int().min(0).max(100),
   status: LegacyPdfLinkStatusSchema,
+  match_source: LegacyPdfMatchSourceSchema.optional(),
+  is_image_scan: z.boolean().optional(),
+  detected_form_codes: z.array(z.string().max(40)).max(16).optional(),
+  packet_index: z.number().int().min(1).optional(),
+  packet_total: z.number().int().min(1).optional(),
 });
 export type LegacyPdfMatchCandidate = z.infer<typeof LegacyPdfMatchCandidateSchema>;
 

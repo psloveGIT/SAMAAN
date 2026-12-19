@@ -32,6 +32,8 @@ export type {
   NormalizedValue,
   ParseLegacyDateResult,
   ParseLegacyDecimalResult,
+  ParseMultiJalaliDatesResult,
+  ReplacementSignalMatch,
   SplitMultilineMivResult,
   StorageClassResult,
 } from './normalizers.js';
@@ -40,7 +42,9 @@ export {
   applyTypoCleanup,
   computeLegacyRowHash,
   decimalToExcelNumber,
+  detectReplacementSignal,
   extractCellText,
+  formatCompactQty,
   isEmptyPlaceholder,
   isFreeTextShipmentRef,
   isOutOfSeriesLiquidityNo,
@@ -61,7 +65,9 @@ export {
   normalizeUom,
   parseLegacyDate,
   parseLegacyDecimal,
+  parseMultiJalaliDates,
   splitMultilineMivEntries,
+  sumLegacyQtyValue,
 } from './normalizers.js';
 
 export type {
@@ -73,6 +79,20 @@ export type {
   ParseWorkbookOptions,
 } from './parser.js';
 export { buildAliasLookup, parseLegacyWorkbook } from './parser.js';
+
+export type {
+  DetectedFormCodes,
+  PdfTargetIndex,
+  PdfTargetIndexEntry,
+} from './pdfMatcher.js';
+export {
+  buildPdfTargetIndex,
+  DOC_TYPE_PRIORITY,
+  detectFormCodesInText,
+  extractDocumentTokens,
+  matchPdfFiles,
+  matchSinglePdfFile,
+} from './pdfMatcher.js';
 
 export type { ColumnSpec, ColumnValueKind, SheetDefinition } from './schema.js';
 export {

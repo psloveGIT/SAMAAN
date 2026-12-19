@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { createWriteStream, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -19,8 +20,10 @@ import {
   isNegative,
   normalizeCode,
   type ParsedLegacyMivEntry,
+  type PreservedLegacyDate,
   QTY_SCALE,
   roundTo,
+  sub,
   WEIGHT_SCALE,
 } from '@samaan/shared';
 import ExcelJS from 'exceljs';
@@ -29,7 +32,9 @@ import {
   applyEntityAlias,
   applyTypoCleanup,
   computeLegacyRowHash,
+  detectReplacementSignal,
   extractCellText,
+  formatCompactQty,
   isEmptyPlaceholder,
   isFreeTextShipmentRef,
   isOutOfSeriesLiquidityNo,
@@ -47,9 +52,10 @@ import {
   normalizeTrackingCode,
   normalizeUnitCode,
   normalizeUom,
-  parseLegacyDate,
   parseLegacyDecimal,
+  parseMultiJalaliDates,
   splitMultilineMivEntries,
+  sumLegacyQtyValue,
 } from './normalizers.js';
 import { type ColumnSpec, colToLetter, SHEET_DEFINITIONS, type SheetDefinition } from './schema.js';
 import { openXlsxEntryStream, readXlsxWorkbookMeta, type XlsxWorkbookMeta } from './zipMeta.js';
@@ -371,7 +377,7 @@ function isDataLikeRow(row: RawRowSnapshot): boolean {
       hasDateOrSerial = true;
       continue;
     }
-    if (looksLikeDate(txt)) {
+    if (looksLikeDate(txt) || parseMultiJalaliDates(extractCellText(val, true)).ok) {
       dataCells += 1;
       hasDateOrSerial = true;
       continue;
@@ -611,23 +617,49 @@ function stringifyRawForJson(value: unknown): unknown {
 function computeRowKeyParts(
   sheetType: ImportSheetType,
   normalized: Record<string, unknown>,
+  customFields: Record<string, unknown>,
   raw: Record<string, unknown>,
   sourceRowNo: number,
 ): string[] {
   const s = (k: string) => String(normalized[k] ?? '').trim();
+  const cf = (k: string) => String(customFields[k] ?? '').trim();
+  const multiDates = customFields._multi_dates as Record<string, PreservedLegacyDate[]> | undefined;
+  const allDates = (k: string, customKey?: string) => {
+    const arr = multiDates?.[customKey ?? k];
+    if (Array.isArray(arr) && arr.length > 0) {
+      return arr.map((d) => d.iso).join(',');
+    }
+    return customKey ? cf(customKey) : s(k);
+  };
   let parts: string[];
   switch (sheetType) {
     case 'in_transit':
       parts = [
         s('release_no'),
+        allDates('release_date'),
+        allDates('cf_arrival_date', 'تاریخ ورود'),
         s('packing_list_no'),
         s('package_no'),
         s('waybill_no'),
+        s('vehicle_plate'),
+        s('unit_code'),
         s('description'),
+        s('freight_amount_irr'),
       ];
       break;
     case 'general':
-      parts = [s('arrival_notice_no'), s('release_no'), s('packing_list_no'), s('arrival_date')];
+      parts = [
+        s('arrival_notice_no'),
+        s('release_no'),
+        s('packing_list_no'),
+        cf('شماره نگله'),
+        allDates('arrival_date'),
+        cf('شماره بارنامه'),
+        cf('شماره خودرو'),
+        cf('شرح کالا'),
+        s('shipment_gross_weight_kg'),
+        s('remarks'),
+      ];
       break;
     case 'detail':
       parts = [
@@ -637,11 +669,28 @@ function computeRowKeyParts(
         s('tag_kks'),
         s('material_code'),
         s('arrival_notice_no'),
+        allDates('arrival_date'),
         s('description_en'),
+        s('description_fa'),
+        s('technical_info'),
+        s('qty_packing_list'),
+        s('qty_received'),
+        cf('شماره REP'),
+        s('remarks'),
+        s('unit_code'),
+        s('location_code'),
+        s('opi_no'),
       ];
       break;
     case 'freight_liquidity':
-      parts = [s('request_no'), s('shipment_no'), s('request_date')];
+      parts = [
+        s('request_no'),
+        allDates('request_date'),
+        s('shipment_no'),
+        allDates('settlement_date'),
+        s('total_amount_irr'),
+        s('remarks'),
+      ];
       break;
   }
   if (parts.every((p) => p.length === 0)) {
@@ -649,6 +698,15 @@ function computeRowKeyParts(
   }
   return parts;
 }
+
+const DATE_BEARING_CUSTOM_KEYS: ReadonlySet<string> = new Set([
+  'تاریخ ورود',
+  'تاریخ علی الحساب',
+  'درخواست بازرسی',
+  'اعلام حمل به مپنا',
+  'تاریخ رلیز',
+  'تاریخ دعوتنامه OPI',
+]);
 
 function parseSingleDataRow(
   sheetType: ImportSheetType,
@@ -662,6 +720,7 @@ function parseSingleDataRow(
   const rawJson: Record<string, unknown> = {};
   const normalized: Record<string, unknown> = {};
   const customFields: Record<string, unknown> = {};
+  const multiDatesMap: Record<string, PreservedLegacyDate[]> = {};
   const issues: ParsedIssueDraft[] = [];
 
   let hasMeaningfulValue = false;
@@ -738,12 +797,17 @@ function parseSingleDataRow(
 
     switch (spec.kind) {
       case 'date': {
-        const res = parseLegacyDate(
-          cellVal instanceof Date || typeof cellVal === 'number' ? cellVal : rawTextSingle,
+        const res = parseMultiJalaliDates(
+          cellVal instanceof Date ||
+            typeof cellVal === 'number' ||
+            (typeof cellVal === 'object' && cellVal !== null)
+            ? cellVal
+            : rawTextPreserved,
           { pivot: datePivot },
         );
         if (!res.ok) {
           normalized[spec.field] = null;
+          const displayRaw = rawTextPreserved.replace(/\n+/g, ' / ');
           issues.push(
             makeIssue(
               sheetType,
@@ -752,28 +816,46 @@ function parseSingleDataRow(
               binding.letter,
               'IMPOSSIBLE_DATE',
               'error',
-              `تاریخ نامعتبر «${rawTextSingle}» در ستون «${spec.labelFa}». لطفاً اصلاح یا ردیف را رد کنید.`,
-              `Invalid or impossible date "${rawTextSingle}" in "${spec.field}".`,
-              rawTextSingle,
+              `تاریخ نامعتبر «\u2066${displayRaw}\u2069» در ستون «${spec.labelFa}». لطفاً اصلاح یا ردیف را رد کنید.`,
+              `Invalid or impossible date "${displayRaw}" in "${spec.field}".`,
+              rawTextPreserved,
               null,
             ),
           );
         } else {
-          normalized[spec.field] = res.iso;
-          normalized[`${spec.field}_jalali`] = res.jalali;
-          if (res.normalized && res.ruleCode) {
+          normalized[spec.field] = res.primary.iso;
+          normalized[`${spec.field}_jalali`] = res.primary.jalali;
+          if (res.isMulti) {
+            multiDatesMap[spec.field] = res.dates;
+            const jalaliJoined = res.dates.map((d) => `\u2066${d.jalali}\u2069`).join('، ');
+            const isoJoined = `\u2066${res.dates.map((d) => d.iso).join(', ')}\u2069`;
             issues.push(
               makeIssue(
                 sheetType,
                 row.rowNumber,
                 spec.field,
                 binding.letter,
-                res.ruleCode,
+                'MULTI_DATE_PRESERVED',
                 'info_normalized',
-                `تاریخ «${rawTextSingle}» به «${res.jalali}» (میلادی ${res.iso}) یکسان‌سازی شد.`,
-                `Date "${rawTextSingle}" normalized to ${res.jalali} (${res.iso}).`,
+                `${res.dates.length} تاریخ معتبر در ستون «${spec.labelFa}» شناسایی و همه آن‌ها حفظ شدند: ${jalaliJoined} (میلادی: ${isoJoined}).`,
+                `Preserved ${res.dates.length} valid dates in "${spec.field}": ${res.dates.map((d) => d.jalali).join(', ')} (${res.dates.map((d) => d.iso).join(', ')}).`,
+                rawTextPreserved,
+                res.dates.map((d) => d.jalali).join('\n'),
+              ),
+            );
+          } else if (res.hadNormalization && res.singleRuleCode) {
+            issues.push(
+              makeIssue(
+                sheetType,
+                row.rowNumber,
+                spec.field,
+                binding.letter,
+                res.singleRuleCode,
+                'info_normalized',
+                `تاریخ «\u2066${rawTextSingle}\u2069» به «\u2066${res.primary.jalali}\u2069» (میلادی \u2066${res.primary.iso}\u2069) یکسان‌سازی شد.`,
+                `Date "${rawTextSingle}" normalized to ${res.primary.jalali} (${res.primary.iso}).`,
                 rawTextSingle,
-                res.jalali,
+                res.primary.jalali,
               ),
             );
           }
@@ -1049,6 +1131,59 @@ function parseSingleDataRow(
       }
 
       case 'text': {
+        const customKey = spec.customKey;
+        const isDateBearingCustom =
+          customKey !== undefined &&
+          (customKey.includes('تاریخ') || DATE_BEARING_CUSTOM_KEYS.has(customKey));
+        if (isDateBearingCustom && rawTextPreserved) {
+          const numericCellVal =
+            typeof cellVal === 'number'
+              ? cellVal
+              : cellVal &&
+                  typeof cellVal === 'object' &&
+                  'result' in cellVal &&
+                  typeof (cellVal as { result?: unknown }).result === 'number'
+                ? (cellVal as { result: number }).result
+                : null;
+          // Only interpret numeric values in optional text/date columns as Excel serial dates in years 2000–2099
+          const allowSerial =
+            numericCellVal === null || (numericCellVal >= 36526 && numericCellVal <= 73050);
+          if (allowSerial) {
+            const dateRes = parseMultiJalaliDates(
+              cellVal instanceof Date ||
+                typeof cellVal === 'number' ||
+                (typeof cellVal === 'object' && cellVal !== null)
+                ? cellVal
+                : rawTextPreserved,
+              { pivot: datePivot },
+            );
+            if (dateRes.ok) {
+              if (dateRes.isMulti) {
+                normalized[spec.field] = dateRes.dates.map((d) => d.jalali).join('\n');
+                multiDatesMap[customKey] = dateRes.dates;
+                const jalaliJoined = dateRes.dates.map((d) => `\u2066${d.jalali}\u2069`).join('، ');
+                const isoJoined = `\u2066${dateRes.dates.map((d) => d.iso).join(', ')}\u2069`;
+                issues.push(
+                  makeIssue(
+                    sheetType,
+                    row.rowNumber,
+                    spec.field,
+                    binding.letter,
+                    'MULTI_DATE_PRESERVED',
+                    'info_normalized',
+                    `${dateRes.dates.length} تاریخ معتبر در ستون «${spec.labelFa}» شناسایی و همه آن‌ها حفظ شدند: ${jalaliJoined} (میلادی: ${isoJoined}).`,
+                    `Preserved ${dateRes.dates.length} valid dates in "${spec.field}": ${dateRes.dates.map((d) => d.jalali).join(', ')} (${dateRes.dates.map((d) => d.iso).join(', ')}).`,
+                    rawTextPreserved,
+                    dateRes.dates.map((d) => d.jalali).join('\n'),
+                  ),
+                );
+                break;
+              }
+              normalized[spec.field] = dateRes.primary.jalali;
+              break;
+            }
+          }
+        }
         const cleaned = applyEntityAlias(rawTextSingle, spec.aliasType, aliasLookup);
         normalized[spec.field] = cleaned.value;
         if (cleaned.changed) {
@@ -1081,6 +1216,9 @@ function parseSingleDataRow(
       customFields[spec.customKey] = normalized[spec.field];
       delete normalized[spec.field];
     }
+  }
+  if (Object.keys(multiDatesMap).length > 0) {
+    customFields._multi_dates = multiDatesMap;
   }
 
   // Sheet-specific row-level validations & enrichments
@@ -1258,7 +1396,12 @@ function parseSingleDataRow(
       if (split.totalQtyFromLines !== null && !normalized.qty_miv) {
         normalized.qty_miv = split.totalQtyFromLines;
       }
+      if (split.preservedDates.length > 0) {
+        customFields._miv_dates = split.preservedDates;
+      }
       if (split.unequalDateCounts) {
+        const preservedPhraseFa =
+          split.dateCount === 2 ? 'هر دو تاریخ حفظ شدند' : `هر ${split.dateCount} تاریخ حفظ شدند`;
         issues.push(
           makeIssue(
             sheetType,
@@ -1267,8 +1410,8 @@ function parseSingleDataRow(
             null,
             'MULTILINE_MIV_UNEQUAL_COUNTS',
             'warning',
-            `تعداد شماره‌های حواله MIV (${split.entries.length}) با تعداد تاریخ‌های ثبت‌شده برابر نیست.`,
-            `Multi-line MIV count (${split.entries.length}) does not match date line count.`,
+            `تعداد شماره‌های حواله (${split.entries.length}) با تعداد تاریخ‌های ثبت‌شده (${split.dateCount}) برابر نیست — ${preservedPhraseFa}.`,
+            `MIV number count (${split.entries.length}) does not match recorded date count (${split.dateCount}) — all ${split.dateCount} dates were preserved.`,
             mivNoRaw,
             null,
           ),
@@ -1282,7 +1425,7 @@ function parseSingleDataRow(
             null,
             'MULTILINE_MIV_SPLIT',
             'info_normalized',
-            `سلول چندخطی MIV به ${split.entries.length} رکورد مستقل (تجمیع‌شده از فایل قدیمی) تفکیک شد.`,
+            `سلول چندخطی حواله به ${split.entries.length} رکورد مستقل (تجمیع‌شده از فایل قدیمی) تفکیک شد.`,
             `Multi-line MIV cell split into ${split.entries.length} aggregated legacy entries.`,
             mivNoRaw,
             null,
@@ -1298,7 +1441,7 @@ function parseSingleDataRow(
             null,
             'IMPOSSIBLE_DATE',
             'error',
-            `تاریخ نامعتبر «${err.raw}» در خط ${err.lineIndex} ستون تاریخ MIV.`,
+            `تاریخ نامعتبر «\u2066${err.raw}\u2069» در خط ${err.lineIndex} ستون تاریخ حواله.`,
             `Invalid MIV date "${err.raw}" on line ${err.lineIndex}.`,
             err.raw,
             null,
@@ -1308,12 +1451,59 @@ function parseSingleDataRow(
     }
 
     const smrNoRaw = typeof normalized.smr_no_raw === 'string' ? normalized.smr_no_raw : null;
+    const smrDateRaw =
+      typeof customFields['تاریخ SMR مپنا'] === 'string' ? customFields['تاریخ SMR مپنا'] : null;
     const smrQtyRaw = typeof normalized.qty_smr_raw === 'string' ? normalized.qty_smr_raw : null;
     if (smrNoRaw) {
-      const splitSmr = splitMultilineMivEntries(smrNoRaw, null, smrQtyRaw, 'return', datePivot);
+      const splitSmr = splitMultilineMivEntries(
+        smrNoRaw,
+        smrDateRaw,
+        smrQtyRaw,
+        'return',
+        datePivot,
+      );
       legacyMivs.push(...splitSmr.entries);
       if (splitSmr.totalQtyFromLines !== null && !normalized.qty_smr) {
         normalized.qty_smr = splitSmr.totalQtyFromLines;
+      }
+      if (splitSmr.preservedDates.length > 0) {
+        customFields._smr_dates = splitSmr.preservedDates;
+      }
+      if (splitSmr.unequalDateCounts) {
+        const preservedPhraseFa =
+          splitSmr.dateCount === 2
+            ? 'هر دو تاریخ حفظ شدند'
+            : `هر ${splitSmr.dateCount} تاریخ حفظ شدند`;
+        issues.push(
+          makeIssue(
+            sheetType,
+            row.rowNumber,
+            'smr_no_raw',
+            null,
+            'MULTILINE_MIV_UNEQUAL_COUNTS',
+            'warning',
+            `تعداد شماره‌های برگشتی (${splitSmr.entries.length}) با تعداد تاریخ‌های ثبت‌شده (${splitSmr.dateCount}) برابر نیست — ${preservedPhraseFa}.`,
+            `SMR number count (${splitSmr.entries.length}) does not match recorded date count (${splitSmr.dateCount}) — all ${splitSmr.dateCount} dates were preserved.`,
+            smrNoRaw,
+            null,
+          ),
+        );
+      }
+      for (const err of splitSmr.dateErrors) {
+        issues.push(
+          makeIssue(
+            sheetType,
+            row.rowNumber,
+            'cf_smr_mapna_date',
+            null,
+            'IMPOSSIBLE_DATE',
+            'error',
+            `تاریخ نامعتبر «\u2066${err.raw}\u2069» در خط ${err.lineIndex} ستون تاریخ SMR.`,
+            `Invalid SMR date "${err.raw}" on line ${err.lineIndex}.`,
+            err.raw,
+            null,
+          ),
+        );
       }
     }
 
@@ -1325,20 +1515,46 @@ function parseSingleDataRow(
 
     if (qtyRecv && compareDec(qtyRecv, 0) > 0) {
       if (qtyMiv && compareDec(qtyMiv, qtyRecv) > 0) {
-        issues.push(
-          makeIssue(
-            sheetType,
-            row.rowNumber,
-            'qty_miv',
-            null,
-            'DELIVERED_EXCEEDS_RECEIVED',
-            'error',
-            `مقدار حواله MIV (${qtyMiv}) از مقدار دریافتی (${qtyRecv}) بیشتر است. برای ثبت به عنوان مورد اختلاف، تأیید یا اصلاح لازم است.`,
-            `Issued MIV qty (${qtyMiv}) exceeds received qty (${qtyRecv}).`,
-            qtyMiv,
-            qtyRecv,
-          ),
-        );
+        const smrMapna = sumLegacyQtyValue(normalized.qty_smr);
+        const smrContractor = sumLegacyQtyValue(customFields['تعداد SMR پیمانکار']);
+        const totalSmrReturned = roundTo(add(smrMapna, smrContractor), QTY_SCALE);
+        const netIssued = roundTo(sub(qtyMiv, totalSmrReturned), QTY_SCALE);
+        const fRecv = formatCompactQty(qtyRecv);
+        const fMiv = formatCompactQty(qtyMiv);
+        const fSmr = formatCompactQty(totalSmrReturned);
+        const fNet = formatCompactQty(netIssued);
+
+        if (compareDec(totalSmrReturned, 0) > 0 && compareDec(netIssued, qtyRecv) <= 0) {
+          issues.push(
+            makeIssue(
+              sheetType,
+              row.rowNumber,
+              'qty_miv',
+              null,
+              'SMR_REISSUE_VERIFIED',
+              'info_normalized',
+              `بازحواله از محل برگشتی (SMR) تأیید شد — دریافتی: ${fRecv}، جمع حواله: ${fMiv}، جمع برگشتی SMR: ${fSmr}، خالص خروج: ${fNet}.`,
+              `SMR re-issue verified — Received: ${fRecv}, Total MIV: ${fMiv}, Total SMR Returned: ${fSmr}, Net Issued: ${fNet}.`,
+              fMiv,
+              fNet,
+            ),
+          );
+        } else {
+          issues.push(
+            makeIssue(
+              sheetType,
+              row.rowNumber,
+              'qty_miv',
+              null,
+              'DELIVERED_EXCEEDS_RECEIVED',
+              'warning',
+              `خالص خروج حواله (${fNet}) حتی پس از کسر برگشتی SMR از مقدار دریافتی (${fRecv}) بیشتر است — دریافتی: ${fRecv}، جمع حواله: ${fMiv}، جمع برگشتی SMR: ${fSmr}، خالص خروج: ${fNet}.`,
+              `Net issued qty (${fNet}) still exceeds received qty (${fRecv}) after deducting SMR returns — Received: ${fRecv}, Total MIV: ${fMiv}, Total SMR Returned: ${fSmr}, Net Issued: ${fNet}.`,
+              fMiv,
+              fRecv,
+            ),
+          );
+        }
       }
       if (qtyGcv && compareDec(qtyGcv, qtyRecv) > 0) {
         issues.push(
@@ -1424,7 +1640,7 @@ function parseSingleDataRow(
     }
   }
 
-  const keyParts = computeRowKeyParts(sheetType, normalized, rawJson, row.rowNumber);
+  const keyParts = computeRowKeyParts(sheetType, normalized, customFields, rawJson, row.rowNumber);
   const baseKey = `${sheetType}|${keyParts.map((p) => normalizeCode(p)).join('|')}`;
   const occ = (hashCounters.get(baseKey) ?? 0) + 1;
   hashCounters.set(baseKey, occ);
@@ -1462,42 +1678,452 @@ function finalizeRowDraft(draft: ParsedStagingRowDraft): ParsedStagingRowDraft {
   return draft;
 }
 
+const FIELD_LABEL_EN_MAP: Readonly<Record<string, string>> = {
+  release_no: 'Release No',
+  release_date: 'Release Date',
+  supplier_name: 'Supplier',
+  dispatch_origin: 'Origin',
+  packing_list_no: 'Packing List',
+  package_no: 'Package No',
+  item_no: 'Item No',
+  tag_kks: 'Tag / KKS',
+  material_code: 'Material Code',
+  drawing_no: 'Drawing No',
+  description: 'Description',
+  description_en: 'Description',
+  description_fa: 'Persian Description',
+  technical_info: 'Size / Spec',
+  system_name: 'System',
+  subsystem_name: 'Subsystem',
+  unit_code: 'Unit',
+  carrier_name: 'Carrier',
+  waybill_no: 'Waybill No',
+  vehicle_plate: 'Vehicle Plate',
+  freight_amount_irr: 'Freight Amount',
+  unloading_amount_irr: 'Unloading Amount',
+  total_amount_irr: 'Total Amount',
+  status: 'Status',
+  arrival_date: 'Arrival Date',
+  arrival_notice_no: 'AN No',
+  is_hand_carry: 'Hand-Carry',
+  shipment_gross_weight_kg: 'Gross Weight',
+  shipment_net_weight_kg: 'Net Weight',
+  scale_weight_kg: 'Scale Weight',
+  length_mm: 'Length',
+  width_mm: 'Width',
+  height_mm: 'Height',
+  strategy_doc_no: 'Strategy Doc',
+  invoice_no: 'Invoice No',
+  remarks: 'Remarks',
+  uom: 'UOM',
+  qty_packing_list: 'Packing Qty',
+  qty_received: 'Received Qty',
+  qty_damaged: 'Damaged Qty',
+  qty_gcv: 'GCV Qty',
+  qty_miv: 'MIV Qty',
+  qty_smr: 'SMR Qty',
+  qty_balance: 'Balance Qty',
+  opi_no: 'OPI No',
+  opi_date: 'OPI Date',
+  opi_status: 'OPI Status',
+  mer_no: 'MER No',
+  mer_status: 'MER Status',
+  location_code: 'Location',
+  gcv_no: 'GCV No',
+  gcv_date: 'GCV Date',
+  contractor_name: 'Contractor',
+  miv_no_raw: 'MIV No',
+  miv_date_raw: 'MIV Date',
+  smr_no_raw: 'SMR No',
+  bmr_no: 'BMR No',
+  balance_status: 'Balance Status',
+  smr_contractor_status: 'Contractor SMR Status',
+  smr_org_status: 'Org SMR Status',
+  smr_condition_grade: 'SMR Condition',
+  storage_class: 'Storage Class',
+  request_no: 'Request No',
+  request_date: 'Request Date',
+  shipment_no: 'Shipment No',
+  settlement_date: 'Settlement Date',
+  payee_name: 'Payee',
+  contract_no: 'Contract No',
+  heat_batch_no: 'Heat / Batch No',
+  expiry_date: 'Expiry Date',
+  is_spare_part: '5-Yr Spare',
+  net_weight_kg: 'Line Net Weight',
+  gross_weight_kg: 'Line Gross Weight',
+};
+
+const CUSTOM_KEY_LABEL_EN_MAP: Readonly<Record<string, string>> = {
+  'تاریخ ورود': 'Arrival Date',
+  'درخواست بازرسی': 'Inspection Request',
+  'اعلام حمل به مپنا': 'Dispatch Notice',
+  'شماره علی الحساب': 'Provisional No',
+  'تاریخ علی الحساب': 'Provisional Date',
+  'کد تامین تجهیزات': 'Equipment Supply Code',
+  'تاریخ رلیز': 'Release Date',
+  'محل ارسال': 'Origin',
+  'شماره صورتجلسه ورود کارفرما': 'Client AN No',
+  'شماره نگله': 'Package No',
+  'شرح کالا': 'Description',
+  جزیره: 'Island',
+  سیستم: 'System',
+  'ساب سیستم': 'Subsystem',
+  واحد: 'Unit',
+  'شماره بارنامه': 'Waybill No',
+  'شماره خودرو': 'Vehicle Plate',
+  'مبلغ کرایه حمل': 'Freight Amount',
+  'شماره دعوتنامه OPI': 'OPI Invitation No',
+  'تاریخ دعوتنامه OPI': 'OPI Invitation Date',
+  'نام راننده': 'Driver Name',
+  'مدارک صورت وضعیت': 'Statement Docs',
+  'شرح کلی': 'General Description',
+  'کد راهکاران': 'Rahkaran Code',
+  کسری: 'Shortage',
+  اضافی: 'Overage',
+  'شماره REP': 'REP No',
+  'وضعیت REP': 'REP Status',
+  'توضیحات REP': 'REP Remarks',
+  'موجودی مپنا': 'Org Stock',
+  'موجودی پیمانکار': 'Contractor Stock',
+  'شماره SMR پیمانکار': 'Contractor SMR No',
+  'تاریخ SMR پیمانکار': 'Contractor SMR Date',
+  'تعداد SMR پیمانکار': 'Contractor SMR Qty',
+  'توضیحات SMR پیمانکار': 'Contractor SMR Remarks',
+  'تاریخ SMR مپنا': 'Org SMR Date',
+  'توضیحات SMR مپنا': 'Org SMR Remarks',
+  'شماره MIV برگشتی به مپنا': 'Returned MIV No',
+  'تاریخ MIV برگشتی به مپنا': 'Returned MIV Date',
+  'تعداد MIV برگشتی به مپنا': 'Returned MIV Qty',
+};
+
+interface SubstantiveSpecEntry {
+  field: string;
+  customKey?: string;
+  labelFa: string;
+  labelEn: string;
+}
+
+const GENERIC_SUBHEADER_LABELS = new Set([
+  'شماره',
+  'تاریخ',
+  'توضیحات',
+  'وضعیت',
+  'تعداد',
+  'مقدار',
+  'شماره MIV',
+  'شماره SMR',
+  'تعداد SMR',
+  'تعداد تحویل شده',
+]);
+
+const SUBSTANTIVE_SPECS_BY_SHEET: Readonly<
+  Record<ImportSheetType, { specs: SubstantiveSpecEntry[]; knownCustomKeys: Set<string> }>
+> = (() => {
+  const result = {} as Record<
+    ImportSheetType,
+    { specs: SubstantiveSpecEntry[]; knownCustomKeys: Set<string> }
+  >;
+  for (const sheetType of IMPORT_SHEET_TYPES) {
+    const def = SHEET_DEFINITIONS[sheetType];
+    const specs: SubstantiveSpecEntry[] = [];
+    const knownCustomKeys = new Set<string>();
+    const allSpecs = [...def.columns, ...(def.extraColumns ?? [])];
+    for (const s of allSpecs) {
+      if (s.kind === 'row_no') continue;
+      const group = 'groupFa' in s ? s.groupFa : undefined;
+      const labelFa =
+        s.customKey && !GENERIC_SUBHEADER_LABELS.has(s.customKey)
+          ? s.customKey
+          : group && GENERIC_SUBHEADER_LABELS.has(s.labelFa)
+            ? `${group} (${s.labelFa})`
+            : s.labelFa;
+      const labelEn =
+        (s.customKey ? CUSTOM_KEY_LABEL_EN_MAP[s.customKey] : undefined) ??
+        FIELD_LABEL_EN_MAP[s.field] ??
+        s.field.replace(/^cf_/, '').replace(/_/g, ' ');
+      specs.push({ field: s.field, customKey: s.customKey, labelFa, labelEn });
+      if (s.customKey) knownCustomKeys.add(s.customKey);
+    }
+    result[sheetType] = { specs, knownCustomKeys };
+  }
+  return result;
+})();
+
+function readSubstantiveValue(
+  row: ParsedStagingRowDraft,
+  field: string,
+  customKey?: string,
+): string {
+  const multiDates = row.custom_fields._multi_dates as
+    | Record<string, PreservedLegacyDate[]>
+    | undefined;
+  const dateKey = customKey ?? field;
+  const multi = multiDates?.[dateKey];
+  if (Array.isArray(multi) && multi.length > 0) {
+    return multi.map((d) => d.iso).join('|');
+  }
+  const raw = customKey ? row.custom_fields[customKey] : row.normalized_json[field];
+  if (raw === null || raw === undefined || raw === '') return '';
+  if (typeof raw === 'boolean') return raw ? 'true' : 'false';
+  if (Array.isArray(raw)) return JSON.stringify(raw);
+  return normalizeCode(String(raw));
+}
+
+function buildRowSignature(row: ParsedStagingRowDraft): {
+  fingerprint: string | null;
+  specValues: string[];
+  extraCustomMap: Map<string, string>;
+} {
+  const sheetType = row.sheet_type;
+  const meta = SUBSTANTIVE_SPECS_BY_SHEET[sheetType];
+  const specValues = meta.specs.map((s) => readSubstantiveValue(row, s.field, s.customKey));
+  const extraKeys = Object.keys(row.custom_fields)
+    .filter((k) => !k.startsWith('_') && !meta.knownCustomKeys.has(k))
+    .sort();
+  const extraCustomMap = new Map<string, string>();
+  const extraPairs: string[] = [];
+  for (const k of extraKeys) {
+    const val = row.custom_fields[k];
+    if (val === null || val === undefined || val === '') continue;
+    const norm = normalizeCode(String(val));
+    if (!norm) continue;
+    extraCustomMap.set(k, norm);
+    extraPairs.push(`${k}=${norm}`);
+  }
+  if (specValues.every((v) => v === '') && extraPairs.length === 0) {
+    return { fingerprint: null, specValues, extraCustomMap };
+  }
+  const payload = `${specValues.join('\u0001')}\u0002${extraPairs.join('\u0001')}`;
+  const fingerprint = createHash('sha256').update(payload, 'utf8').digest('hex');
+  return { fingerprint, specValues, extraCustomMap };
+}
+
+function collectDifferingColumns(
+  sheetType: ImportSheetType,
+  priorSig: { specValues: string[]; extraCustomMap: Map<string, string> },
+  currSig: { specValues: string[]; extraCustomMap: Map<string, string> },
+): Array<{ labelFa: string; labelEn: string }> {
+  const { specs } = SUBSTANTIVE_SPECS_BY_SHEET[sheetType];
+  const diffs: Array<{ labelFa: string; labelEn: string }> = [];
+  for (let i = 0; i < specs.length; i += 1) {
+    const spec = specs[i];
+    if (!spec) continue;
+    if ((priorSig.specValues[i] ?? '') !== (currSig.specValues[i] ?? '')) {
+      diffs.push({ labelFa: spec.labelFa, labelEn: spec.labelEn });
+    }
+  }
+  const allExtraKeys = new Set([
+    ...priorSig.extraCustomMap.keys(),
+    ...currSig.extraCustomMap.keys(),
+  ]);
+  let customIdx = 1;
+  for (const k of allExtraKeys) {
+    if ((priorSig.extraCustomMap.get(k) ?? '') !== (currSig.extraCustomMap.get(k) ?? '')) {
+      const hasPersian = /[\u0600-\u06FF]/.test(k);
+      diffs.push({
+        labelFa: k,
+        labelEn: hasPersian ? `Custom Field #${customIdx}` : k,
+      });
+      customIdx += 1;
+    }
+  }
+  return diffs;
+}
+
+function collectReplacementTextFields(row: ParsedStagingRowDraft): Record<string, unknown> {
+  const n = row.normalized_json;
+  const cf = row.custom_fields;
+  return {
+    'شماره REP': cf['شماره REP'],
+    'وضعیت REP': cf['وضعیت REP'],
+    'توضیحات REP': cf['توضیحات REP'],
+    description_en: n.description_en,
+    description_fa: n.description_fa,
+    description: n.description,
+    technical_info: n.technical_info,
+    remarks: n.remarks,
+    'شرح کلی': cf['شرح کلی'],
+    'شرح کالا': cf['شرح کالا'],
+    'توضیحات SMR پیمانکار': cf['توضیحات SMR پیمانکار'],
+    'توضیحات SMR مپنا': cf['توضیحات SMR مپنا'],
+  };
+}
+
+function buildSheetPrimaryKey(row: ParsedStagingRowDraft): string | null {
+  const n = row.normalized_json;
+  const cf = row.custom_fields;
+  if (row.sheet_type === 'detail') {
+    const pl = normalizeCode(String(n.packing_list_no ?? ''));
+    const pkg = normalizeCode(String(n.package_no ?? ''));
+    const item = normalizeCode(String(n.item_no ?? ''));
+    const tag = normalizeCode(String(n.tag_kks ?? ''));
+    return pl || pkg || tag ? `${pl}|${pkg}|${item}|${tag}` : null;
+  }
+  if (row.sheet_type === 'general') {
+    const pl = normalizeCode(String(n.packing_list_no ?? ''));
+    const pkg = normalizeCode(String(cf['شماره نگله'] ?? ''));
+    const an = normalizeCode(String(n.arrival_notice_no ?? ''));
+    return pl || pkg || an ? `${pl}|${pkg}|${an}` : null;
+  }
+  if (row.sheet_type === 'in_transit') {
+    const rel = normalizeCode(String(n.release_no ?? ''));
+    const pl = normalizeCode(String(n.packing_list_no ?? ''));
+    const pkg = normalizeCode(String(n.package_no ?? ''));
+    return rel || pl || pkg ? `${rel}|${pl}|${pkg}` : null;
+  }
+  const req = normalizeCode(String(n.request_no ?? ''));
+  const ship = normalizeCode(String(n.shipment_no ?? ''));
+  return req || ship ? `${req}|${ship}` : null;
+}
+
 function runCrossRowChecks(rows: ParsedStagingRowDraft[]): void {
-  // 1. Detail duplicate packing/package/item/tag warning
-  const seenDetailKeys = new Map<string, number>();
-  // 2. General repeated identical shipment gross weight across multiple rows of same release/PL
+  const exactMaps = new Map<ImportSheetType, Map<string, number>>();
+  const primaryKeyMaps = new Map<
+    ImportSheetType,
+    Map<
+      string,
+      Array<{
+        row: ParsedStagingRowDraft;
+        sig: { specValues: string[]; extraCustomMap: Map<string, string> };
+      }>
+    >
+  >();
+  // Repeated identical shipment gross weight across multiple rows of same release/PL in General
   const generalWeightGroups = new Map<string, ParsedStagingRowDraft[]>();
 
   for (const row of rows) {
-    if (row.sheet_type === 'detail') {
-      const pl = normalizeCode(String(row.normalized_json.packing_list_no ?? ''));
-      const pkg = normalizeCode(String(row.normalized_json.package_no ?? ''));
-      const item = normalizeCode(String(row.normalized_json.item_no ?? ''));
-      const tag = normalizeCode(String(row.normalized_json.tag_kks ?? ''));
-      if (pl || pkg || tag) {
-        const dupKey = `${pl}|${pkg}|${item}|${tag}`;
-        const firstRowNo = seenDetailKeys.get(dupKey);
-        if (firstRowNo !== undefined) {
-          row.issues.push(
-            makeIssue(
-              'detail',
-              row.source_row_no,
-              'package_no',
-              null,
-              'DUPLICATE_PACKING_ITEM',
-              'warning',
-              `ترکیب پکینگ/نگله/آیتم/تگ با ردیف ${firstRowNo} تکراری است.`,
-              `Duplicate packing/package/item/tag combination matching row ${firstRowNo}.`,
-              dupKey,
-              null,
-            ),
-          );
-          finalizeRowDraft(row);
-        } else {
-          seenDetailKeys.set(dupKey, row.source_row_no);
+    const sheetType = row.sheet_type;
+    let exactMap = exactMaps.get(sheetType);
+    if (!exactMap) {
+      exactMap = new Map();
+      exactMaps.set(sheetType, exactMap);
+    }
+    let primaryMap = primaryKeyMaps.get(sheetType);
+    if (!primaryMap) {
+      primaryMap = new Map();
+      primaryKeyMaps.set(sheetType, primaryMap);
+    }
+
+    const sig = buildRowSignature(row);
+    const primaryKey = buildSheetPrimaryKey(row);
+
+    if (sig.fingerprint) {
+      const exactRowNo = exactMap.get(sig.fingerprint);
+      if (exactRowNo !== undefined) {
+        row.issues.push(
+          makeIssue(
+            sheetType,
+            row.source_row_no,
+            null,
+            null,
+            'EXACT_FULL_ROW_DUPLICATE',
+            'warning',
+            `ردیف کاملاً تکراری در تمام ستون‌ها (مشابه ردیف ${exactRowNo}).`,
+            `Exact full-row duplicate matching row ${exactRowNo}.`,
+            primaryKey || String(exactRowNo),
+            null,
+          ),
+        );
+        finalizeRowDraft(row);
+      } else {
+        exactMap.set(sig.fingerprint, row.source_row_no);
+
+        if (primaryKey) {
+          const priorList = primaryMap.get(primaryKey);
+          if (priorList && priorList.length > 0) {
+            const firstEntry = priorList[0];
+            if (firstEntry) {
+              const diffCols = collectDifferingColumns(sheetType, firstEntry.sig, sig);
+              if (diffCols.length === 0) {
+                row.issues.push(
+                  makeIssue(
+                    sheetType,
+                    row.source_row_no,
+                    null,
+                    null,
+                    'EXACT_FULL_ROW_DUPLICATE',
+                    'warning',
+                    `ردیف کاملاً تکراری در تمام ستون‌ها (مشابه ردیف ${firstEntry.row.source_row_no}).`,
+                    `Exact full-row duplicate matching row ${firstEntry.row.source_row_no}.`,
+                    primaryKey,
+                    null,
+                  ),
+                );
+                finalizeRowDraft(row);
+              } else {
+                const currSignal = detectReplacementSignal(collectReplacementTextFields(row));
+                let matchedRow = firstEntry.row;
+                let signal = currSignal;
+                if (!signal) {
+                  for (const prior of priorList) {
+                    const priorSignal = detectReplacementSignal(
+                      collectReplacementTextFields(prior.row),
+                    );
+                    if (priorSignal) {
+                      signal = priorSignal;
+                      matchedRow = prior.row;
+                      break;
+                    }
+                  }
+                }
+
+                if (signal) {
+                  row.issues.push(
+                    makeIssue(
+                      sheetType,
+                      row.source_row_no,
+                      signal.field,
+                      null,
+                      'REPLACEMENT_ROW_DETECTED',
+                      'info_normalized',
+                      `تأمین جایگزین / ارسال مجدد تشخیص داده شد (مرتبط با ردیف ${matchedRow.source_row_no}، نشانه: «${signal.keyword}»).`,
+                      `Replacement / re-supply row detected matching row ${matchedRow.source_row_no} (${signal.isPersian ? 'Persian replacement marker' : `marker "${signal.keyword}"`}).`,
+                      primaryKey,
+                      null,
+                    ),
+                  );
+                  finalizeRowDraft(row);
+                } else if (sheetType === 'detail') {
+                  const shownFa = diffCols
+                    .slice(0, 8)
+                    .map((c) => c.labelFa)
+                    .join('، ');
+                  const moreFa = diffCols.length > 8 ? ` (+${diffCols.length - 8} ستون دیگر)` : '';
+                  const shownEn = diffCols
+                    .slice(0, 8)
+                    .map((c) => c.labelEn)
+                    .join(', ');
+                  const moreEn = diffCols.length > 8 ? ` (+${diffCols.length - 8} more)` : '';
+                  row.issues.push(
+                    makeIssue(
+                      'detail',
+                      row.source_row_no,
+                      'package_no',
+                      null,
+                      'PARTIAL_DUPLICATE_REVIEW',
+                      'warning',
+                      `کلید پکینگ/نگله با ردیف ${firstEntry.row.source_row_no} مشترک است اما تفاوت در: ${shownFa}${moreFa}.`,
+                      `Shared packing/package key with row ${firstEntry.row.source_row_no}; differs in: ${shownEn}${moreEn}.`,
+                      primaryKey,
+                      null,
+                    ),
+                  );
+                  finalizeRowDraft(row);
+                }
+              }
+            }
+            if (priorList.length < 5) {
+              priorList.push({ row, sig });
+            }
+          } else {
+            primaryMap.set(primaryKey, [{ row, sig }]);
+          }
         }
       }
-    } else if (row.sheet_type === 'general') {
+    }
+
+    if (row.sheet_type === 'general') {
       const rel = normalizeCode(String(row.normalized_json.release_no ?? ''));
       const pl = normalizeCode(String(row.normalized_json.packing_list_no ?? ''));
       const gross = row.normalized_json.shipment_gross_weight_kg as string | null | undefined;

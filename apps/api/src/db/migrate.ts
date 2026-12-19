@@ -405,6 +405,8 @@ CREATE TABLE IF NOT EXISTS import_staging_rows (
   custom_fields jsonb NOT NULL DEFAULT '{}'::jsonb,
   error_count integer NOT NULL DEFAULT 0,
   warning_count integer NOT NULL DEFAULT 0,
+  open_error_count integer NOT NULL DEFAULT 0,
+  open_warning_count integer NOT NULL DEFAULT 0,
   info_count integer NOT NULL DEFAULT 0,
   created_at timestamptz NOT NULL DEFAULT now(),
   updated_at timestamptz NOT NULL DEFAULT now()
@@ -413,6 +415,10 @@ CREATE INDEX IF NOT EXISTS import_staging_rows_batch_sheet_row_idx
   ON import_staging_rows (batch_id, sheet_type, source_row_no);
 CREATE INDEX IF NOT EXISTS import_staging_rows_project_batch_idx
   ON import_staging_rows (project_id, batch_id);
+CREATE INDEX IF NOT EXISTS import_staging_rows_batch_id_idx
+  ON import_staging_rows (batch_id, id);
+CREATE INDEX IF NOT EXISTS import_staging_rows_batch_sheet_id_idx
+  ON import_staging_rows (batch_id, sheet_type, id);
 
 CREATE TABLE IF NOT EXISTS import_issues (
   id uuid PRIMARY KEY,
@@ -443,6 +449,10 @@ CREATE INDEX IF NOT EXISTS import_issues_row_idx
   ON import_issues (staging_row_id);
 CREATE INDEX IF NOT EXISTS import_issues_project_batch_idx
   ON import_issues (project_id, batch_id);
+CREATE INDEX IF NOT EXISTS import_issues_batch_res_sev_code_idx
+  ON import_issues (batch_id, resolution, severity, rule_code);
+CREATE INDEX IF NOT EXISTS import_issues_row_code_idx
+  ON import_issues (staging_row_id, rule_code);
 
 CREATE TABLE IF NOT EXISTS in_transit_records (
   id uuid PRIMARY KEY,
@@ -480,6 +490,10 @@ CREATE INDEX IF NOT EXISTS in_transit_records_project_idx
   ON in_transit_records (project_id);
 CREATE INDEX IF NOT EXISTS in_transit_records_release_idx
   ON in_transit_records (project_id, release_no_norm);
+CREATE INDEX IF NOT EXISTS in_transit_records_project_id_idx
+  ON in_transit_records (project_id, id);
+CREATE INDEX IF NOT EXISTS in_transit_records_project_source_row_idx
+  ON in_transit_records (project_id, source_row_no, id);
 
 CREATE TABLE IF NOT EXISTS general_arrivals (
   id uuid PRIMARY KEY,
@@ -518,6 +532,10 @@ CREATE INDEX IF NOT EXISTS general_arrivals_project_idx
   ON general_arrivals (project_id);
 CREATE INDEX IF NOT EXISTS general_arrivals_an_idx
   ON general_arrivals (project_id, arrival_notice_no_norm);
+CREATE INDEX IF NOT EXISTS general_arrivals_project_id_idx
+  ON general_arrivals (project_id, id);
+CREATE INDEX IF NOT EXISTS general_arrivals_project_source_row_idx
+  ON general_arrivals (project_id, source_row_no, id);
 
 CREATE TABLE IF NOT EXISTS stock_lots (
   id uuid PRIMARY KEY,
@@ -594,6 +612,12 @@ CREATE INDEX IF NOT EXISTS stock_lots_packing_idx
   ON stock_lots (project_id, packing_list_no_norm, package_no_norm);
 CREATE INDEX IF NOT EXISTS stock_lots_tag_idx
   ON stock_lots (project_id, tag_kks_norm);
+CREATE INDEX IF NOT EXISTS stock_lots_project_id_idx
+  ON stock_lots (project_id, id);
+CREATE INDEX IF NOT EXISTS stock_lots_project_source_row_idx
+  ON stock_lots (project_id, source_row_no, id);
+CREATE INDEX IF NOT EXISTS stock_lots_project_packing_no_idx
+  ON stock_lots (project_id, packing_list_no);
 
 CREATE TABLE IF NOT EXISTS stock_lot_legacy_mivs (
   id uuid PRIMARY KEY,
@@ -615,6 +639,8 @@ CREATE UNIQUE INDEX IF NOT EXISTS stock_lot_legacy_mivs_lot_type_seq_uidx
   ON stock_lot_legacy_mivs (project_id, lot_id, entry_type, seq_no);
 CREATE INDEX IF NOT EXISTS stock_lot_legacy_mivs_lot_idx
   ON stock_lot_legacy_mivs (lot_id);
+CREATE INDEX IF NOT EXISTS stock_lot_legacy_mivs_project_lot_idx
+  ON stock_lot_legacy_mivs (project_id, lot_id);
 
 CREATE TABLE IF NOT EXISTS stock_moves (
   id uuid PRIMARY KEY,
@@ -672,6 +698,10 @@ CREATE INDEX IF NOT EXISTS freight_liquidity_records_project_idx
   ON freight_liquidity_records (project_id);
 CREATE INDEX IF NOT EXISTS freight_liquidity_records_req_idx
   ON freight_liquidity_records (project_id, request_no_norm);
+CREATE INDEX IF NOT EXISTS freight_liquidity_records_project_id_idx
+  ON freight_liquidity_records (project_id, id);
+CREATE INDEX IF NOT EXISTS freight_liquidity_records_project_source_row_idx
+  ON freight_liquidity_records (project_id, source_row_no, id);
 
 CREATE TABLE IF NOT EXISTS legacy_pdf_attachments (
   id uuid PRIMARY KEY,
@@ -685,25 +715,43 @@ CREATE TABLE IF NOT EXISTS legacy_pdf_attachments (
   matched_label text,
   confidence integer NOT NULL DEFAULT 0,
   status text NOT NULL DEFAULT 'linked',
+  match_source text NOT NULL DEFAULT 'filename',
+  is_image_scan boolean NOT NULL DEFAULT false,
   created_by uuid REFERENCES users(id) ON DELETE SET NULL,
   created_at timestamptz NOT NULL DEFAULT now(),
   CONSTRAINT legacy_pdf_attachments_doc_type_chk
-    CHECK (matched_doc_type IN ('an', 'opi', 'miv', 'smr', 'packing', 'unknown')),
+    CHECK (matched_doc_type IN ('an', 'opi', 'opi_invite', 'mer', 'rep', 'gcv', 'miv', 'smr', 'bmr', 'daor', 'mnf', 'packing', 'unknown')),
   CONSTRAINT legacy_pdf_attachments_status_chk
     CHECK (status IN ('matched', 'unmatched', 'linked')),
   CONSTRAINT legacy_pdf_attachments_confidence_chk
     CHECK (confidence >= 0 AND confidence <= 100)
 );
-CREATE UNIQUE INDEX IF NOT EXISTS legacy_pdf_attachments_project_filename_uidx
-  ON legacy_pdf_attachments (project_id, filename);
+CREATE UNIQUE INDEX IF NOT EXISTS legacy_pdf_attachments_project_file_target_uidx
+  ON legacy_pdf_attachments (project_id, filename, matched_doc_type, COALESCE(matched_doc_no, ''));
 CREATE INDEX IF NOT EXISTS legacy_pdf_attachments_project_idx
   ON legacy_pdf_attachments (project_id);
 
 -- Additive idempotency guards for pre-existing Phase 2 staging tables
 ALTER TABLE import_batches ADD COLUMN IF NOT EXISTS commit_result_json jsonb;
+ALTER TABLE import_staging_rows ADD COLUMN IF NOT EXISTS open_error_count integer NOT NULL DEFAULT 0;
+ALTER TABLE import_staging_rows ADD COLUMN IF NOT EXISTS open_warning_count integer NOT NULL DEFAULT 0;
+UPDATE import_staging_rows
+SET open_error_count = error_count, open_warning_count = warning_count
+WHERE (error_count > 0 OR warning_count > 0)
+  AND open_error_count = 0
+  AND open_warning_count = 0
+  AND status IN ('error', 'warning');
 ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS contract_no text;
 ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS qty_balance numeric(18,3);
 ALTER TABLE freight_liquidity_records ADD COLUMN IF NOT EXISTS payee_name text;
+ALTER TABLE legacy_pdf_attachments ADD COLUMN IF NOT EXISTS match_source text NOT NULL DEFAULT 'filename';
+ALTER TABLE legacy_pdf_attachments ADD COLUMN IF NOT EXISTS is_image_scan boolean NOT NULL DEFAULT false;
+ALTER TABLE legacy_pdf_attachments DROP CONSTRAINT IF EXISTS legacy_pdf_attachments_doc_type_chk;
+ALTER TABLE legacy_pdf_attachments ADD CONSTRAINT legacy_pdf_attachments_doc_type_chk
+  CHECK (matched_doc_type IN ('an', 'opi', 'opi_invite', 'mer', 'rep', 'gcv', 'miv', 'smr', 'bmr', 'daor', 'mnf', 'packing', 'unknown'));
+DROP INDEX IF EXISTS legacy_pdf_attachments_project_filename_uidx;
+CREATE UNIQUE INDEX IF NOT EXISTS legacy_pdf_attachments_project_file_target_uidx
+  ON legacy_pdf_attachments (project_id, filename, matched_doc_type, COALESCE(matched_doc_no, ''));
 `;
 
 /**

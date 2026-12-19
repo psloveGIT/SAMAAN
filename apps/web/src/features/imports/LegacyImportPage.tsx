@@ -13,13 +13,16 @@ import { RecordsExplorerTab } from './RecordsExplorerTab';
 
 export type ImportTabKey = 'wizard' | 'records' | 'pdfMatcher' | 'profiles' | 'history';
 
+const isOpenBatch = (b: ImportBatch) => b.status === 'staged' || b.status === 'reviewed';
+
 export interface LegacyImportPageProps {
   onBackToDashboard?: () => void;
 }
 
 export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
   const { t } = useTranslation();
-  const { tenancy } = useAuth();
+  const { user, tenancy } = useAuth();
+  const isOwner = Boolean(user?.is_owner);
 
   const perms = tenancy?.permissions ?? [];
   const canStage = perms.includes('legacy_import.stage');
@@ -33,6 +36,7 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
   const [aliases, setAliases] = useState<EntityAlias[]>([]);
   const [batches, setBatches] = useState<ImportBatch[]>([]);
   const [activeBatchId, setActiveBatchId] = useState<string | null>(null);
+  const [archiveBatchId, setArchiveBatchId] = useState<string | null>(null);
   const [recordsRefreshSignal, setRecordsRefreshSignal] = useState(0);
 
   useEffect(() => {
@@ -56,9 +60,10 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
     setProfiles(pRes.profiles);
     setAliases(pRes.aliases);
     setBatches(bRes.batches);
+    const open = bRes.batches.filter(isOpenBatch);
     setActiveBatchId((prev) => {
       if (prev && bRes.batches.some((b) => b.id === prev)) return prev;
-      return bRes.batches[0]?.id ?? null;
+      return open[0]?.id ?? null;
     });
   }, [canStage, projectId]);
 
@@ -69,12 +74,37 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
   const handleBatchesChanged = useCallback(
     async (nextBatch?: ImportBatch) => {
       await loadProfilesAndBatches();
-      if (nextBatch) setActiveBatchId(nextBatch.id);
+      if (nextBatch) {
+        setActiveBatchId(nextBatch.id);
+        if (nextBatch.status !== 'committed') {
+          setArchiveBatchId(null);
+        }
+      }
       if (nextBatch?.status === 'committed') {
         setRecordsRefreshSignal((n) => n + 1);
       }
     },
     [loadProfilesAndBatches],
+  );
+
+  const handleStartNewUpload = useCallback(() => {
+    setArchiveBatchId(null);
+    setActiveBatchId(null);
+  }, []);
+
+  const handleSelectTab = useCallback(
+    (next: ImportTabKey) => {
+      if (next === 'wizard' && activeTab !== 'wizard') {
+        setArchiveBatchId(null);
+        setActiveBatchId((prev) => {
+          const current = prev ? batches.find((b) => b.id === prev) : undefined;
+          if (current && isOpenBatch(current)) return current.id;
+          return batches.find(isOpenBatch)?.id ?? null;
+        });
+      }
+      setActiveTab(next);
+    },
+    [activeTab, batches],
   );
 
   const tabs: ReadonlyArray<{ key: ImportTabKey; icon: typeof Upload }> = [
@@ -101,7 +131,7 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
         variant="primary"
         ariaLabel={t('imports.title')}
         value={activeTab}
-        onChange={setActiveTab}
+        onChange={handleSelectTab}
         items={tabs.map(({ key, icon: Icon }) => ({
           key,
           label: t(`imports.tabs.${key}`),
@@ -117,7 +147,12 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
           profiles={profiles}
           batches={batches}
           activeBatchId={activeBatchId}
-          onSelectBatch={setActiveBatchId}
+          isArchiveView={Boolean(archiveBatchId && archiveBatchId === activeBatchId)}
+          onSelectBatch={(id) => {
+            setArchiveBatchId(null);
+            setActiveBatchId(id);
+          }}
+          onStartNewUpload={handleStartNewUpload}
           onBatchesChanged={handleBatchesChanged}
           onGoToRecords={() => {
             setRecordsRefreshSignal((n) => n + 1);
@@ -144,10 +179,20 @@ export function LegacyImportPage({ onBackToDashboard }: LegacyImportPageProps) {
           canStage={canStage}
           canExport={canExport}
           canViewFinancials={canViewFinancials}
+          isOwner={isOwner}
           batches={batches}
           onOpenBatch={(id) => {
+            const target = batches.find((b) => b.id === id);
+            setArchiveBatchId(target?.status === 'committed' ? id : null);
             setActiveBatchId(id);
             setActiveTab('wizard');
+          }}
+          onDataCleared={() => {
+            setBatches([]);
+            setArchiveBatchId(null);
+            setActiveBatchId(null);
+            setRecordsRefreshSignal((n) => n + 1);
+            void loadProfilesAndBatches();
           }}
         />
       )}

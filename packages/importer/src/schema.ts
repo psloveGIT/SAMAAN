@@ -83,7 +83,7 @@ function col(
 export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
   col(1, 'cf_arrival_date', 'تاریخ ورود', 'text', ['تاریخ ورود', 'arrival date'], {
     customKey: 'تاریخ ورود',
-    width: 13,
+    width: 16,
   }),
   col(
     2,
@@ -107,6 +107,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
     'شماره',
     'code',
     [
+      'رلیز نوت شماره',
       'رلیزنت شماره',
       'شماره رلیزنت',
       'شماره رلیز',
@@ -118,7 +119,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
       'rn',
       'rn no',
     ],
-    { groupFa: 'رلیزنت', width: 18 },
+    { groupFa: 'رلیز نوت', width: 18 },
   ),
   col(
     5,
@@ -126,6 +127,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
     'تاریخ',
     'date',
     [
+      'رلیز نوت تاریخ',
       'رلیزنت تاریخ',
       'تاریخ رلیزنت',
       'تاریخ رلیز',
@@ -134,7 +136,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
       'release date',
       'rn date',
     ],
-    { groupFa: 'رلیزنت', width: 13 },
+    { groupFa: 'رلیز نوت', width: 13 },
   ),
   col(
     6,
@@ -142,7 +144,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
     'اعلام حمل به مپنا',
     'text',
     ['اعلام حمل به مپنا', 'dispatch notice'],
-    { customKey: 'اعلام حمل به مپنا', width: 15 },
+    { customKey: 'اعلام حمل به مپنا', width: 18 },
   ),
   col(
     7,
@@ -176,7 +178,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
       'vendor',
       'manufacturer',
     ],
-    { groupFa: 'مشخصات پکینگ لیست', aliasType: 'party', width: 22 },
+    { aliasType: 'party', width: 26 },
   ),
   col(
     10,
@@ -194,7 +196,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
       'origin',
       'dispatch origin',
     ],
-    { groupFa: 'مشخصات پکینگ لیست', width: 18 },
+    { width: 20 },
   ),
   col(
     11,
@@ -242,7 +244,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
       'material description',
       'item description',
     ],
-    { groupFa: 'مشخصات پکینگ لیست', width: 32 },
+    { groupFa: 'مشخصات پکینگ لیست', width: 36 },
   ),
   col(14, 'system_name', 'سیستم', 'text', ['مشخصات پکینگ لیست سیستم', 'سیستم', 'system'], {
     groupFa: 'مشخصات پکینگ لیست',
@@ -302,7 +304,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
     'شماره بارنامه',
     'code',
     ['شماره بارنامه', 'بارنامه', 'waybill', 'waybill no', 'bill of lading', 'bol', 'bol no'],
-    { width: 18 },
+    { width: 20 },
   ),
   col(
     20,
@@ -320,7 +322,7 @@ export const IN_TRANSIT_COLUMNS: readonly ColumnSpec[] = [
       'freight',
       'cost irr',
     ],
-    { financial: true, width: 18 },
+    { financial: true, width: 20 },
   ),
 ];
 
@@ -358,7 +360,7 @@ export const GENERAL_COLUMNS: readonly ColumnSpec[] = [
     'تامین کننده',
     'text',
     ['تامین کننده', 'تأمین‌کننده', 'سازنده', 'فروشنده', 'supplier', 'vendor'],
-    { aliasType: 'party', width: 24 },
+    { aliasType: 'party', width: 26 },
   ),
   col(6, 'cf_dispatch_origin', 'محل ارسال', 'text', ['محل ارسال', 'مبدأ ارسال', 'مبدا', 'origin'], {
     customKey: 'محل ارسال',
@@ -544,10 +546,10 @@ export const GENERAL_COLUMNS: readonly ColumnSpec[] = [
     'کد استراتژی',
     'code',
     ['کد استراتژی', 'کد استراتژی / سند', 'استراتژی', 'strategy no', 'strategy doc', 'strategy'],
-    { width: 18 },
+    { width: 20 },
   ),
   col(29, 'remarks', 'توضیحات', 'text', ['توضیحات', 'ملاحظات', 'remarks', 'notes', 'comment'], {
-    width: 26,
+    width: 30,
   }),
   col(
     30,
@@ -591,7 +593,7 @@ export const DETAIL_COLUMNS: readonly ColumnSpec[] = [
     'تامین کننده',
     'text',
     ['تامین کننده', 'تأمین‌کننده', 'تأمین کننده', 'سازنده', 'فروشنده', 'supplier', 'vendor'],
-    { aliasType: 'party', width: 22 },
+    { aliasType: 'party', width: 28 },
   ),
   col(
     4,
@@ -617,7 +619,7 @@ export const DETAIL_COLUMNS: readonly ColumnSpec[] = [
       'packing list',
       'pl no',
     ],
-    { groupFa: 'اطلاعات پکینگ لیست', width: 18 },
+    { groupFa: 'اطلاعات پکینگ لیست', width: 20 },
   ),
   col(
     6,
@@ -665,7 +667,7 @@ export const DETAIL_COLUMNS: readonly ColumnSpec[] = [
       'description en',
       'material description',
     ],
-    { groupFa: 'مشخصات متریال', width: 32 },
+    { groupFa: 'مشخصات متریال', width: 36 },
   ),
   col(
     10,
@@ -747,9 +749,10 @@ export const DETAIL_COLUMNS: readonly ColumnSpec[] = [
     customKey: 'شماره REP',
     width: 14,
   }),
-  col(18, 'cf_rep_status', 'وضعیت REP', 'text', ['تعداد وضعیت rep', 'وضعیت rep', 'rep status'], {
+  col(18, 'cf_rep_status', 'وضعیت REP', 'status', ['تعداد وضعیت rep', 'وضعیت rep', 'rep status'], {
     groupFa: 'تعداد',
     customKey: 'وضعیت REP',
+    aliasType: 'status',
     width: 13,
   }),
   col(
@@ -905,7 +908,7 @@ export const DETAIL_COLUMNS: readonly ColumnSpec[] = [
     'موجودی مپنا',
     'text',
     ['حواله های متریال موجودی انبار پیمانکار موجودی مپنا', 'موجودی مپنا', 'mapna stock'],
-    { groupFa: 'حواله‌های متریال موجودی انبار پیمانکار', customKey: 'موجودی مپنا', width: 13 },
+    { groupFa: 'GCV', customKey: 'موجودی مپنا', width: 15 },
   ),
   col(
     36,
@@ -965,7 +968,7 @@ export const DETAIL_COLUMNS: readonly ColumnSpec[] = [
       'موجودی پیمانکار',
       'contractor stock',
     ],
-    { groupFa: 'حواله‌های متریال موجودی انبار پیمانکار', customKey: 'موجودی پیمانکار', width: 14 },
+    { groupFa: 'حواله‌های متریال موجودی انبار پیمانکار', customKey: 'موجودی پیمانکار', width: 15 },
   ),
   col(
     40,
@@ -1139,7 +1142,7 @@ export const FREIGHT_LIQUIDITY_COLUMNS: readonly ColumnSpec[] = [
       'shipment ref',
       'waybill ref',
     ],
-    { width: 22 },
+    { width: 24 },
   ),
   col(
     4,
@@ -1178,11 +1181,11 @@ export const FREIGHT_LIQUIDITY_COLUMNS: readonly ColumnSpec[] = [
     'تاریخ وصول نقدینگی',
     'date',
     ['تاریخ وصول نقدینگی', 'تاریخ تسویه', 'تاریخ پرداخت', 'settlement date', 'paid date'],
-    { width: 16 },
+    { width: 20 },
   ),
   col(8, 'remarks', 'توضیحات', 'text', ['توضیحات', 'ملاحظات', 'remarks', 'notes'], {
     financial: true,
-    width: 26,
+    width: 34,
   }),
 ];
 

@@ -249,14 +249,57 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     });
     expect(overflowPx).toBeLessThanOrEqual(4);
 
-    await page.locator('[data-testid^="approve-user-btn-"]').first().click();
+    // Approve & Reject buttons share locked size="sm" rounded-xl geometry (>= 32px height, 12px radius, unclipped)
+    const approveBtn = page.locator('[data-testid^="approve-user-btn-"]').first();
+    const rejectBtn = page.locator('[data-testid^="reject-user-btn-"]').first();
+    await expect(approveBtn).toBeVisible();
+    await expect(rejectBtn).toBeVisible();
+    const userActionMetrics = await page.evaluate(() => {
+      const app = document.querySelector('[data-testid^="approve-user-btn-"]');
+      const rej = document.querySelector('[data-testid^="reject-user-btn-"]');
+      const section = document.querySelector(
+        '[data-testid="admin-users-tab"] [data-testid="data-table-section"]',
+      );
+      if (!app || !rej || !section) return null;
+      const ar = app.getBoundingClientRect();
+      const rr = rej.getBoundingClientRect();
+      const sr = section.getBoundingClientRect();
+      return {
+        appHeight: Math.round(ar.height),
+        rejHeight: Math.round(rr.height),
+        appRadius: getComputedStyle(app).borderRadius,
+        rejRadius: getComputedStyle(rej).borderRadius,
+        inside:
+          ar.left >= sr.left - 1 &&
+          rr.left >= sr.left - 1 &&
+          ar.right <= sr.right + 1 &&
+          rr.right <= sr.right + 1,
+      };
+    });
+    expect(userActionMetrics?.appHeight ?? 0).toBeGreaterThanOrEqual(32);
+    expect(userActionMetrics?.rejHeight ?? 0).toBeGreaterThanOrEqual(32);
+    expect(userActionMetrics?.appRadius).toBe('12px');
+    expect(userActionMetrics?.rejRadius).toBe('12px');
+    expect(userActionMetrics?.inside).toBe(true);
+
+    await approveBtn.click();
     await expect(page.getByTestId('approve-user-modal')).toBeVisible();
     await page.getByTestId('confirm-approve-user-btn').click();
     await expect(page.getByTestId('approve-user-modal')).toBeHidden();
 
-    // Verify Sara is now in Active users list with clean name (no stale pending label)
+    // Verify Sara is now in Active users list with clean name (no stale pending label) and matching Manage height
     await page.getByTestId('user-filter-active').click();
     await expect(page.getByTestId('admin-users-tab')).toContainText('سارا محمدی (آزمایشی)');
+    const manageBtnMetrics = await page.evaluate(() => {
+      const mng = document.querySelector('[data-testid^="manage-user-btn-"]');
+      if (!mng) return null;
+      return {
+        height: Math.round(mng.getBoundingClientRect().height),
+        radius: getComputedStyle(mng).borderRadius,
+      };
+    });
+    expect(manageBtnMetrics?.height).toBe(userActionMetrics?.appHeight);
+    expect(manageBtnMetrics?.radius).toBe('12px');
 
     // Edit User drawer max concurrent sessions uses active Persian digit script
     await page.locator('[data-testid^="manage-user-btn-"]').first().click();
@@ -506,6 +549,25 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     await expect(page.locator('[data-testid^="invite-expires-"]').first()).toContainText(
       /[۰-۹]{4}\/[۰-۹]{2}\/[۰-۹]{2}\s*·\s*[۰-۹]{2}:[۰-۹]{2}/,
     );
+    // Invites table fits cleanly inside card on 1366px desktop (zero overflow & unclipped revoke button)
+    const inviteOverflow = await page.evaluate(() => {
+      const wrap = document.querySelector('[data-testid="admin-invites-tab"] .overflow-auto');
+      const revokeBtn = document.querySelector('[data-testid="admin-invites-tab"] tbody button');
+      const card = document.querySelector(
+        '[data-testid="admin-invites-tab"] [data-testid="data-table-section"]',
+      );
+      if (!wrap || !revokeBtn || !card) return null;
+      const br = revokeBtn.getBoundingClientRect();
+      const cr = card.getBoundingClientRect();
+      return {
+        scrollDiff: wrap.scrollWidth - wrap.clientWidth,
+        btnInsideLeft: br.left >= cr.left - 1,
+        btnInsideRight: br.right <= cr.right + 1,
+      };
+    });
+    expect(inviteOverflow?.scrollDiff ?? 99).toBeLessThanOrEqual(2);
+    expect(inviteOverflow?.btnInsideLeft).toBe(true);
+    expect(inviteOverflow?.btnInsideRight).toBe(true);
 
     // Switch active plant in Top Bar to TH -> verify uniform Sidebar org "مپنا توسعه دو (MD2)" & TRUE multi-tenant Dashboard isolation!
     await page.getByTestId('project-switcher-button').click();

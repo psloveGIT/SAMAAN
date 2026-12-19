@@ -138,14 +138,14 @@ export function InvitesTab() {
         key: 'prefix',
         header: t('admin.invites.colPrefix'),
         frozen: true,
-        widthPx: 140,
+        widthPx: 148,
         cell: (row) => <CodePill code={`${row.code_prefix}…`} tone="accent" />,
         exportValue: (row) => row.code_prefix,
       },
       {
         key: 'project',
         header: t('admin.invites.colProject'),
-        widthPx: 170,
+        widthPx: 144,
         cell: (row) => (
           <span className="block truncate text-xs font-semibold text-fg">
             {stripRedundantCodeSuffix(
@@ -159,14 +159,14 @@ export function InvitesTab() {
       {
         key: 'role',
         header: t('admin.invites.colRole'),
-        widthPx: 136,
+        widthPx: 114,
         cell: (row) => <StatusBadge tone="info" label={t(`roles.${row.role}`)} />,
         exportValue: (row) => row.role,
       },
       {
         key: 'usage',
         header: t('admin.invites.colUsage'),
-        widthPx: 96,
+        widthPx: 74,
         align: 'center',
         cell: (row) => (
           <span
@@ -181,14 +181,14 @@ export function InvitesTab() {
       {
         key: 'expires',
         header: t('admin.invites.colExpires'),
-        widthPx: 192,
+        widthPx: 168,
         cell: (row) => {
           const dt = dateTimeTehran(row.expires_at);
           const gregorianDateOnly = dt.gregorianDateTime.split(' · ')[0] ?? '';
           return (
             <div
               data-testid={`invite-expires-${row.id}`}
-              className="flex flex-col leading-tight font-sans tabular-nums"
+              className="flex flex-col items-start leading-tight font-sans tabular-nums"
             >
               <span className="whitespace-nowrap text-xs font-semibold text-fg">
                 <bdi dir="ltr">{dt.jalaliDateTime}</bdi>
@@ -206,7 +206,7 @@ export function InvitesTab() {
       {
         key: 'status',
         header: t('admin.invites.colStatus'),
-        widthPx: 112,
+        widthPx: 92,
         cell: (row) => {
           if (row.revoked_at) {
             return <StatusBadge tone="danger" label={t('admin.invites.statusRevoked')} />;
@@ -220,7 +220,7 @@ export function InvitesTab() {
       {
         key: 'actions',
         header: t('admin.invites.colActions'),
-        widthPx: 120,
+        widthPx: 148,
         align: 'end',
         cell: (row) =>
           !row.revoked_at ? (

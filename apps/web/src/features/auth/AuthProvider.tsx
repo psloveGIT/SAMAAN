@@ -11,18 +11,24 @@ import {
 import {
   type BackendMode,
   getActiveBackendMode,
+  isLiveConnectionDegraded,
   samaanApi,
   setClientProjectHeader,
+  setLiveSessionEstablished,
+  subscribeBackendMode,
+  subscribeLiveConnectionDegraded,
 } from '../../lib/apiClient';
-import type {
-  QuickDemoAccountKey,
-  QuickUnlockStatusDto,
-  SafeUserDto,
-  SessionSummaryDto,
-  TenancyContextDto,
-  UserMembershipDto,
+import {
+  ApiClientError,
+  type QuickDemoAccountKey,
+  type QuickUnlockStatusDto,
+  type SafeUserDto,
+  type SessionSummaryDto,
+  type TenancyContextDto,
+  type UserMembershipDto,
 } from '../../lib/apiTypes';
 import { DEMO_QUICK_CREDENTIALS } from '../../lib/demoBackend';
+import { DEMO_MODE } from '../../lib/demoMode';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 
 const DEVICE_ID_STORAGE_KEY = 'samaan.device.id.v1';
@@ -53,6 +59,9 @@ export function getLocalizedUserName(
 export interface AuthContextValue {
   initialized: boolean;
   backendMode: BackendMode;
+  liveApiDegraded: boolean;
+  reconnectingApi: boolean;
+  retryLiveApi: () => Promise<BackendMode>;
   deviceId: string;
   user: SafeUserDto | null;
   session: SessionSummaryDto | null;
@@ -94,6 +103,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [deviceId] = useState<string>(() => getOrCreateDeviceId());
   const [initialized, setInitialized] = useState(false);
   const [backendMode, setBackendMode] = useState<BackendMode>(() => getActiveBackendMode());
+  const [liveApiDegraded, setLiveApiDegraded] = useState<boolean>(() => isLiveConnectionDegraded());
+  const [reconnectingApi, setReconnectingApi] = useState(false);
   const [user, setUser] = useState<SafeUserDto | null>(null);
   const [session, setSession] = useState<SessionSummaryDto | null>(null);
   const [memberships, setMemberships] = useState<UserMembershipDto[]>([]);
@@ -104,6 +115,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [pendingUsersCount, setPendingUsersCount] = useState(0);
 
   const clearAuthState = useCallback(() => {
+    setLiveSessionEstablished(false);
     setUser(null);
     setSession(null);
     setMemberships([]);
@@ -126,7 +138,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const hydrateFromMePayload = useCallback(
     async (me: Awaited<ReturnType<typeof samaanApi.me>>) => {
-      setBackendMode(getActiveBackendMode());
+      const mode = getActiveBackendMode();
+      setBackendMode(mode);
+      if (mode === 'api') {
+        setLiveSessionEstablished(true);
+      }
       setUser(me.user);
       setSession(me.session);
       setMemberships(me.memberships);
@@ -155,6 +171,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     await hydrateFromMePayload(me);
   }, [hydrateFromMePayload]);
 
+  useEffect(() => subscribeBackendMode(setBackendMode), []);
+  useEffect(() => subscribeLiveConnectionDegraded(setLiveApiDegraded), []);
+
   // Initial bootstrap: uses silent 200-OK /api/v1/auth/session probe (zero 401 console error on boot)
   useEffect(() => {
     let active = true;
@@ -178,7 +197,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // Optional ?autostart=1 helper in Demo Mode
         const params =
           typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
-        if (mode === 'demo' && params?.get('autostart') === '1') {
+        if (getActiveBackendMode() === 'demo' && params?.get('autostart') === '1') {
           try {
             const creds = DEMO_QUICK_CREDENTIALS.owner;
             await samaanApi.login({
@@ -251,7 +270,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         remember_me: params.rememberMe ?? false,
         force_replace: params.forceReplace ?? false,
       });
-      setBackendMode(getActiveBackendMode());
+      const mode = getActiveBackendMode();
+      setBackendMode(mode);
+      if (mode === 'api') {
+        setLiveSessionEstablished(true);
+      }
       setUser(res.user);
       setSession(res.session);
       setMemberships(res.memberships);
@@ -370,10 +393,46 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }));
   }, [deviceId]);
 
+  const retryLiveApi = useCallback(async (): Promise<BackendMode> => {
+    if (DEMO_MODE) {
+      setBackendMode('demo');
+      return 'demo';
+    }
+    setReconnectingApi(true);
+    try {
+      const mode = await samaanApi.checkMode({ retries: 3, retryDelayMs: 800 });
+      setBackendMode(mode);
+      if (mode === 'api' && !isLiveConnectionDegraded()) {
+        try {
+          const probe = await samaanApi.getSession();
+          if (getActiveBackendMode() === 'api') {
+            if (probe.authenticated) {
+              await hydrateFromMePayload(probe);
+            } else {
+              clearAuthState();
+            }
+          }
+        } catch (error) {
+          if (
+            !(error instanceof ApiClientError && error.code === 'LIVE_API_TEMPORARILY_UNREACHABLE')
+          ) {
+            clearAuthState();
+          }
+        }
+      }
+      return getActiveBackendMode();
+    } finally {
+      setReconnectingApi(false);
+    }
+  }, [clearAuthState, hydrateFromMePayload]);
+
   const value = useMemo<AuthContextValue>(
     () => ({
       initialized,
       backendMode,
+      liveApiDegraded,
+      reconnectingApi,
+      retryLiveApi,
       deviceId,
       user,
       session,
@@ -399,6 +458,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     [
       initialized,
       backendMode,
+      liveApiDegraded,
+      reconnectingApi,
+      retryLiveApi,
       deviceId,
       user,
       session,

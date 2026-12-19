@@ -24,11 +24,12 @@ export function CodePill({
   return (
     <bdi
       dir="ltr"
-      className={`samaan-code-pill font-code inline-flex shrink-0 items-center overflow-hidden whitespace-nowrap rounded-lg border px-2 py-0.5 text-xs font-medium tracking-tight ${toneClass} ${className}`.trim()}
+      title={code}
+      className={`samaan-code-pill font-code inline-flex max-w-full shrink-0 items-center overflow-hidden whitespace-nowrap rounded-lg border px-2 py-0.5 text-xs font-medium tracking-tight ${toneClass} ${className}`.trim()}
     >
       <span
         data-sensitive={sensitive ? 'true' : undefined}
-        className={sensitive ? 'privacy-sensitive' : undefined}
+        className={`truncate ${sensitive ? 'privacy-sensitive' : ''}`.trim()}
       >
         {code}
       </span>

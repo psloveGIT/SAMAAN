@@ -69,13 +69,13 @@
 | 1   | `A`  | —                   | `تاریخ ورود`       | `custom_fields["تاریخ ورود"]`       | text            | `1403/10/22`              |
 | 2   | `B`  | —                   | `وضعیت کلی`        | `status`                            | text            | `IN_TRANSIT`              |
 | 3   | `C`  | —                   | `درخواست بازرسی`   | `custom_fields["درخواست بازرسی"]`   | text            | `IR-SYN-10`               |
-| 4   | `D`  | `رلیزنت`            | `شماره`            | `release_no` (+ `_norm`)            | text            | `RN-SYN-1001`             |
-| 5   | `E`  | `رلیزنت`            | `تاریخ`            | `release_date`                      | date (ISO)      | `1403/10/15`              |
+| 4   | `D`  | `رلیز نوت`          | `شماره`            | `release_no` (+ `_norm`)            | text            | `RN-SYN-1001`             |
+| 5   | `E`  | `رلیز نوت`          | `تاریخ`            | `release_date`                      | date (ISO)      | `1403/10/15`              |
 | 6   | `F`  | —                   | `اعلام حمل به مپنا` | `custom_fields["اعلام حمل به مپنا"]` | text            | `1403/10/16`              |
 | 7   | `G`  | `علی الحساب`        | `شماره`            | `custom_fields["شماره علی الحساب"]` | text            | `PRV-SYN-01`              |
 | 8   | `H`  | `علی الحساب`        | `تاریخ`            | `custom_fields["تاریخ علی الحساب"]` | text            | `1403/10/14`              |
-| 9   | `I`  | `مشخصات پکینگ لیست` | `تامین کننده`      | `supplier_name`                     | text            | `Synthetic Vendor Alpha`  |
-| 10  | `J`  | `مشخصات پکینگ لیست` | `محل ارسال`        | `dispatch_origin`                   | text            | `شهرک صنعتی نمونه`        |
+| 9   | `I`  | —                   | `تامین کننده`      | `supplier_name`                     | text            | `Synthetic Vendor Alpha`  |
+| 10  | `J`  | —                   | `محل ارسال`        | `dispatch_origin`                   | text            | `شهرک صنعتی نمونه`        |
 | 11  | `K`  | `مشخصات پکینگ لیست` | `شماره پکینگ لیست` | `packing_list_no` (+ `_norm`)       | text            | `SYN-PL-2026-01`          |
 | 12  | `L`  | `مشخصات پکینگ لیست` | `شماره نگله`       | `package_no` (+ `_norm`)            | text            | `PKG-001`                 |
 | 13  | `M`  | `مشخصات پکینگ لیست` | `شرح کالا`          | `description`                       | text            | `Auxiliary Control Valve` |

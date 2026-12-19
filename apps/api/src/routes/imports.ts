@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
 import { basename } from 'node:path';
 import {
+  buildPdfTargetIndex,
   computeLegacyLotLedgerDeltas,
   computeLegacyLotTargetBuckets,
   exportLegacyWorkbook,
+  matchPdfFiles,
   normalizeAliasKey,
   normalizeBooleanFlag,
   normalizeIranPlateLoose,
@@ -12,9 +14,10 @@ import {
   normalizeTrackingCode,
   normalizeUnitCode,
   normalizeUom,
-  parseLegacyDate,
+  type PdfTargetIndexEntry,
   parseLegacyDecimal,
   parseLegacyWorkbook,
+  parseMultiJalaliDates,
   SHEET_DEFINITIONS,
   splitMultilineMivEntries,
 } from '@samaan/importer';
@@ -27,6 +30,7 @@ import {
   DIM_MM_SCALE,
   formatJalali,
   IMPORT_SHEET_TYPES,
+  ImportBulkResolveInputSchema,
   type ImportCommitResult,
   type ImportEntityAliasType,
   type ImportReconciliationWarning,
@@ -41,18 +45,21 @@ import {
   type LegacyPdfMatchCandidate,
   LegacyPdfMatchInputSchema,
   normalizeCode,
+  normalizeLetters,
   type ParsedLegacyMivEntry,
+  type PreservedLegacyDate,
   QTY_SCALE,
   roundTo,
   sub,
   tehranToday,
+  toLatinDigits,
   UuidSchema,
   uuidv7,
   WEIGHT_SCALE,
 } from '@samaan/shared';
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import ExcelJS from 'exceljs';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import {
   getAuthContext,
   getProjectContext,
@@ -75,6 +82,7 @@ import {
   stockLots,
   stockMoves,
 } from '../db/schema.js';
+import { ensureDefaultImportConfig } from '../db/seed.js';
 
 export interface ImportRoutesDeps {
   db: DbHandle;
@@ -84,7 +92,11 @@ export interface ImportRoutesDeps {
 const MAX_UPLOAD_BYTES = 25 * 1024 * 1024; // 25 MB per decoded .xlsx file
 const MAX_UPLOAD_FILES = 8;
 const MAX_BODY_BYTES = 100 * 1024 * 1024; // supports multi-file upload (up to 4–8 .xlsx files)
-const INSERT_CHUNK_SIZE = 150;
+const INSERT_CHUNK_SIZE = 300;
+const DETAIL_INSERT_CHUNK = 250;
+const OTHER_INSERT_CHUNK = 350;
+const LOOKUP_HASH_CHUNK = 500;
+const MOVE_INSERT_CHUNK = 400;
 const ALLOWED_EXTENSIONS = new Set(['.xlsx', '.xlsm']);
 const XLSX_ZIP_MAGIC = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
 const XLSX_MIME = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
@@ -113,6 +125,51 @@ function hasAllowedExcelExtension(filename: string): boolean {
 
 function isZipMagic(buf: Buffer): boolean {
   return buf.length >= 4 && buf.subarray(0, 4).equals(XLSX_ZIP_MAGIC);
+}
+
+function aggregateLedgerBalances(
+  moveRows: ReadonlyArray<{
+    lotId: string;
+    ownerBucket: string;
+    qualityBucket: string;
+    qtyDelta: string;
+  }>,
+): Map<string, Record<string, string>> {
+  const balancesByLot = new Map<string, Record<string, string>>();
+  for (const mv of moveRows) {
+    const map = balancesByLot.get(mv.lotId) ?? {};
+    const key = `${mv.ownerBucket}_${mv.qualityBucket}`;
+    map[key] = roundTo(add(map[key] ?? '0', mv.qtyDelta), QTY_SCALE);
+    map.total = roundTo(add(map.total ?? '0', mv.qtyDelta), QTY_SCALE);
+    balancesByLot.set(mv.lotId, map);
+  }
+  return balancesByLot;
+}
+
+function chunkArray<T>(items: readonly T[], size: number): T[][] {
+  const out: T[][] = [];
+  for (let i = 0; i < items.length; i += size) {
+    out.push(items.slice(i, i + size));
+  }
+  return out;
+}
+
+function buildLikePattern(rawSearch: string | undefined): string | null {
+  const trimmed = (rawSearch ?? '').trim();
+  if (!trimmed) return null;
+  const normalized = toLatinDigits(normalizeLetters(trimmed));
+  const escaped = normalized.replace(/[\\%_]/g, (m) => `\\${m}`);
+  return `%${escaped}%`;
+}
+
+function buildColumnSearchClause(
+  columns: ReadonlyArray<Parameters<typeof eq>[0]>,
+  likePattern: string,
+) {
+  return sql`(${sql.join(
+    columns.map((c) => sql`COALESCE(${c}, '') ILIKE ${likePattern} ESCAPE '\\'`),
+    sql` OR `,
+  )})`;
 }
 
 interface UploadedExcelFile {
@@ -367,12 +424,22 @@ function applyOverrideValueToNormalized(
   overrideValue: string | null,
   normalized: Record<string, unknown>,
   datePivot = 50,
-): { ok: true; updated: Record<string, unknown> } | { ok: false; message: string } {
+):
+  | {
+      ok: true;
+      updated: Record<string, unknown>;
+      multiDatesField?: { field: string; dates: PreservedLegacyDate[] | null };
+    }
+  | { ok: false; message: string } {
   const next = { ...normalized };
   if (overrideValue === null || overrideValue.trim() === '') {
     next[field] = null;
     if (field.endsWith('_date')) next[`${field}_jalali`] = null;
-    return { ok: true, updated: next };
+    return {
+      ok: true,
+      updated: next,
+      multiDatesField: field.endsWith('_date') ? { field, dates: null } : undefined,
+    };
   }
 
   const trimmed = overrideValue.trim();
@@ -384,13 +451,17 @@ function applyOverrideValueToNormalized(
 
   switch (spec.kind) {
     case 'date': {
-      const parsed = parseLegacyDate(trimmed, { pivot: datePivot });
+      const parsed = parseMultiJalaliDates(trimmed, { pivot: datePivot });
       if (!parsed.ok) {
         return { ok: false, message: `مقدار تاریخ جایگزین «${trimmed}» نامعتبر است.` };
       }
-      next[field] = parsed.iso;
-      next[`${field}_jalali`] = parsed.jalali;
-      return { ok: true, updated: next };
+      next[field] = parsed.primary.iso;
+      next[`${field}_jalali`] = parsed.primary.jalali;
+      return {
+        ok: true,
+        updated: next,
+        multiDatesField: { field, dates: parsed.isMulti ? parsed.dates : null },
+      };
     }
     case 'qty':
     case 'weight':
@@ -594,10 +665,11 @@ async function buildSyntheticDemoWorkbookBuffer(): Promise<Buffer> {
     'ورود آزمایشی استاندارد',
   ]);
 
-  // Sheet 3: دیتیل (3 rows with 4 multi-line MIVs, PCs/PC normalization, unit 2->GAS2, date-in-MER anomaly)
+  // Sheet 3: دیتیل (4 rows with stacked multi-date, 4 multi-line MIVs, PCs/PC normalization, unit 2->GAS2, date-in-MER anomaly, semantic replacement row)
   const wsDetail = wb.addWorksheet('دیتیل', { views: [{ rightToLeft: true }] });
   wsDetail.addRow([
     'اطلاعات پایه',
+    '',
     '',
     'تأمین و ورود',
     '',
@@ -627,6 +699,7 @@ async function buildSyntheticDemoWorkbookBuffer(): Promise<Buffer> {
   ]);
   wsDetail.addRow([
     'ردیف',
+    'تاریخ ورود',
     'واحد',
     'تأمین‌کننده',
     'شماره پکینگ لیست',
@@ -654,20 +727,21 @@ async function buildSyntheticDemoWorkbookBuffer(): Promise<Buffer> {
     'مقدار برگشتی',
     '',
   ]);
-  wsDetail.mergeCells('A1:B1');
-  wsDetail.mergeCells('C1:F1');
-  wsDetail.mergeCells('G1:H1');
-  wsDetail.mergeCells('I1:J1');
-  wsDetail.mergeCells('K1:N1');
-  wsDetail.mergeCells('O1:Q1');
-  wsDetail.mergeCells('R1:S1');
-  wsDetail.mergeCells('T1:U1');
-  wsDetail.mergeCells('V1:X1');
-  wsDetail.mergeCells('Y1:Z1');
-  wsDetail.mergeCells('AA1:AA2');
+  wsDetail.mergeCells('A1:C1');
+  wsDetail.mergeCells('D1:G1');
+  wsDetail.mergeCells('H1:I1');
+  wsDetail.mergeCells('J1:K1');
+  wsDetail.mergeCells('L1:O1');
+  wsDetail.mergeCells('P1:R1');
+  wsDetail.mergeCells('S1:T1');
+  wsDetail.mergeCells('U1:V1');
+  wsDetail.mergeCells('W1:Y1');
+  wsDetail.mergeCells('Z1:AA1');
+  wsDetail.mergeCells('AB1:AB2');
 
   wsDetail.addRow([
     1,
+    '02.06.08\n02.06.09',
     '2',
     'Synthetic Vendor Beta',
     'SYN- PL - 025',
@@ -697,6 +771,7 @@ async function buildSyntheticDemoWorkbookBuffer(): Promise<Buffer> {
   ]);
   wsDetail.addRow([
     2,
+    '02.12.20',
     '1',
     'Synthetic Vendor Alpha',
     'SYN-PL-024',
@@ -726,6 +801,7 @@ async function buildSyntheticDemoWorkbookBuffer(): Promise<Buffer> {
   ]);
   wsDetail.addRow([
     3,
+    '03.03.01',
     '3',
     'Synthetic Vendor Gamma',
     'SYN-PL-030',
@@ -743,6 +819,36 @@ async function buildSyntheticDemoWorkbookBuffer(): Promise<Buffer> {
     'PS-NK-030',
     '03.03.10',
     'NA',
+    '',
+    '',
+    0,
+    '',
+    '',
+    0,
+    '',
+    0,
+    'ZONE-C-SYN',
+  ]);
+  wsDetail.addRow([
+    4,
+    '03.05.05',
+    '3',
+    'Synthetic Vendor Gamma',
+    'SYN-PL-030',
+    'PKG-03',
+    '001',
+    'Pressure Transmitter - Replacement for shortage',
+    '10SYN30CP003',
+    'W1-A2',
+    'D',
+    'Pcs',
+    2,
+    2,
+    0,
+    'Closed',
+    '',
+    '',
+    '',
     '',
     '',
     0,
@@ -790,91 +896,68 @@ async function buildSyntheticDemoWorkbookBuffer(): Promise<Buffer> {
   return Buffer.from(await wb.xlsx.writeBuffer());
 }
 
-interface PdfTargetIndexEntry {
-  docType: LegacyPdfDocType;
-  docNo: string;
-  docNoNorm: string;
-  recordId: string;
-  sheetType: ImportSheetType;
-  label: string;
-}
-
-function stripPdfStem(filename: string): string {
-  const base = basename(filename.replace(/\\/g, '/').trim());
-  return base.replace(/\.pdf$/i, '').trim();
-}
-
-function matchSinglePdfFile(
-  filename: string,
-  fileSizeBytes: number,
-  index: readonly PdfTargetIndexEntry[],
-): LegacyPdfMatchCandidate {
-  const stem = stripPdfStem(filename);
-  const stemNorm = normalizeCode(stem);
-  const stemTokens = stem
-    .split(/[\s_,;()[\]]+/)
-    .map((t) => normalizeCode(t))
-    .filter((t) => t.length >= 4);
-
-  let best: { entry: PdfTargetIndexEntry; confidence: number } | null = null;
-
-  for (const entry of index) {
-    if (!entry.docNoNorm || entry.docNoNorm.length < 3) continue;
-    let conf = 0;
-    if (stemNorm === entry.docNoNorm || stemTokens.includes(entry.docNoNorm)) {
-      conf = 100;
-    } else if (
-      entry.docNoNorm.length >= 5 &&
-      (stemNorm.includes(entry.docNoNorm) || entry.docNoNorm.includes(stemNorm))
-    ) {
-      conf = stemNorm.length >= 5 ? 85 : 0;
-    } else if (
-      entry.docNoNorm.length >= 6 &&
-      stemTokens.some((tok) => tok.includes(entry.docNoNorm) || entry.docNoNorm.includes(tok))
-    ) {
-      conf = 70;
-    }
-
-    if (
-      conf > 0 &&
-      (!best ||
-        conf > best.confidence ||
-        (conf === best.confidence && entry.docNoNorm.length > best.entry.docNoNorm.length))
-    ) {
-      best = { entry, confidence: conf };
-      if (conf === 100) break;
-    }
-  }
-
-  if (!best) {
-    return {
-      filename: basename(filename.replace(/\\/g, '/').trim()),
-      file_size_bytes: fileSizeBytes,
-      matched_doc_type: 'unknown',
-      matched_doc_no: null,
-      matched_record_id: null,
-      matched_sheet_type: null,
-      matched_label: null,
-      confidence: 0,
-      status: 'unmatched',
-    };
-  }
-
-  return {
-    filename: basename(filename.replace(/\\/g, '/').trim()),
-    file_size_bytes: fileSizeBytes,
-    matched_doc_type: best.entry.docType,
-    matched_doc_no: best.entry.docNo,
-    matched_record_id: best.entry.recordId,
-    matched_sheet_type: best.entry.sheetType,
-    matched_label: best.entry.label,
-    confidence: best.confidence,
-    status: 'matched',
-  };
-}
-
 export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDeps): void {
   const { db, guards } = deps;
+
+  type CachedIssueCodeSummary = {
+    rule_code: string;
+    severity: string;
+    open_count: number;
+    total_count: number;
+  };
+  const CACHE_TTL_MS = 60_000;
+  const RECORD_COUNT_TTL_MS = 30_000;
+  const batchIssueAggCache = new Map<
+    string,
+    { expiresAt: number; issueCodes: CachedIssueCodeSummary[] }
+  >();
+  const stagingCountCache = new Map<string, { expiresAt: number; count: number }>();
+  const recordCountCache = new Map<string, { expiresAt: number; count: number }>();
+
+  function putBoundedCache<V>(map: Map<string, V>, key: string, val: V, maxEntries: number): void {
+    if (map.size >= maxEntries) {
+      const firstKey = map.keys().next().value;
+      if (firstKey !== undefined) map.delete(firstKey);
+    }
+    map.set(key, val);
+  }
+
+  function invalidateProjectRecordCounts(projectId: string): void {
+    const prefix = `${projectId}|`;
+    for (const k of recordCountCache.keys()) {
+      if (k.startsWith(prefix)) recordCountCache.delete(k);
+    }
+  }
+
+  function invalidateBatchCaches(batchId: string): void {
+    const prefix = `${batchId}|`;
+    for (const k of batchIssueAggCache.keys()) {
+      if (k.startsWith(prefix)) batchIssueAggCache.delete(k);
+    }
+    for (const k of stagingCountCache.keys()) {
+      if (k.startsWith(prefix)) stagingCountCache.delete(k);
+    }
+  }
+
+  async function resolveRecordCount(
+    projectId: string,
+    sheet: ImportSheetType,
+    searchKeyRaw: string | undefined,
+    queryCountFn: () => Promise<number>,
+  ): Promise<number> {
+    const cacheKey = `${projectId}|${sheet}|${searchKeyRaw?.trim() ?? ''}`;
+    const nowMs = Date.now();
+    const cached = recordCountCache.get(cacheKey);
+    if (cached && cached.expiresAt > nowMs) return cached.count;
+    const count = await queryCountFn();
+    putBoundedCache(
+      recordCountCache,
+      cacheKey,
+      { expiresAt: nowMs + RECORD_COUNT_TTL_MS, count },
+      200,
+    );
+    return count;
+  }
 
   void app.register(async (scope) => {
     // Scoped binary & multipart parsers (zero effect on Phase 1 JSON routes)
@@ -910,10 +993,12 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
     const commitGuard = [guards.requireProjectAccess({ permission: 'legacy_import.commit' })];
     const viewGuard = [guards.requireProjectAccess({ permission: 'operational.view' })];
     const exportGuard = [guards.requireProjectAccess({ permission: 'export.excel_and_forms' })];
+    const ownerProjectGuard = [guards.requireOwner(), guards.requireProjectAccess()];
 
     // 1. List project mapping profiles & entity aliases
     scope.get('/api/v1/imports/profiles', { preHandler: stageGuard }, async (request, reply) => {
       const projCtx = getProjectContext(request);
+      await ensureDefaultImportConfig(db.orm, projCtx.project.id, null);
       const [profiles, aliases] = await Promise.all([
         db.orm
           .select()
@@ -1311,6 +1396,8 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
             customFields: draft.custom_fields,
             errorCount: draft.error_count,
             warningCount: draft.warning_count,
+            openErrorCount: draft.error_count,
+            openWarningCount: draft.warning_count,
             infoCount: draft.info_count,
             createdAt: now,
             updatedAt: now,
@@ -1604,7 +1691,12 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
         }
 
         const [batch] = await db.orm
-          .select({ id: importBatches.id })
+          .select({
+            id: importBatches.id,
+            totalRows: importBatches.totalRows,
+            summaryJson: importBatches.summaryJson,
+            updatedAt: importBatches.updatedAt,
+          })
           .from(importBatches)
           .where(
             and(eq(importBatches.id, batchId), eq(importBatches.projectId, projCtx.project.id)),
@@ -1617,7 +1709,9 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
         const query = request.query as {
           sheet?: string;
           severity?: string;
+          issueCode?: string;
           status?: string;
+          search?: string;
           page?: string;
           page_size?: string;
         };
@@ -1628,38 +1722,170 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           Math.max(1, Number.parseInt(query.page_size ?? '50', 10) || 50),
         );
         const offset = (page - 1) * pageSize;
+        const allowFinancials = canViewFinancials(projCtx.role, projCtx.permissionOverrides);
 
         const conditions = [
           eq(importStagingRows.batchId, batchId),
           eq(importStagingRows.projectId, projCtx.project.id),
         ];
+        const issueCodeConditions = [
+          eq(importIssues.batchId, batchId),
+          eq(importIssues.projectId, projCtx.project.id),
+        ];
 
-        if (query.sheet && ImportSheetTypeSchema.safeParse(query.sheet).success) {
-          conditions.push(eq(importStagingRows.sheetType, query.sheet));
+        const validSheet =
+          query.sheet && ImportSheetTypeSchema.safeParse(query.sheet).success
+            ? (query.sheet as ImportSheetType)
+            : undefined;
+        if (validSheet) {
+          conditions.push(eq(importStagingRows.sheetType, validSheet));
+          issueCodeConditions.push(eq(importIssues.sheetType, validSheet));
         }
         if (query.status) {
           conditions.push(eq(importStagingRows.status, query.status));
         }
         if (query.severity === 'error') {
-          conditions.push(sql`${importStagingRows.errorCount} > 0`);
+          conditions.push(sql`${importStagingRows.openErrorCount} > 0`);
         } else if (query.severity === 'warning') {
-          conditions.push(sql`${importStagingRows.warningCount} > 0`);
+          conditions.push(sql`${importStagingRows.openWarningCount} > 0`);
         } else if (query.severity === 'info_normalized') {
           conditions.push(sql`${importStagingRows.infoCount} > 0`);
         }
+        const trimmedIssueCode = query.issueCode?.trim();
+        if (trimmedIssueCode) {
+          conditions.push(
+            sql`EXISTS (SELECT 1 FROM import_issues ii WHERE ii.staging_row_id = ${importStagingRows.id} AND ii.batch_id = ${batchId} AND ii.rule_code = ${trimmedIssueCode})`,
+          );
+        }
+        const trimmedSearch = query.search?.trim();
+        if (trimmedSearch) {
+          const normalizedSearch = toLatinDigits(normalizeLetters(trimmedSearch));
+          const escapedSearch = normalizedSearch.replace(/[\\%_]/g, (m) => `\\${m}`);
+          const likePattern = `%${escapedSearch}%`;
+          const n = importStagingRows.normalizedJson;
+          conditions.push(
+            sql`(
+              CAST(${importStagingRows.sourceRowNo} AS text) ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'packing_list_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'package_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'item_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'tag_kks', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'release_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'arrival_notice_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'waybill_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'description', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'description_en', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'description_fa', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'supplier_name', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'request_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'shipment_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'opi_no', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'miv_no_raw', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${n}->>'smr_no_raw', '') ILIKE ${likePattern} ESCAPE '\\'
+              OR COALESCE(${importStagingRows.customFields}->>'شماره REP', '') ILIKE ${likePattern} ESCAPE '\\'
+              ${
+                allowFinancials
+                  ? sql`OR COALESCE(${n}->>'remarks', '') ILIKE ${likePattern} ESCAPE '\\'`
+                  : sql`OR (${importStagingRows.sheetType} <> 'freight_liquidity' AND COALESCE(${n}->>'remarks', '') ILIKE ${likePattern} ESCAPE '\\')`
+              }
+            )`,
+          );
+        }
 
-        const [countRow] = await db.orm
-          .select({ count: sql<number>`count(*)::int` })
-          .from(importStagingRows)
-          .where(and(...conditions));
+        const batchUpdatedMs = batch.updatedAt.getTime();
+        const nowMs = Date.now();
+        const aggCacheKey = `${batchId}|${batchUpdatedMs}|${validSheet ?? 'all'}`;
+        const cachedAgg = batchIssueAggCache.get(aggCacheKey);
+        const issueCodesPromise: Promise<CachedIssueCodeSummary[]> =
+          cachedAgg && cachedAgg.expiresAt > nowMs
+            ? Promise.resolve(cachedAgg.issueCodes)
+            : db.orm
+                .select({
+                  rule_code: importIssues.ruleCode,
+                  severity: importIssues.severity,
+                  open_count: sql<number>`COALESCE(SUM(CASE WHEN ${importIssues.resolution} = 'open' THEN 1 ELSE 0 END), 0)::int`,
+                  total_count: sql<number>`COUNT(*)::int`,
+                })
+                .from(importIssues)
+                .where(and(...issueCodeConditions))
+                .groupBy(importIssues.ruleCode, importIssues.severity)
+                .orderBy(
+                  sql`COALESCE(SUM(CASE WHEN ${importIssues.resolution} = 'open' THEN 1 ELSE 0 END), 0) DESC`,
+                  sql`COUNT(*) DESC`,
+                  asc(importIssues.ruleCode),
+                )
+                .then((aggRows) => {
+                  putBoundedCache(
+                    batchIssueAggCache,
+                    aggCacheKey,
+                    { expiresAt: nowMs + CACHE_TTL_MS, issueCodes: aggRows },
+                    200,
+                  );
+                  return aggRows;
+                });
 
-        const rows = await db.orm
-          .select()
-          .from(importStagingRows)
-          .where(and(...conditions))
-          .orderBy(asc(importStagingRows.sheetType), asc(importStagingRows.sourceRowNo))
-          .limit(pageSize)
-          .offset(offset);
+        const hasExtraRowFilters = Boolean(
+          query.status || query.severity || trimmedIssueCode || trimmedSearch,
+        );
+        const countCacheKey = `${batchId}|${batchUpdatedMs}|${validSheet ?? 'all'}|${query.status ?? ''}|${query.severity ?? ''}|${trimmedIssueCode ?? ''}|${trimmedSearch ?? ''}`;
+        let countPromise: Promise<number>;
+        if (!validSheet && !hasExtraRowFilters) {
+          countPromise = Promise.resolve(batch.totalRows);
+        } else if (validSheet && !hasExtraRowFilters) {
+          const sheetSum = batch.summaryJson?.sheets?.find((s) => s.sheet_type === validSheet);
+          countPromise =
+            sheetSum !== undefined
+              ? Promise.resolve(sheetSum.total_rows)
+              : db.orm
+                  .select({ count: sql<number>`count(*)::int` })
+                  .from(importStagingRows)
+                  .where(and(...conditions))
+                  .then((r) => r[0]?.count ?? 0);
+        } else {
+          const cachedCount = stagingCountCache.get(countCacheKey);
+          countPromise =
+            cachedCount && cachedCount.expiresAt > nowMs
+              ? Promise.resolve(cachedCount.count)
+              : db.orm
+                  .select({ count: sql<number>`count(*)::int` })
+                  .from(importStagingRows)
+                  .where(and(...conditions))
+                  .then((r) => {
+                    const c = r[0]?.count ?? 0;
+                    putBoundedCache(
+                      stagingCountCache,
+                      countCacheKey,
+                      { expiresAt: nowMs + CACHE_TTL_MS, count: c },
+                      500,
+                    );
+                    return c;
+                  });
+        }
+
+        const [totalRowsCount, rows, issueCodeAggRows] = await Promise.all([
+          countPromise,
+          db.orm
+            .select()
+            .from(importStagingRows)
+            .where(and(...conditions))
+            .orderBy(asc(importStagingRows.id))
+            .limit(pageSize)
+            .offset(offset),
+          issueCodesPromise,
+        ]);
+
+        let matchingOpenWarnings = 0;
+        let matchingOpenErrors = 0;
+        const sevFilter =
+          query.severity && ['error', 'warning', 'info_normalized'].includes(query.severity)
+            ? query.severity
+            : null;
+        for (const ic of issueCodeAggRows) {
+          if (trimmedIssueCode && ic.rule_code !== trimmedIssueCode) continue;
+          if (sevFilter && ic.severity !== sevFilter) continue;
+          if (ic.severity === 'warning') matchingOpenWarnings += ic.open_count;
+          else if (ic.severity === 'error') matchingOpenErrors += ic.open_count;
+        }
 
         const rowIds = rows.map((r) => r.id);
         const issueRows =
@@ -1671,7 +1897,6 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 .orderBy(asc(importIssues.createdAt))
             : [];
 
-        const allowFinancials = canViewFinancials(projCtx.role, projCtx.permissionOverrides);
         const issuesByRow = new Map<string, ReturnType<typeof serializeIssue>[]>();
         for (const iss of issueRows) {
           const list = issuesByRow.get(iss.stagingRowId);
@@ -1683,8 +1908,11 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
         return reply.status(200).send({
           page,
           page_size: pageSize,
-          total: countRow?.count ?? 0,
+          total: totalRowsCount,
           financials_redacted: !allowFinancials,
+          issue_codes: issueCodeAggRows,
+          matching_open_warnings: matchingOpenWarnings,
+          matching_open_errors: matchingOpenErrors,
           rows: rows.map((r) => ({
             id: r.id,
             project_id: r.projectId,
@@ -1777,12 +2005,20 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
         const input = parsed.data;
         const sheetType = stagingRow.sheetType as ImportSheetType;
         let nextNormalized = { ...stagingRow.normalizedJson };
+        const nextCustomFields = { ...stagingRow.customFields };
         let nextResolution: 'open' | 'accepted' | 'overridden' | 'skipped' = 'open';
         let overrideField: string | null = issue.overrideField;
         let overrideValue: string | null = issue.overrideValue;
 
         if (input.action === 'accept') {
           nextResolution = 'accepted';
+          if (
+            issue.ruleCode === 'DATE_IN_STATUS_COLUMN' &&
+            issue.suggestedValue &&
+            issue.columnKey
+          ) {
+            nextNormalized[issue.columnKey] = normalizeStatus(issue.suggestedValue).value;
+          }
           // 1-click swap for swapped Iranian plate & waybill
           if (issue.ruleCode === 'SWAPPED_PLATE_WAYBILL' && issue.suggestedValue) {
             try {
@@ -1843,6 +2079,22 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
               return sendApiError(reply, 400, 'INVALID_OVERRIDE_VALUE', applied.message);
             }
             nextNormalized = applied.updated;
+            if (applied.multiDatesField) {
+              const existingMulti =
+                nextCustomFields._multi_dates && typeof nextCustomFields._multi_dates === 'object'
+                  ? { ...(nextCustomFields._multi_dates as Record<string, PreservedLegacyDate[]>) }
+                  : {};
+              if (applied.multiDatesField.dates && applied.multiDatesField.dates.length >= 2) {
+                existingMulti[applied.multiDatesField.field] = applied.multiDatesField.dates;
+              } else {
+                delete existingMulti[applied.multiDatesField.field];
+              }
+              if (Object.keys(existingMulti).length > 0) {
+                nextCustomFields._multi_dates = existingMulti;
+              } else {
+                delete nextCustomFields._multi_dates;
+              }
+            }
           }
           nextResolution = 'overridden';
           overrideField = targetField;
@@ -1894,34 +2146,30 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
             .update(importStagingRows)
             .set({
               normalizedJson: nextNormalized,
+              customFields: nextCustomFields,
               status: nextRowStatus,
               errorCount: openErrors,
               warningCount: openWarnings,
+              openErrorCount: openErrors,
+              openWarningCount: openWarnings,
               infoCount: openInfo,
               updatedAt: now,
             })
             .where(eq(importStagingRows.id, stagingRow.id))
             .returning();
 
-          const allRows = await tx
+          const [batchTotals] = await tx
             .select({
-              status: importStagingRows.status,
-              errorCount: importStagingRows.errorCount,
-              warningCount: importStagingRows.warningCount,
-              infoCount: importStagingRows.infoCount,
+              err: sql<number>`COALESCE(SUM(CASE WHEN ${importStagingRows.status} <> 'skipped' THEN ${importStagingRows.errorCount} ELSE 0 END), 0)::int`,
+              warn: sql<number>`COALESCE(SUM(CASE WHEN ${importStagingRows.status} <> 'skipped' THEN ${importStagingRows.warningCount} ELSE 0 END), 0)::int`,
+              info: sql<number>`COALESCE(SUM(CASE WHEN ${importStagingRows.status} <> 'skipped' THEN ${importStagingRows.infoCount} ELSE 0 END), 0)::int`,
             })
             .from(importStagingRows)
             .where(eq(importStagingRows.batchId, batchId));
 
-          let batchErrors = 0;
-          let batchWarnings = 0;
-          let batchInfo = 0;
-          for (const ar of allRows) {
-            if (ar.status === 'skipped') continue;
-            batchErrors += ar.errorCount;
-            batchWarnings += ar.warningCount;
-            batchInfo += ar.infoCount;
-          }
+          const batchErrors = batchTotals?.err ?? 0;
+          const batchWarnings = batchTotals?.warn ?? 0;
+          const batchInfo = batchTotals?.info ?? 0;
           const nextBatchStatus = batchErrors === 0 && batchWarnings === 0 ? 'reviewed' : 'staged';
 
           const [updatedBatch] = await tx
@@ -1939,6 +2187,7 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           return { updatedIssue, updatedRow, updatedBatch };
         });
 
+        invalidateBatchCaches(batchId);
         const allowFinancials = canViewFinancials(projCtx.role, projCtx.permissionOverrides);
         return reply.status(200).send({
           issue: updated.updatedIssue
@@ -1946,6 +2195,275 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
             : null,
           row_status: updated.updatedRow?.status ?? null,
           batch: updated.updatedBatch ? serializeBatch(updated.updatedBatch) : null,
+        });
+      },
+    );
+
+    // 7b. Set-based bulk resolve for filtered open issues (safe & fast on 25K+ row batches)
+    scope.post(
+      '/api/v1/imports/batches/:batchId/issues/bulk-resolve',
+      { preHandler: stageGuard },
+      async (request, reply) => {
+        const auth = getAuthContext(request);
+        const projCtx = getProjectContext(request);
+        const { batchId } = request.params as { batchId: string };
+        if (!UuidSchema.safeParse(batchId).success) {
+          return sendApiError(reply, 400, 'INVALID_BATCH_ID', 'شناسه دسته نامعتبر است.');
+        }
+
+        const parsed = ImportBulkResolveInputSchema.safeParse(request.body);
+        if (!parsed.success) {
+          return sendApiError(
+            reply,
+            400,
+            'VALIDATION_ERROR',
+            'ورودی بررسی گروهی نامعتبر است.',
+            parsed.error.flatten(),
+          );
+        }
+
+        const input = parsed.data;
+        if (input.action === 'accept' && input.severity === 'error') {
+          return sendApiError(
+            reply,
+            400,
+            'CANNOT_BULK_ACCEPT_ERRORS',
+            'خطاهای مسدودکننده را نمی‌توان گروهی تأیید کرد؛ آن‌ها را اصلاح کنید یا ردیف‌ها را رد نمایید.',
+          );
+        }
+
+        const [batch] = await db.orm
+          .select()
+          .from(importBatches)
+          .where(
+            and(eq(importBatches.id, batchId), eq(importBatches.projectId, projCtx.project.id)),
+          )
+          .limit(1);
+        if (!batch) {
+          return sendApiError(reply, 404, 'BATCH_NOT_FOUND', 'دسته واردسازی یافت نشد.');
+        }
+        if (batch.status === 'committed') {
+          return sendApiError(
+            reply,
+            409,
+            'BATCH_ALREADY_COMMITTED',
+            'این دسته قبلاً ثبت نهایی شده و قابل ویرایش نیست.',
+          );
+        }
+
+        const issueConds = [
+          eq(importIssues.projectId, projCtx.project.id),
+          eq(importIssues.batchId, batchId),
+          eq(importIssues.resolution, 'open'),
+        ];
+        if (input.sheet) {
+          issueConds.push(eq(importIssues.sheetType, input.sheet));
+        }
+        if (input.issueCode) {
+          issueConds.push(eq(importIssues.ruleCode, input.issueCode));
+        }
+        if (input.action === 'accept') {
+          issueConds.push(eq(importIssues.severity, input.severity ?? 'warning'));
+        } else {
+          issueConds.push(
+            input.severity
+              ? eq(importIssues.severity, input.severity)
+              : inArray(importIssues.severity, ['warning', 'error']),
+          );
+        }
+
+        const now = new Date();
+        const nextResolution = input.action === 'accept' ? 'accepted' : 'skipped';
+
+        const result = await db.orm.transaction(async (tx) => {
+          if (input.action === 'accept') {
+            const autoFixIssues = await tx
+              .select({
+                stagingRowId: importIssues.stagingRowId,
+                ruleCode: importIssues.ruleCode,
+                columnKey: importIssues.columnKey,
+                suggestedValue: importIssues.suggestedValue,
+              })
+              .from(importIssues)
+              .where(
+                and(
+                  ...issueConds,
+                  inArray(importIssues.ruleCode, [
+                    'SWAPPED_PLATE_WAYBILL',
+                    'DATE_IN_STATUS_COLUMN',
+                  ]),
+                  sql`${importIssues.suggestedValue} IS NOT NULL`,
+                ),
+              );
+
+            if (autoFixIssues.length > 0) {
+              const fixesByRow = new Map<string, typeof autoFixIssues>();
+              for (const iss of autoFixIssues) {
+                const list = fixesByRow.get(iss.stagingRowId) ?? [];
+                list.push(iss);
+                fixesByRow.set(iss.stagingRowId, list);
+              }
+              const rowIdsToFix = Array.from(fixesByRow.keys());
+              for (let i = 0; i < rowIdsToFix.length; i += INSERT_CHUNK_SIZE) {
+                const chunkIds = rowIdsToFix.slice(i, i + INSERT_CHUNK_SIZE);
+                const targetRows = await tx
+                  .select({
+                    id: importStagingRows.id,
+                    normalizedJson: importStagingRows.normalizedJson,
+                  })
+                  .from(importStagingRows)
+                  .where(inArray(importStagingRows.id, chunkIds));
+
+                for (const sr of targetRows) {
+                  const rowFixes = fixesByRow.get(sr.id) ?? [];
+                  const nextNormalized = { ...sr.normalizedJson };
+                  let mutated = false;
+                  for (const iss of rowFixes) {
+                    if (
+                      iss.ruleCode === 'DATE_IN_STATUS_COLUMN' &&
+                      iss.suggestedValue &&
+                      iss.columnKey
+                    ) {
+                      nextNormalized[iss.columnKey] = normalizeStatus(iss.suggestedValue).value;
+                      mutated = true;
+                    } else if (iss.ruleCode === 'SWAPPED_PLATE_WAYBILL' && iss.suggestedValue) {
+                      try {
+                        const pair = JSON.parse(iss.suggestedValue) as {
+                          waybill_no?: string | null;
+                          vehicle_plate?: string | null;
+                        };
+                        nextNormalized.waybill_no = pair.waybill_no ?? null;
+                        nextNormalized.vehicle_plate = pair.vehicle_plate ?? null;
+                        mutated = true;
+                      } catch {
+                        // ignore malformed suggestion
+                      }
+                    }
+                  }
+                  if (mutated) {
+                    await tx
+                      .update(importStagingRows)
+                      .set({ normalizedJson: nextNormalized, updatedAt: now })
+                      .where(eq(importStagingRows.id, sr.id));
+                  }
+                }
+              }
+            }
+          }
+
+          const updatedIssues = await tx
+            .update(importIssues)
+            .set({
+              resolution: nextResolution,
+              resolutionNote: input.note ?? null,
+              resolvedBy: auth.user.id,
+              resolvedAt: now,
+            })
+            .where(and(...issueConds))
+            .returning({ id: importIssues.id, stagingRowId: importIssues.stagingRowId });
+
+          const affectedRowIds = Array.from(new Set(updatedIssues.map((u) => u.stagingRowId)));
+          for (let i = 0; i < affectedRowIds.length; i += 200) {
+            const chunkIds = affectedRowIds.slice(i, i + 200);
+            const idList = sql.join(
+              chunkIds.map((id) => sql`${id}`),
+              sql`, `,
+            );
+            await tx.execute(sql`
+              UPDATE import_staging_rows
+              SET
+                error_count = agg.err_cnt,
+                warning_count = agg.warn_cnt,
+                open_error_count = agg.err_cnt,
+                open_warning_count = agg.warn_cnt,
+                info_count = agg.info_cnt,
+                status = CASE
+                  WHEN agg.skip_cnt > 0 THEN 'skipped'
+                  WHEN agg.err_cnt > 0 THEN 'error'
+                  WHEN agg.warn_cnt > 0 THEN 'warning'
+                  ELSE 'valid'
+                END,
+                updated_at = ${now.toISOString()}::timestamptz
+              FROM (
+                SELECT
+                  staging_row_id,
+                  COALESCE(SUM(CASE WHEN resolution = 'skipped' THEN 1 ELSE 0 END), 0)::int AS skip_cnt,
+                  COALESCE(SUM(CASE WHEN resolution = 'open' AND severity = 'error' THEN 1 ELSE 0 END), 0)::int AS err_cnt,
+                  COALESCE(SUM(CASE WHEN resolution = 'open' AND severity = 'warning' THEN 1 ELSE 0 END), 0)::int AS warn_cnt,
+                  COALESCE(SUM(CASE WHEN resolution = 'open' AND severity = 'info_normalized' THEN 1 ELSE 0 END), 0)::int AS info_cnt
+                FROM import_issues
+                WHERE staging_row_id IN (${idList})
+                GROUP BY staging_row_id
+              ) AS agg
+              WHERE import_staging_rows.id = agg.staging_row_id
+            `);
+          }
+
+          const [batchTotals] = await tx
+            .select({
+              err: sql<number>`COALESCE(SUM(CASE WHEN ${importStagingRows.status} <> 'skipped' THEN ${importStagingRows.errorCount} ELSE 0 END), 0)::int`,
+              warn: sql<number>`COALESCE(SUM(CASE WHEN ${importStagingRows.status} <> 'skipped' THEN ${importStagingRows.warningCount} ELSE 0 END), 0)::int`,
+              info: sql<number>`COALESCE(SUM(CASE WHEN ${importStagingRows.status} <> 'skipped' THEN ${importStagingRows.infoCount} ELSE 0 END), 0)::int`,
+            })
+            .from(importStagingRows)
+            .where(eq(importStagingRows.batchId, batchId));
+
+          const batchErrors = batchTotals?.err ?? 0;
+          const batchWarnings = batchTotals?.warn ?? 0;
+          const batchInfo = batchTotals?.info ?? 0;
+          const nextBatchStatus = batchErrors === 0 && batchWarnings === 0 ? 'reviewed' : 'staged';
+
+          const [updatedBatch] = await tx
+            .update(importBatches)
+            .set({
+              errorCount: batchErrors,
+              warningCount: batchWarnings,
+              infoCount: batchInfo,
+              status: nextBatchStatus,
+              updatedAt: now,
+            })
+            .where(eq(importBatches.id, batchId))
+            .returning();
+
+          if (updatedIssues.length > 0) {
+            await tx.insert(auditLog).values({
+              id: uuidv7(),
+              actorId: auth.user.id,
+              deviceId: auth.session.deviceId,
+              projectId: projCtx.project.id,
+              entityType: 'import_batch',
+              entityId: batchId,
+              action: 'legacy_import_issues_bulk_resolved',
+              beforeJson: {
+                error_count: batch.errorCount,
+                warning_count: batch.warningCount,
+              },
+              afterJson: {
+                action: input.action,
+                sheet: input.sheet ?? null,
+                severity: input.severity ?? null,
+                issue_code: input.issueCode ?? null,
+                resolved_count: updatedIssues.length,
+                affected_rows: affectedRowIds.length,
+                error_count: batchErrors,
+                warning_count: batchWarnings,
+              },
+              createdAt: now,
+            });
+          }
+
+          return {
+            resolvedCount: updatedIssues.length,
+            affectedRows: affectedRowIds.length,
+            updatedBatch,
+          };
+        });
+
+        invalidateBatchCaches(batchId);
+        return reply.status(200).send({
+          resolved_count: result.resolvedCount,
+          affected_rows: result.affectedRows,
+          batch: result.updatedBatch ? serializeBatch(result.updatedBatch) : null,
         });
       },
     );
@@ -2037,18 +2555,50 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
         let skippedCount = 0;
 
         await db.orm.transaction(async (tx) => {
+          const projectId = projCtx.project.id;
+          const rowsBySheet: Record<ImportSheetType, typeof stagingRows> = {
+            in_transit: [],
+            general: [],
+            detail: [],
+            freight_liquidity: [],
+          };
+
           for (const row of stagingRows) {
             const sheetType = row.sheetType as ImportSheetType;
             if (row.status === 'skipped') {
               counts[sheetType].skipped += 1;
               skippedCount += 1;
-              continue;
+            } else {
+              rowsBySheet[sheetType].push(row);
+            }
+          }
+
+          // 1. In-Transit batch upsert
+          if (rowsBySheet.in_transit.length > 0) {
+            const hashes = Array.from(new Set(rowsBySheet.in_transit.map((r) => r.rowHash)));
+            const existingByHash = new Map<string, typeof inTransitRecords.$inferSelect>();
+            for (const hashChunk of chunkArray(hashes, LOOKUP_HASH_CHUNK)) {
+              const found = await tx
+                .select()
+                .from(inTransitRecords)
+                .where(
+                  and(
+                    eq(inTransitRecords.projectId, projectId),
+                    inArray(inTransitRecords.legacyRowHash, hashChunk),
+                  ),
+                );
+              for (const rec of found) {
+                existingByHash.set(rec.legacyRowHash, rec);
+              }
             }
 
-            const n = row.normalizedJson;
-            const custom = row.customFields;
+            const toInsert: Array<typeof inTransitRecords.$inferInsert> = [];
+            const pendingByHash = new Map<string, typeof inTransitRecords.$inferInsert>();
+            const toUpdate: Array<{ id: string; set: Record<string, unknown> }> = [];
 
-            if (sheetType === 'in_transit') {
+            for (const row of rowsBySheet.in_transit) {
+              const n = row.normalizedJson;
+              const custom = row.customFields;
               const payload = {
                 sourceRowNo: row.sourceRowNo,
                 releaseNo: strOrNull(n.release_no),
@@ -2073,28 +2623,27 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 customFields: custom,
               };
 
-              const [existing] = await tx
-                .select()
-                .from(inTransitRecords)
-                .where(
-                  and(
-                    eq(inTransitRecords.projectId, projCtx.project.id),
-                    eq(inTransitRecords.legacyRowHash, row.rowHash),
-                  ),
-                )
-                .limit(1);
+              const pending = pendingByHash.get(row.rowHash);
+              if (pending) {
+                Object.assign(pending, payload);
+                counts.in_transit.updated += 1;
+                continue;
+              }
 
+              const existing = existingByHash.get(row.rowHash);
               if (!existing) {
-                await tx.insert(inTransitRecords).values({
+                const insertRec: typeof inTransitRecords.$inferInsert = {
                   id: uuidv7(),
-                  projectId: projCtx.project.id,
+                  projectId,
                   ...payload,
                   legacyRowHash: row.rowHash,
                   lastImportBatchId: batchId,
                   createdBy: auth.user.id,
                   createdAt: now,
                   updatedAt: now,
-                });
+                };
+                toInsert.push(insertRec);
+                pendingByHash.set(row.rowHash, insertRec);
                 counts.in_transit.inserted += 1;
               } else {
                 const currentComparable = {
@@ -2136,14 +2685,50 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 if (isJsonRecordEqual(currentComparable, nextComparable)) {
                   counts.in_transit.unchanged += 1;
                 } else {
-                  await tx
-                    .update(inTransitRecords)
-                    .set({ ...payload, lastImportBatchId: batchId, updatedAt: now })
-                    .where(eq(inTransitRecords.id, existing.id));
+                  toUpdate.push({
+                    id: existing.id,
+                    set: { ...payload, lastImportBatchId: batchId, updatedAt: now },
+                  });
+                  Object.assign(existing, payload);
                   counts.in_transit.updated += 1;
                 }
               }
-            } else if (sheetType === 'general') {
+            }
+
+            for (const chunk of chunkArray(toInsert, OTHER_INSERT_CHUNK)) {
+              await tx.insert(inTransitRecords).values(chunk);
+            }
+            for (const upd of toUpdate) {
+              await tx.update(inTransitRecords).set(upd.set).where(eq(inTransitRecords.id, upd.id));
+            }
+          }
+
+          // 2. General Arrivals batch upsert
+          if (rowsBySheet.general.length > 0) {
+            const hashes = Array.from(new Set(rowsBySheet.general.map((r) => r.rowHash)));
+            const existingByHash = new Map<string, typeof generalArrivals.$inferSelect>();
+            for (const hashChunk of chunkArray(hashes, LOOKUP_HASH_CHUNK)) {
+              const found = await tx
+                .select()
+                .from(generalArrivals)
+                .where(
+                  and(
+                    eq(generalArrivals.projectId, projectId),
+                    inArray(generalArrivals.legacyRowHash, hashChunk),
+                  ),
+                );
+              for (const rec of found) {
+                existingByHash.set(rec.legacyRowHash, rec);
+              }
+            }
+
+            const toInsert: Array<typeof generalArrivals.$inferInsert> = [];
+            const pendingByHash = new Map<string, typeof generalArrivals.$inferInsert>();
+            const toUpdate: Array<{ id: string; set: Record<string, unknown> }> = [];
+
+            for (const row of rowsBySheet.general) {
+              const n = row.normalizedJson;
+              const custom = row.customFields;
               const payload = {
                 sourceRowNo: row.sourceRowNo,
                 arrivalDate: dateOrNull(n.arrival_date),
@@ -2169,28 +2754,27 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 customFields: custom,
               };
 
-              const [existing] = await tx
-                .select()
-                .from(generalArrivals)
-                .where(
-                  and(
-                    eq(generalArrivals.projectId, projCtx.project.id),
-                    eq(generalArrivals.legacyRowHash, row.rowHash),
-                  ),
-                )
-                .limit(1);
+              const pending = pendingByHash.get(row.rowHash);
+              if (pending) {
+                Object.assign(pending, payload);
+                counts.general.updated += 1;
+                continue;
+              }
 
+              const existing = existingByHash.get(row.rowHash);
               if (!existing) {
-                await tx.insert(generalArrivals).values({
+                const insertRec: typeof generalArrivals.$inferInsert = {
                   id: uuidv7(),
-                  projectId: projCtx.project.id,
+                  projectId,
                   ...payload,
                   legacyRowHash: row.rowHash,
                   lastImportBatchId: batchId,
                   createdBy: auth.user.id,
                   createdAt: now,
                   updatedAt: now,
-                });
+                };
+                toInsert.push(insertRec);
+                pendingByHash.set(row.rowHash, insertRec);
                 counts.general.inserted += 1;
               } else {
                 const { sourceRowNo: _s, ...nextComparable } = payload;
@@ -2220,14 +2804,50 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 if (isJsonRecordEqual(currentComparable, nextComparable)) {
                   counts.general.unchanged += 1;
                 } else {
-                  await tx
-                    .update(generalArrivals)
-                    .set({ ...payload, lastImportBatchId: batchId, updatedAt: now })
-                    .where(eq(generalArrivals.id, existing.id));
+                  toUpdate.push({
+                    id: existing.id,
+                    set: { ...payload, lastImportBatchId: batchId, updatedAt: now },
+                  });
+                  Object.assign(existing, payload);
                   counts.general.updated += 1;
                 }
               }
-            } else if (sheetType === 'freight_liquidity') {
+            }
+
+            for (const chunk of chunkArray(toInsert, OTHER_INSERT_CHUNK)) {
+              await tx.insert(generalArrivals).values(chunk);
+            }
+            for (const upd of toUpdate) {
+              await tx.update(generalArrivals).set(upd.set).where(eq(generalArrivals.id, upd.id));
+            }
+          }
+
+          // 3. Freight Liquidity batch upsert
+          if (rowsBySheet.freight_liquidity.length > 0) {
+            const hashes = Array.from(new Set(rowsBySheet.freight_liquidity.map((r) => r.rowHash)));
+            const existingByHash = new Map<string, typeof freightLiquidityRecords.$inferSelect>();
+            for (const hashChunk of chunkArray(hashes, LOOKUP_HASH_CHUNK)) {
+              const found = await tx
+                .select()
+                .from(freightLiquidityRecords)
+                .where(
+                  and(
+                    eq(freightLiquidityRecords.projectId, projectId),
+                    inArray(freightLiquidityRecords.legacyRowHash, hashChunk),
+                  ),
+                );
+              for (const rec of found) {
+                existingByHash.set(rec.legacyRowHash, rec);
+              }
+            }
+
+            const toInsert: Array<typeof freightLiquidityRecords.$inferInsert> = [];
+            const pendingByHash = new Map<string, typeof freightLiquidityRecords.$inferInsert>();
+            const toUpdate: Array<{ id: string; set: Record<string, unknown> }> = [];
+
+            for (const row of rowsBySheet.freight_liquidity) {
+              const n = row.normalizedJson;
+              const custom = row.customFields;
               const payload = {
                 sourceRowNo: row.sourceRowNo,
                 requestNo: strOrNull(n.request_no),
@@ -2244,28 +2864,27 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 customFields: custom,
               };
 
-              const [existing] = await tx
-                .select()
-                .from(freightLiquidityRecords)
-                .where(
-                  and(
-                    eq(freightLiquidityRecords.projectId, projCtx.project.id),
-                    eq(freightLiquidityRecords.legacyRowHash, row.rowHash),
-                  ),
-                )
-                .limit(1);
+              const pending = pendingByHash.get(row.rowHash);
+              if (pending) {
+                Object.assign(pending, payload);
+                counts.freight_liquidity.updated += 1;
+                continue;
+              }
 
+              const existing = existingByHash.get(row.rowHash);
               if (!existing) {
-                await tx.insert(freightLiquidityRecords).values({
+                const insertRec: typeof freightLiquidityRecords.$inferInsert = {
                   id: uuidv7(),
-                  projectId: projCtx.project.id,
+                  projectId,
                   ...payload,
                   legacyRowHash: row.rowHash,
                   lastImportBatchId: batchId,
                   createdBy: auth.user.id,
                   createdAt: now,
                   updatedAt: now,
-                });
+                };
+                toInsert.push(insertRec);
+                pendingByHash.set(row.rowHash, insertRec);
                 counts.freight_liquidity.inserted += 1;
               } else {
                 const { sourceRowNo: _s, ...nextComparable } = payload;
@@ -2286,14 +2905,73 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 if (isJsonRecordEqual(currentComparable, nextComparable)) {
                   counts.freight_liquidity.unchanged += 1;
                 } else {
-                  await tx
-                    .update(freightLiquidityRecords)
-                    .set({ ...payload, lastImportBatchId: batchId, updatedAt: now })
-                    .where(eq(freightLiquidityRecords.id, existing.id));
+                  toUpdate.push({
+                    id: existing.id,
+                    set: { ...payload, lastImportBatchId: batchId, updatedAt: now },
+                  });
+                  Object.assign(existing, payload);
                   counts.freight_liquidity.updated += 1;
                 }
               }
-            } else if (sheetType === 'detail') {
+            }
+
+            for (const chunk of chunkArray(toInsert, OTHER_INSERT_CHUNK)) {
+              await tx.insert(freightLiquidityRecords).values(chunk);
+            }
+            for (const upd of toUpdate) {
+              await tx
+                .update(freightLiquidityRecords)
+                .set(upd.set)
+                .where(eq(freightLiquidityRecords.id, upd.id));
+            }
+          }
+
+          // 4. Detail Packing -> stock_lots batch upsert + stock_lot_legacy_mivs + append-only stock_moves
+          if (rowsBySheet.detail.length > 0) {
+            const hashes = Array.from(new Set(rowsBySheet.detail.map((r) => r.rowHash)));
+            const existingLotByHash = new Map<string, typeof stockLots.$inferSelect>();
+            for (const hashChunk of chunkArray(hashes, LOOKUP_HASH_CHUNK)) {
+              const found = await tx
+                .select()
+                .from(stockLots)
+                .where(
+                  and(
+                    eq(stockLots.projectId, projectId),
+                    inArray(stockLots.legacyRowHash, hashChunk),
+                  ),
+                );
+              for (const rec of found) {
+                existingLotByHash.set(rec.legacyRowHash, rec);
+              }
+            }
+
+            const lotsToInsert: Array<typeof stockLots.$inferInsert> = [];
+            const pendingLotByHash = new Map<string, typeof stockLots.$inferInsert>();
+            const lotsToUpdate: Array<{ id: string; set: Record<string, unknown> }> = [];
+            const existingLotIdSet = new Set<string>();
+            const detailPlans: Array<{
+              lotId: string;
+              sourceRowNo: number;
+              payload: {
+                arrivalNoticeNo: string | null;
+                packingListNo: string | null;
+                packageNo: string | null;
+                opiNo: string | null;
+                opiStatus: string | null;
+                qtyPackingList: string | null;
+                qtyReceived: string | null;
+                qtyDamaged: string | null;
+                qtyGcv: string | null;
+                qtyMiv: string | null;
+                qtySmr: string | null;
+                qtyBalance: string | null;
+              };
+              legacyMivs: ParsedLegacyMivEntry[];
+            }> = [];
+
+            for (const row of rowsBySheet.detail) {
+              const n = row.normalizedJson;
+              const custom = row.customFields;
               const rawStorageClass = strOrNull(n.storage_class);
               const validStorageClass =
                 rawStorageClass && ['A', 'B', 'C', 'D'].includes(rawStorageClass.toUpperCase())
@@ -2359,125 +3037,194 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 customFields: custom,
               };
 
-              const [existing] = await tx
-                .select()
-                .from(stockLots)
-                .where(
-                  and(
-                    eq(stockLots.projectId, projCtx.project.id),
-                    eq(stockLots.legacyRowHash, row.rowHash),
-                  ),
-                )
-                .limit(1);
-
-              let lotId: string;
-              if (!existing) {
-                lotId = uuidv7();
-                await tx.insert(stockLots).values({
-                  id: lotId,
-                  projectId: projCtx.project.id,
-                  ...payload,
-                  legacyRowHash: row.rowHash,
-                  lastImportBatchId: batchId,
-                  createdBy: auth.user.id,
-                  createdAt: now,
-                  updatedAt: now,
-                });
-                counts.detail.inserted += 1;
-              } else {
-                lotId = existing.id;
-                const { sourceRowNo: _s, ...nextComparable } = payload;
-                const currentComparable: Record<string, unknown> = {
-                  unitCode: existing.unitCode,
-                  systemName: existing.systemName,
-                  subsystemName: existing.subsystemName,
-                  locationCode: existing.locationCode,
-                  storageClass: existing.storageClass,
-                  supplierName: existing.supplierName,
-                  dispatchOrigin: existing.dispatchOrigin,
-                  contractNo: existing.contractNo,
-                  releaseNo: existing.releaseNo,
-                  arrivalNoticeNo: existing.arrivalNoticeNo,
-                  arrivalDate: existing.arrivalDate,
-                  packingListNo: existing.packingListNo,
-                  packingListNoNorm: existing.packingListNoNorm,
-                  packageNo: existing.packageNo,
-                  packageNoNorm: existing.packageNoNorm,
-                  itemNo: existing.itemNo,
-                  itemNoNorm: existing.itemNoNorm,
-                  tagKks: existing.tagKks,
-                  tagKksNorm: existing.tagKksNorm,
-                  materialCode: existing.materialCode,
-                  drawingNo: existing.drawingNo,
-                  descriptionEn: existing.descriptionEn,
-                  descriptionFa: existing.descriptionFa,
-                  technicalInfo: existing.technicalInfo,
-                  uom: existing.uom,
-                  qtyPackingList: existing.qtyPackingList,
-                  qtyReceived: existing.qtyReceived,
-                  qtyDamaged: existing.qtyDamaged,
-                  qtyGcv: existing.qtyGcv,
-                  qtyMiv: existing.qtyMiv,
-                  qtySmr: existing.qtySmr,
-                  qtyBalance: existing.qtyBalance,
-                  netWeightKg: existing.netWeightKg,
-                  grossWeightKg: existing.grossWeightKg,
-                  heatBatchNo: existing.heatBatchNo,
-                  expiryDate: existing.expiryDate,
-                  isSparePart: existing.isSparePart,
-                  opiStatus: existing.opiStatus,
-                  opiNo: existing.opiNo,
-                  opiDate: existing.opiDate,
-                  merStatus: existing.merStatus,
-                  merNo: existing.merNo,
-                  contractorName: existing.contractorName,
-                  gcvNo: existing.gcvNo,
-                  gcvDate: existing.gcvDate,
-                  mivNoRaw: existing.mivNoRaw,
-                  mivDateRaw: existing.mivDateRaw,
-                  smrNoRaw: existing.smrNoRaw,
-                  bmrNo: existing.bmrNo,
-                  balanceStatus: existing.balanceStatus,
-                  smrContractorStatus: existing.smrContractorStatus,
-                  smrOrgStatus: existing.smrOrgStatus,
-                  smrConditionGrade: existing.smrConditionGrade,
-                  remarks: existing.remarks,
-                  customFields: existing.customFields,
-                };
-                if (isJsonRecordEqual(currentComparable, nextComparable)) {
-                  counts.detail.unchanged += 1;
-                } else {
-                  await tx
-                    .update(stockLots)
-                    .set({ ...payload, lastImportBatchId: batchId, updatedAt: now })
-                    .where(eq(stockLots.id, existing.id));
-                  counts.detail.updated += 1;
-                }
-              }
-
-              // Upsert split multi-line MIV / SMR entries (idempotent on project/lot/type/seq)
               const legacyMivs = Array.isArray(n._legacy_mivs)
                 ? (n._legacy_mivs as ParsedLegacyMivEntry[])
                 : [];
 
-              for (const entry of legacyMivs) {
-                const [existingMiv] = await tx
-                  .select({ id: stockLotLegacyMivs.id })
-                  .from(stockLotLegacyMivs)
-                  .where(
-                    and(
-                      eq(stockLotLegacyMivs.projectId, projCtx.project.id),
-                      eq(stockLotLegacyMivs.lotId, lotId),
-                      eq(stockLotLegacyMivs.entryType, entry.entry_type),
-                      eq(stockLotLegacyMivs.seqNo, entry.seq_no),
-                    ),
-                  )
-                  .limit(1);
+              let lotId: string;
+              const pending = pendingLotByHash.get(row.rowHash);
+              if (pending) {
+                lotId = pending.id;
+                Object.assign(pending, payload);
+                counts.detail.updated += 1;
+              } else {
+                const existing = existingLotByHash.get(row.rowHash);
+                if (!existing) {
+                  lotId = uuidv7();
+                  const insertRec: typeof stockLots.$inferInsert = {
+                    id: lotId,
+                    projectId,
+                    ...payload,
+                    legacyRowHash: row.rowHash,
+                    lastImportBatchId: batchId,
+                    createdBy: auth.user.id,
+                    createdAt: now,
+                    updatedAt: now,
+                  };
+                  lotsToInsert.push(insertRec);
+                  pendingLotByHash.set(row.rowHash, insertRec);
+                  counts.detail.inserted += 1;
+                } else {
+                  lotId = existing.id;
+                  existingLotIdSet.add(lotId);
+                  const { sourceRowNo: _s, ...nextComparable } = payload;
+                  const currentComparable: Record<string, unknown> = {
+                    unitCode: existing.unitCode,
+                    systemName: existing.systemName,
+                    subsystemName: existing.subsystemName,
+                    locationCode: existing.locationCode,
+                    storageClass: existing.storageClass,
+                    supplierName: existing.supplierName,
+                    dispatchOrigin: existing.dispatchOrigin,
+                    contractNo: existing.contractNo,
+                    releaseNo: existing.releaseNo,
+                    arrivalNoticeNo: existing.arrivalNoticeNo,
+                    arrivalDate: existing.arrivalDate,
+                    packingListNo: existing.packingListNo,
+                    packingListNoNorm: existing.packingListNoNorm,
+                    packageNo: existing.packageNo,
+                    packageNoNorm: existing.packageNoNorm,
+                    itemNo: existing.itemNo,
+                    itemNoNorm: existing.itemNoNorm,
+                    tagKks: existing.tagKks,
+                    tagKksNorm: existing.tagKksNorm,
+                    materialCode: existing.materialCode,
+                    drawingNo: existing.drawingNo,
+                    descriptionEn: existing.descriptionEn,
+                    descriptionFa: existing.descriptionFa,
+                    technicalInfo: existing.technicalInfo,
+                    uom: existing.uom,
+                    qtyPackingList: existing.qtyPackingList,
+                    qtyReceived: existing.qtyReceived,
+                    qtyDamaged: existing.qtyDamaged,
+                    qtyGcv: existing.qtyGcv,
+                    qtyMiv: existing.qtyMiv,
+                    qtySmr: existing.qtySmr,
+                    qtyBalance: existing.qtyBalance,
+                    netWeightKg: existing.netWeightKg,
+                    grossWeightKg: existing.grossWeightKg,
+                    heatBatchNo: existing.heatBatchNo,
+                    expiryDate: existing.expiryDate,
+                    isSparePart: existing.isSparePart,
+                    opiStatus: existing.opiStatus,
+                    opiNo: existing.opiNo,
+                    opiDate: existing.opiDate,
+                    merStatus: existing.merStatus,
+                    merNo: existing.merNo,
+                    contractorName: existing.contractorName,
+                    gcvNo: existing.gcvNo,
+                    gcvDate: existing.gcvDate,
+                    mivNoRaw: existing.mivNoRaw,
+                    mivDateRaw: existing.mivDateRaw,
+                    smrNoRaw: existing.smrNoRaw,
+                    bmrNo: existing.bmrNo,
+                    balanceStatus: existing.balanceStatus,
+                    smrContractorStatus: existing.smrContractorStatus,
+                    smrOrgStatus: existing.smrOrgStatus,
+                    smrConditionGrade: existing.smrConditionGrade,
+                    remarks: existing.remarks,
+                    customFields: existing.customFields,
+                  };
+                  if (isJsonRecordEqual(currentComparable, nextComparable)) {
+                    counts.detail.unchanged += 1;
+                  } else {
+                    lotsToUpdate.push({
+                      id: existing.id,
+                      set: { ...payload, lastImportBatchId: batchId, updatedAt: now },
+                    });
+                    Object.assign(existing, payload);
+                    counts.detail.updated += 1;
+                  }
+                }
+              }
 
-                if (!existingMiv) {
-                  await tx.insert(stockLotLegacyMivs).values({
+              detailPlans.push({ lotId, sourceRowNo: row.sourceRowNo, payload, legacyMivs });
+            }
+
+            // Parent stock_lots MUST exist before inserting stock_lot_legacy_mivs or stock_moves (FK)
+            for (const chunk of chunkArray(lotsToInsert, DETAIL_INSERT_CHUNK)) {
+              await tx.insert(stockLots).values(chunk);
+            }
+            for (const upd of lotsToUpdate) {
+              await tx.update(stockLots).set(upd.set).where(eq(stockLots.id, upd.id));
+            }
+
+            const existingMivByKey = new Map<string, string>();
+            const moveSumsByLot = new Map<string, Map<string, string>>();
+            const existingLotIds = Array.from(existingLotIdSet);
+            if (existingLotIds.length > 0) {
+              for (const lotChunk of chunkArray(existingLotIds, LOOKUP_HASH_CHUNK)) {
+                const [priorMivs, priorMoves] = await Promise.all([
+                  tx
+                    .select({
+                      id: stockLotLegacyMivs.id,
+                      lotId: stockLotLegacyMivs.lotId,
+                      entryType: stockLotLegacyMivs.entryType,
+                      seqNo: stockLotLegacyMivs.seqNo,
+                    })
+                    .from(stockLotLegacyMivs)
+                    .where(
+                      and(
+                        eq(stockLotLegacyMivs.projectId, projectId),
+                        inArray(stockLotLegacyMivs.lotId, lotChunk),
+                      ),
+                    ),
+                  tx
+                    .select({
+                      lotId: stockMoves.lotId,
+                      ownerBucket: stockMoves.ownerBucket,
+                      qualityBucket: stockMoves.qualityBucket,
+                      qtyDelta: sql<string>`SUM(${stockMoves.qtyDelta})::text`,
+                    })
+                    .from(stockMoves)
+                    .where(
+                      and(eq(stockMoves.projectId, projectId), inArray(stockMoves.lotId, lotChunk)),
+                    )
+                    .groupBy(stockMoves.lotId, stockMoves.ownerBucket, stockMoves.qualityBucket),
+                ]);
+
+                for (const em of priorMivs) {
+                  existingMivByKey.set(`${em.lotId}|${em.entryType}|${em.seqNo}`, em.id);
+                }
+                for (const pm of priorMoves) {
+                  let lotSums = moveSumsByLot.get(pm.lotId);
+                  if (!lotSums) {
+                    lotSums = new Map<string, string>();
+                    moveSumsByLot.set(pm.lotId, lotSums);
+                  }
+                  const bKey = `${pm.ownerBucket}|${pm.qualityBucket}`;
+                  lotSums.set(bKey, add(lotSums.get(bKey) ?? '0', pm.qtyDelta));
+                }
+              }
+            }
+
+            const mivsToInsert: Array<typeof stockLotLegacyMivs.$inferInsert> = [];
+            const pendingMivByKey = new Map<string, typeof stockLotLegacyMivs.$inferInsert>();
+            const mivsToUpdate: Array<{ id: string; set: Record<string, unknown> }> = [];
+            const movesToInsert: Array<typeof stockMoves.$inferInsert> = [];
+
+            for (const plan of detailPlans) {
+              const { lotId, sourceRowNo, payload, legacyMivs } = plan;
+
+              for (const entry of legacyMivs) {
+                const mKey = `${lotId}|${entry.entry_type}|${entry.seq_no}`;
+                const pendingMiv = pendingMivByKey.get(mKey);
+                if (pendingMiv) {
+                  pendingMiv.docNo = entry.doc_no;
+                  pendingMiv.docNoNorm = entry.doc_no_norm;
+                  pendingMiv.docDate = entry.doc_date;
+                  pendingMiv.docDateRaw = entry.doc_date_raw;
+                  pendingMiv.qty = entry.qty;
+                  pendingMiv.isLegacyAggregated = entry.is_legacy_aggregated;
+                  pendingMiv.pairingWarning = entry.pairing_warning;
+                  continue;
+                }
+
+                const existingMivId = existingMivByKey.get(mKey);
+                if (!existingMivId) {
+                  const mivInsert: typeof stockLotLegacyMivs.$inferInsert = {
                     id: uuidv7(),
-                    projectId: projCtx.project.id,
+                    projectId,
                     lotId,
                     entryType: entry.entry_type,
                     seqNo: entry.seq_no,
@@ -2490,12 +3237,14 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                     pairingWarning: entry.pairing_warning,
                     importBatchId: batchId,
                     createdAt: now,
-                  });
+                  };
+                  mivsToInsert.push(mivInsert);
+                  pendingMivByKey.set(mKey, mivInsert);
                   legacyMivsCreated += 1;
                 } else {
-                  await tx
-                    .update(stockLotLegacyMivs)
-                    .set({
+                  mivsToUpdate.push({
+                    id: existingMivId,
+                    set: {
                       docNo: entry.doc_no,
                       docNoNorm: entry.doc_no_norm,
                       docDate: entry.doc_date,
@@ -2504,27 +3253,15 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                       isLegacyAggregated: entry.is_legacy_aggregated,
                       pairingWarning: entry.pairing_warning,
                       importBatchId: batchId,
-                    })
-                    .where(eq(stockLotLegacyMivs.id, existingMiv.id));
+                    },
+                  });
                 }
               }
 
-              // Append-only stock_moves ledger sync (NEVER update or delete stock_moves!)
-              const existingMoves = await tx
-                .select({
-                  ownerBucket: stockMoves.ownerBucket,
-                  qualityBucket: stockMoves.qualityBucket,
-                  qtyDelta: stockMoves.qtyDelta,
-                })
-                .from(stockMoves)
-                .where(
-                  and(eq(stockMoves.projectId, projCtx.project.id), eq(stockMoves.lotId, lotId)),
-                );
-
-              const currentSums = new Map<string, string>();
-              for (const m of existingMoves) {
-                const key = `${m.ownerBucket}|${m.qualityBucket}`;
-                currentSums.set(key, add(currentSums.get(key) ?? '0', m.qtyDelta));
+              let currentSums = moveSumsByLot.get(lotId);
+              if (!currentSums) {
+                currentSums = new Map<string, string>();
+                moveSumsByLot.set(lotId, currentSums);
               }
 
               const targetBuckets = computeLegacyLotTargetBuckets({
@@ -2541,10 +3278,12 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
               const deltas = computeLegacyLotLedgerDeltas(currentSums, targetBuckets);
               if (deltas.length > 0) {
                 const refDocNo = payload.arrivalNoticeNo ?? payload.packingListNo ?? payload.opiNo;
-                await tx.insert(stockMoves).values(
-                  deltas.map((d) => ({
+                for (const d of deltas) {
+                  const bKey = `${d.owner_bucket}|${d.quality_bucket}`;
+                  currentSums.set(bKey, add(currentSums.get(bKey) ?? '0', d.qty_delta));
+                  movesToInsert.push({
                     id: uuidv7(),
-                    projectId: projCtx.project.id,
+                    projectId,
                     lotId,
                     moveType: d.move_type,
                     ownerBucket: d.owner_bucket,
@@ -2556,12 +3295,11 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                     importBatchId: batchId,
                     createdBy: auth.user.id,
                     createdAt: now,
-                  })),
-                );
+                  });
+                }
                 stockMovesCreated += deltas.length;
               }
 
-              // Optional reconciliation check against Excel's own balance column
               if (payload.qtyBalance !== null) {
                 const baseRecv = payload.qtyReceived ?? payload.qtyPackingList ?? '0';
                 const computed = roundTo(
@@ -2571,7 +3309,7 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 const expected = roundTo(payload.qtyBalance, QTY_SCALE);
                 if (compareDec(computed, expected) !== 0) {
                   reconciliationWarnings.push({
-                    source_row_no: row.sourceRowNo,
+                    source_row_no: sourceRowNo,
                     packing_list_no: payload.packingListNo,
                     package_no: payload.packageNo,
                     expected_balance: expected,
@@ -2580,6 +3318,19 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                   });
                 }
               }
+            }
+
+            for (const chunk of chunkArray(mivsToInsert, MOVE_INSERT_CHUNK)) {
+              await tx.insert(stockLotLegacyMivs).values(chunk);
+            }
+            for (const upd of mivsToUpdate) {
+              await tx
+                .update(stockLotLegacyMivs)
+                .set(upd.set)
+                .where(eq(stockLotLegacyMivs.id, upd.id));
+            }
+            for (const chunk of chunkArray(movesToInsert, MOVE_INSERT_CHUNK)) {
+              await tx.insert(stockMoves).values(chunk);
             }
           }
 
@@ -2642,6 +3393,7 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           committed_at: now.toISOString(),
         };
 
+        invalidateProjectRecordCounts(projCtx.project.id);
         return reply.status(200).send(finalResult);
       },
     );
@@ -2666,32 +3418,46 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
         Math.max(1, Number.parseInt(query.page_size ?? '50', 10) || 50),
       );
       const offset = (page - 1) * pageSize;
-      const search = (query.search ?? '').trim().toLowerCase();
+      const likePattern = buildLikePattern(query.search);
       const allowFinancials = canViewFinancials(projCtx.role, projCtx.permissionOverrides);
+      const projectId = projCtx.project.id;
 
       if (sheet === 'in_transit') {
-        const all = await db.orm
-          .select()
-          .from(inTransitRecords)
-          .where(eq(inTransitRecords.projectId, projCtx.project.id))
-          .orderBy(asc(inTransitRecords.sourceRowNo), asc(inTransitRecords.createdAt));
-
-        const filtered = search
-          ? all.filter((r) =>
-              [
-                r.releaseNo,
-                r.packingListNo,
-                r.packageNo,
-                r.supplierName,
-                r.waybillNo,
-                r.description,
-              ]
-                .filter(Boolean)
-                .some((v) => String(v).toLowerCase().includes(search)),
+        const whereExpr = likePattern
+          ? and(
+              eq(inTransitRecords.projectId, projectId),
+              buildColumnSearchClause(
+                [
+                  inTransitRecords.releaseNo,
+                  inTransitRecords.packingListNo,
+                  inTransitRecords.packageNo,
+                  inTransitRecords.supplierName,
+                  inTransitRecords.waybillNo,
+                  inTransitRecords.description,
+                ],
+                likePattern,
+              ),
             )
-          : all;
+          : eq(inTransitRecords.projectId, projectId);
 
-        const slice = filtered.slice(offset, offset + pageSize).map((r) => ({
+        const [totalCount, pageRows] = await Promise.all([
+          resolveRecordCount(projectId, 'in_transit', query.search, () =>
+            db.orm
+              .select({ count: sql<number>`count(*)::int` })
+              .from(inTransitRecords)
+              .where(whereExpr)
+              .then((r) => r[0]?.count ?? 0),
+          ),
+          db.orm
+            .select()
+            .from(inTransitRecords)
+            .where(whereExpr)
+            .orderBy(asc(inTransitRecords.id))
+            .limit(pageSize)
+            .offset(offset),
+        ]);
+
+        const slice = pageRows.map((r) => ({
           id: r.id,
           project_id: r.projectId,
           source_row_no: r.sourceRowNo,
@@ -2718,28 +3484,47 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           sheet,
           page,
           page_size: pageSize,
-          total: filtered.length,
+          total: totalCount,
           financials_redacted: !allowFinancials,
           records: slice,
         });
       }
 
       if (sheet === 'general') {
-        const all = await db.orm
-          .select()
-          .from(generalArrivals)
-          .where(eq(generalArrivals.projectId, projCtx.project.id))
-          .orderBy(asc(generalArrivals.sourceRowNo), asc(generalArrivals.createdAt));
-
-        const filtered = search
-          ? all.filter((r) =>
-              [r.arrivalNoticeNo, r.releaseNo, r.packingListNo, r.supplierName, r.invoiceNo]
-                .filter(Boolean)
-                .some((v) => String(v).toLowerCase().includes(search)),
+        const whereExpr = likePattern
+          ? and(
+              eq(generalArrivals.projectId, projectId),
+              buildColumnSearchClause(
+                [
+                  generalArrivals.arrivalNoticeNo,
+                  generalArrivals.releaseNo,
+                  generalArrivals.packingListNo,
+                  generalArrivals.supplierName,
+                  generalArrivals.invoiceNo,
+                ],
+                likePattern,
+              ),
             )
-          : all;
+          : eq(generalArrivals.projectId, projectId);
 
-        const slice = filtered.slice(offset, offset + pageSize).map((r) => ({
+        const [totalCount, pageRows] = await Promise.all([
+          resolveRecordCount(projectId, 'general', query.search, () =>
+            db.orm
+              .select({ count: sql<number>`count(*)::int` })
+              .from(generalArrivals)
+              .where(whereExpr)
+              .then((r) => r[0]?.count ?? 0),
+          ),
+          db.orm
+            .select()
+            .from(generalArrivals)
+            .where(whereExpr)
+            .orderBy(asc(generalArrivals.id))
+            .limit(pageSize)
+            .offset(offset),
+        ]);
+
+        const slice = pageRows.map((r) => ({
           id: r.id,
           project_id: r.projectId,
           source_row_no: r.sourceRowNo,
@@ -2768,31 +3553,45 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           sheet,
           page,
           page_size: pageSize,
-          total: filtered.length,
+          total: totalCount,
           financials_redacted: !allowFinancials,
           records: slice,
         });
       }
 
       if (sheet === 'freight_liquidity') {
-        const all = await db.orm
-          .select()
-          .from(freightLiquidityRecords)
-          .where(eq(freightLiquidityRecords.projectId, projCtx.project.id))
-          .orderBy(
-            asc(freightLiquidityRecords.sourceRowNo),
-            asc(freightLiquidityRecords.createdAt),
-          );
-
-        const filtered = search
-          ? all.filter((r) =>
-              [r.requestNo, r.shipmentNo, r.payeeName]
-                .filter(Boolean)
-                .some((v) => String(v).toLowerCase().includes(search)),
+        const whereExpr = likePattern
+          ? and(
+              eq(freightLiquidityRecords.projectId, projectId),
+              buildColumnSearchClause(
+                [
+                  freightLiquidityRecords.requestNo,
+                  freightLiquidityRecords.shipmentNo,
+                  freightLiquidityRecords.payeeName,
+                ],
+                likePattern,
+              ),
             )
-          : all;
+          : eq(freightLiquidityRecords.projectId, projectId);
 
-        const slice = filtered.slice(offset, offset + pageSize).map((r) => ({
+        const [totalCount, pageRows] = await Promise.all([
+          resolveRecordCount(projectId, 'freight_liquidity', query.search, () =>
+            db.orm
+              .select({ count: sql<number>`count(*)::int` })
+              .from(freightLiquidityRecords)
+              .where(whereExpr)
+              .then((r) => r[0]?.count ?? 0),
+          ),
+          db.orm
+            .select()
+            .from(freightLiquidityRecords)
+            .where(whereExpr)
+            .orderBy(asc(freightLiquidityRecords.id))
+            .limit(pageSize)
+            .offset(offset),
+        ]);
+
+        const slice = pageRows.map((r) => ({
           id: r.id,
           project_id: r.projectId,
           source_row_no: r.sourceRowNo,
@@ -2813,37 +3612,49 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           sheet,
           page,
           page_size: pageSize,
-          total: filtered.length,
+          total: totalCount,
           financials_redacted: !allowFinancials,
           records: slice,
         });
       }
 
-      // detail (stock_lots + derived append-only stock_moves balances + legacy_mivs)
-      const all = await db.orm
-        .select()
-        .from(stockLots)
-        .where(eq(stockLots.projectId, projCtx.project.id))
-        .orderBy(asc(stockLots.sourceRowNo), asc(stockLots.createdAt));
-
-      const filtered = search
-        ? all.filter((r) =>
-            [
-              r.packingListNo,
-              r.packageNo,
-              r.itemNo,
-              r.tagKks,
-              r.materialCode,
-              r.descriptionEn,
-              r.descriptionFa,
-              r.supplierName,
-            ]
-              .filter(Boolean)
-              .some((v) => String(v).toLowerCase().includes(search)),
+      // detail (stock_lots + indexed LIMIT/OFFSET + current-page stock_moves & legacy_mivs ONLY)
+      const detailWhereExpr = likePattern
+        ? and(
+            eq(stockLots.projectId, projectId),
+            buildColumnSearchClause(
+              [
+                stockLots.packingListNo,
+                stockLots.packageNo,
+                stockLots.itemNo,
+                stockLots.tagKks,
+                stockLots.materialCode,
+                stockLots.descriptionEn,
+                stockLots.descriptionFa,
+                stockLots.supplierName,
+              ],
+              likePattern,
+            ),
           )
-        : all;
+        : eq(stockLots.projectId, projectId);
 
-      const pageRows = filtered.slice(offset, offset + pageSize);
+      const [totalCount, pageRows] = await Promise.all([
+        resolveRecordCount(projectId, 'detail', query.search, () =>
+          db.orm
+            .select({ count: sql<number>`count(*)::int` })
+            .from(stockLots)
+            .where(detailWhereExpr)
+            .then((r) => r[0]?.count ?? 0),
+        ),
+        db.orm
+          .select()
+          .from(stockLots)
+          .where(detailWhereExpr)
+          .orderBy(asc(stockLots.id))
+          .limit(pageSize)
+          .offset(offset),
+      ]);
+
       const lotIds = pageRows.map((r) => r.id);
 
       const [mivRows, moveRows] =
@@ -2852,9 +3663,23 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
               db.orm
                 .select()
                 .from(stockLotLegacyMivs)
-                .where(inArray(stockLotLegacyMivs.lotId, lotIds))
+                .where(
+                  and(
+                    eq(stockLotLegacyMivs.projectId, projectId),
+                    inArray(stockLotLegacyMivs.lotId, lotIds),
+                  ),
+                )
                 .orderBy(asc(stockLotLegacyMivs.entryType), asc(stockLotLegacyMivs.seqNo)),
-              db.orm.select().from(stockMoves).where(inArray(stockMoves.lotId, lotIds)),
+              db.orm
+                .select({
+                  lotId: stockMoves.lotId,
+                  ownerBucket: stockMoves.ownerBucket,
+                  qualityBucket: stockMoves.qualityBucket,
+                  qtyDelta: sql<string>`SUM(${stockMoves.qtyDelta})::text`,
+                })
+                .from(stockMoves)
+                .where(and(eq(stockMoves.projectId, projectId), inArray(stockMoves.lotId, lotIds)))
+                .groupBy(stockMoves.lotId, stockMoves.ownerBucket, stockMoves.qualityBucket),
             ])
           : [[], []];
 
@@ -2875,20 +3700,13 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
         mivsByLot.set(m.lotId, list);
       }
 
-      const balancesByLot = new Map<string, Record<string, string>>();
-      for (const mv of moveRows) {
-        const map = balancesByLot.get(mv.lotId) ?? {};
-        const key = `${mv.ownerBucket}_${mv.qualityBucket}`;
-        map[key] = roundTo(add(map[key] ?? '0', mv.qtyDelta), QTY_SCALE);
-        map.total = roundTo(add(map.total ?? '0', mv.qtyDelta), QTY_SCALE);
-        balancesByLot.set(mv.lotId, map);
-      }
+      const balancesByLot = aggregateLedgerBalances(moveRows);
 
       return reply.status(200).send({
         sheet,
         page,
         page_size: pageSize,
-        total: filtered.length,
+        total: totalCount,
         financials_redacted: !allowFinancials,
         records: pageRows.map((r) => ({
           id: r.id,
@@ -3011,6 +3829,21 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
             : Promise.resolve([]),
         ]);
 
+        const exportMoveRows =
+          lotRows.length > 0
+            ? await db.orm
+                .select({
+                  lotId: stockMoves.lotId,
+                  ownerBucket: stockMoves.ownerBucket,
+                  qualityBucket: stockMoves.qualityBucket,
+                  qtyDelta: sql<string>`SUM(${stockMoves.qtyDelta})::text`,
+                })
+                .from(stockMoves)
+                .where(eq(stockMoves.projectId, projCtx.project.id))
+                .groupBy(stockMoves.lotId, stockMoves.ownerBucket, stockMoves.qualityBucket)
+            : [];
+        const exportBalancesByLot = aggregateLedgerBalances(exportMoveRows);
+
         const workbookBuffer = await exportLegacyWorkbook(
           {
             in_transit: transitRows.map((r) => ({
@@ -3103,6 +3936,7 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
               bmr_no: r.bmrNo,
               balance_status: r.balanceStatus,
               remarks: r.remarks,
+              ledger_balances: exportBalancesByLot.get(r.id) ?? null,
               custom_fields: redactCustomFields(r.customFields, includeFinancials),
             })),
             freight_liquidity: liqRows.map((r) => ({
@@ -3188,147 +4022,138 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           matched_label: r.matchedLabel,
           confidence: r.confidence,
           status: r.status,
+          match_source: r.matchSource,
+          is_image_scan: r.isImageScan,
           created_by: r.createdBy,
           created_at: r.createdAt.toISOString(),
         })),
       });
     });
 
-    // 12. Deterministically match PDF filenames against committed project AN/OPI/MIV/SMR/Packing docs
-    scope.post(
-      '/api/v1/imports/pdf-links/match',
-      { preHandler: stageGuard },
-      async (request, reply) => {
-        const projCtx = getProjectContext(request);
-        const parsed = LegacyPdfMatchInputSchema.safeParse(request.body);
-        if (!parsed.success) {
-          return sendApiError(
-            reply,
-            400,
-            'VALIDATION_ERROR',
-            'لیست فایل‌های PDF برای تطبیق نامعتبر است.',
-            parsed.error.flatten(),
-          );
-        }
-
-        const [genRows, lotRows, mivRows, trRows] = await Promise.all([
-          db.orm
-            .select({
-              id: generalArrivals.id,
-              arrivalNoticeNo: generalArrivals.arrivalNoticeNo,
-              packingListNo: generalArrivals.packingListNo,
-              customFields: generalArrivals.customFields,
-            })
-            .from(generalArrivals)
-            .where(eq(generalArrivals.projectId, projCtx.project.id)),
-          db.orm
-            .select({
-              id: stockLots.id,
-              opiNo: stockLots.opiNo,
-              arrivalNoticeNo: stockLots.arrivalNoticeNo,
-              packingListNo: stockLots.packingListNo,
-              smrNoRaw: stockLots.smrNoRaw,
-              descriptionEn: stockLots.descriptionEn,
-            })
-            .from(stockLots)
-            .where(eq(stockLots.projectId, projCtx.project.id)),
-          db.orm
-            .select({
-              lotId: stockLotLegacyMivs.lotId,
-              entryType: stockLotLegacyMivs.entryType,
-              docNo: stockLotLegacyMivs.docNo,
-            })
-            .from(stockLotLegacyMivs)
-            .where(eq(stockLotLegacyMivs.projectId, projCtx.project.id)),
-          db.orm
-            .select({
-              id: inTransitRecords.id,
-              packingListNo: inTransitRecords.packingListNo,
-              releaseNo: inTransitRecords.releaseNo,
-            })
-            .from(inTransitRecords)
-            .where(eq(inTransitRecords.projectId, projCtx.project.id)),
-        ]);
-
-        const index: PdfTargetIndexEntry[] = [];
-        const addEntry = (
-          docType: LegacyPdfDocType,
-          docNo: string | null | undefined,
-          recordId: string,
-          sheetType: ImportSheetType,
-          label: string,
-        ) => {
-          if (!docNo) return;
-          const norm = normalizeCode(docNo);
-          if (norm.length < 3) return;
-          index.push({ docType, docNo, docNoNorm: norm, recordId, sheetType, label });
-        };
-
-        for (const g of genRows) {
-          addEntry(
-            'an',
-            g.arrivalNoticeNo,
-            g.id,
-            'general',
-            `AN ${g.arrivalNoticeNo ?? ''}`.trim(),
-          );
-          const clientAn = g.customFields?.['شماره صورتجلسه ورود کارفرما'];
-          if (typeof clientAn === 'string') {
-            addEntry('an', clientAn, g.id, 'general', `AN ${clientAn}`);
-          }
-          addEntry(
-            'packing',
-            g.packingListNo,
-            g.id,
-            'general',
-            `PL ${g.packingListNo ?? ''}`.trim(),
-          );
-        }
-        for (const l of lotRows) {
-          const suffix = l.descriptionEn ? ` — ${l.descriptionEn.slice(0, 40)}` : '';
-          addEntry('opi', l.opiNo, l.id, 'detail', `OPI ${l.opiNo ?? ''}${suffix}`.trim());
-          addEntry(
-            'an',
-            l.arrivalNoticeNo,
-            l.id,
-            'detail',
-            `AN ${l.arrivalNoticeNo ?? ''}${suffix}`.trim(),
-          );
-          addEntry(
-            'packing',
-            l.packingListNo,
-            l.id,
-            'detail',
-            `PL ${l.packingListNo ?? ''}${suffix}`.trim(),
-          );
-        }
-        for (const m of mivRows) {
-          addEntry(
-            m.entryType === 'return' ? 'smr' : 'miv',
-            m.docNo,
-            m.lotId,
-            'detail',
-            `${m.entryType === 'return' ? 'SMR' : 'MIV'} ${m.docNo}`,
-          );
-        }
-        for (const t of trRows) {
-          addEntry(
-            'packing',
-            t.packingListNo,
-            t.id,
-            'in_transit',
-            `PL ${t.packingListNo ?? ''}`.trim(),
-          );
-        }
-
-        const candidates = parsed.data.files.map((f) =>
-          matchSinglePdfFile(f.filename, f.file_size_bytes, index),
+    // 12. 3-layer deterministic PDF matching across all 12+ plant document types
+    const handlePdfMatch = async (request: FastifyRequest, reply: FastifyReply) => {
+      const projCtx = getProjectContext(request);
+      const parsed = LegacyPdfMatchInputSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return sendApiError(
+          reply,
+          400,
+          'VALIDATION_ERROR',
+          'لیست فایل‌های PDF برای تطبیق نامعتبر است.',
+          parsed.error.flatten(),
         );
-        return reply.status(200).send({ candidates });
-      },
-    );
+      }
 
-    // 13. Persist matched PDF attachment metadata links (upsert by project_id + filename)
+      const [genRows, lotRows, mivRows, trRows] = await Promise.all([
+        db.orm
+          .select({
+            id: generalArrivals.id,
+            arrivalNoticeNo: generalArrivals.arrivalNoticeNo,
+            packingListNo: generalArrivals.packingListNo,
+            customFields: generalArrivals.customFields,
+          })
+          .from(generalArrivals)
+          .where(eq(generalArrivals.projectId, projCtx.project.id)),
+        db.orm
+          .select({
+            id: stockLots.id,
+            opiNo: stockLots.opiNo,
+            merNo: stockLots.merNo,
+            gcvNo: stockLots.gcvNo,
+            bmrNo: stockLots.bmrNo,
+            arrivalNoticeNo: stockLots.arrivalNoticeNo,
+            packingListNo: stockLots.packingListNo,
+            smrNoRaw: stockLots.smrNoRaw,
+            mivNoRaw: stockLots.mivNoRaw,
+            descriptionEn: stockLots.descriptionEn,
+            customFields: stockLots.customFields,
+          })
+          .from(stockLots)
+          .where(eq(stockLots.projectId, projCtx.project.id)),
+        db.orm
+          .select({
+            lotId: stockLotLegacyMivs.lotId,
+            entryType: stockLotLegacyMivs.entryType,
+            docNo: stockLotLegacyMivs.docNo,
+          })
+          .from(stockLotLegacyMivs)
+          .where(eq(stockLotLegacyMivs.projectId, projCtx.project.id)),
+        db.orm
+          .select({
+            id: inTransitRecords.id,
+            packingListNo: inTransitRecords.packingListNo,
+          })
+          .from(inTransitRecords)
+          .where(eq(inTransitRecords.projectId, projCtx.project.id)),
+      ]);
+
+      const rawEntries: Array<Omit<PdfTargetIndexEntry, 'docNoNorm'>> = [];
+      const addEntry = (
+        docType: LegacyPdfDocType,
+        docNoVal: unknown,
+        recordId: string,
+        sheetType: ImportSheetType,
+        labelPrefix: string,
+        labelSuffix = '',
+      ) => {
+        if (typeof docNoVal !== 'string' && typeof docNoVal !== 'number') return;
+        for (const part of String(docNoVal).split(/\r?\n/)) {
+          const docNo = part.trim();
+          if (!docNo) continue;
+          rawEntries.push({
+            docType,
+            docNo,
+            recordId,
+            sheetType,
+            label: `${labelPrefix} ${docNo}${labelSuffix}`.trim(),
+          });
+        }
+      };
+
+      for (const g of genRows) {
+        addEntry('an', g.arrivalNoticeNo, g.id, 'general', 'AN');
+        addEntry('an', g.customFields?.['شماره صورتجلسه ورود کارفرما'], g.id, 'general', 'AN');
+        addEntry('opi_invite', g.customFields?.['شماره دعوتنامه OPI'], g.id, 'general', 'OPI-INV');
+        addEntry('packing', g.packingListNo, g.id, 'general', 'PL');
+      }
+      for (const l of lotRows) {
+        const suf = l.descriptionEn ? ` — ${l.descriptionEn.slice(0, 40)}` : '';
+        addEntry('mer', l.merNo, l.id, 'detail', 'MER', suf);
+        addEntry('rep', l.customFields?.['شماره REP'], l.id, 'detail', 'REP', suf);
+        addEntry('bmr', l.bmrNo, l.id, 'detail', 'BMR', suf);
+        addEntry('gcv', l.gcvNo, l.id, 'detail', 'GCV', suf);
+        addEntry('opi', l.opiNo, l.id, 'detail', 'OPI', suf);
+        addEntry('an', l.arrivalNoticeNo, l.id, 'detail', 'AN', suf);
+        addEntry('packing', l.packingListNo, l.id, 'detail', 'PL', suf);
+        addEntry('smr', l.smrNoRaw, l.id, 'detail', 'SMR', suf);
+        addEntry('smr', l.customFields?.['شماره SMR پیمانکار'], l.id, 'detail', 'SMR', suf);
+        addEntry('miv', l.mivNoRaw, l.id, 'detail', 'MIV', suf);
+        addEntry('miv', l.customFields?.['شماره MIV برگشتی به مپنا'], l.id, 'detail', 'MIV', suf);
+        addEntry('daor', l.customFields?.['شماره DAOR'], l.id, 'detail', 'DAOR', suf);
+        addEntry('mnf', l.customFields?.['شماره MNF'], l.id, 'detail', 'MNF', suf);
+      }
+      for (const m of mivRows) {
+        addEntry(
+          m.entryType === 'return' ? 'smr' : 'miv',
+          m.docNo,
+          m.lotId,
+          'detail',
+          m.entryType === 'return' ? 'SMR' : 'MIV',
+        );
+      }
+      for (const t of trRows) {
+        addEntry('packing', t.packingListNo, t.id, 'in_transit', 'PL');
+      }
+
+      const builtIndex = buildPdfTargetIndex(rawEntries);
+      const candidates: LegacyPdfMatchCandidate[] = matchPdfFiles(parsed.data.files, builtIndex);
+      return reply.status(200).send({ candidates });
+    };
+
+    scope.post('/api/v1/imports/pdf-links/match', { preHandler: stageGuard }, handlePdfMatch);
+    scope.post('/api/v1/imports/pdf-match', { preHandler: stageGuard }, handlePdfMatch);
+
+    // 13. Persist matched PDF attachment metadata links (supports multi-doc packets per filename)
     scope.post('/api/v1/imports/pdf-links', { preHandler: stageGuard }, async (request, reply) => {
       const auth = getAuthContext(request);
       const projCtx = getProjectContext(request);
@@ -3350,6 +4175,7 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           const safeName = basename(item.filename.replace(/\\/g, '/').trim());
           if (!safeName) continue;
           const status = item.matched_doc_no ? 'linked' : 'unmatched';
+          const docNoKey = item.matched_doc_no ?? '';
           const [existing] = await tx
             .select({ id: legacyPdfAttachments.id })
             .from(legacyPdfAttachments)
@@ -3357,6 +4183,8 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
               and(
                 eq(legacyPdfAttachments.projectId, projCtx.project.id),
                 eq(legacyPdfAttachments.filename, safeName),
+                eq(legacyPdfAttachments.matchedDocType, item.matched_doc_type),
+                sql`COALESCE(${legacyPdfAttachments.matchedDocNo}, '') = ${docNoKey}`,
               ),
             )
             .limit(1);
@@ -3373,6 +4201,8 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 matchedLabel: item.matched_label,
                 confidence: item.confidence,
                 status,
+                matchSource: item.match_source ?? 'filename',
+                isImageScan: Boolean(item.is_image_scan),
               })
               .where(eq(legacyPdfAttachments.id, existing.id));
           } else {
@@ -3388,6 +4218,8 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
               matchedLabel: item.matched_label,
               confidence: item.confidence,
               status,
+              matchSource: item.match_source ?? 'filename',
+              isImageScan: Boolean(item.is_image_scan),
               createdBy: auth.user.id,
               createdAt: now,
             });
@@ -3417,10 +4249,183 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
           matched_label: r.matchedLabel,
           confidence: r.confidence,
           status: r.status,
+          match_source: r.matchSource,
+          is_image_scan: r.isImageScan,
           created_by: r.createdBy,
           created_at: r.createdAt.toISOString(),
         })),
       });
     });
+
+    // 14. Remove a linked PDF attachment (project-scoped)
+    scope.delete(
+      '/api/v1/imports/pdf-links/:linkId',
+      { preHandler: stageGuard },
+      async (request, reply) => {
+        const projCtx = getProjectContext(request);
+        const { linkId } = request.params as { linkId: string };
+        if (!UuidSchema.safeParse(linkId).success) {
+          return sendApiError(reply, 400, 'INVALID_LINK_ID', 'شناسه پیوست نامعتبر است.');
+        }
+        const removed = await db.orm
+          .delete(legacyPdfAttachments)
+          .where(
+            and(
+              eq(legacyPdfAttachments.id, linkId),
+              eq(legacyPdfAttachments.projectId, projCtx.project.id),
+            ),
+          )
+          .returning({ id: legacyPdfAttachments.id });
+        if (removed.length === 0) {
+          return sendApiError(reply, 404, 'PDF_LINK_NOT_FOUND', 'پیوست مورد نظر یافت نشد.');
+        }
+        const all = await db.orm
+          .select()
+          .from(legacyPdfAttachments)
+          .where(eq(legacyPdfAttachments.projectId, projCtx.project.id))
+          .orderBy(desc(legacyPdfAttachments.createdAt))
+          .limit(500);
+        return reply.status(200).send({
+          deleted_id: linkId,
+          links: all.map((r) => ({
+            id: r.id,
+            project_id: r.projectId,
+            filename: r.filename,
+            file_size_bytes: r.fileSizeBytes,
+            matched_doc_type: r.matchedDocType,
+            matched_doc_no: r.matchedDocNo,
+            matched_record_id: r.matchedRecordId,
+            matched_sheet_type: r.matchedSheetType,
+            matched_label: r.matchedLabel,
+            confidence: r.confidence,
+            status: r.status,
+            match_source: r.matchSource,
+            is_image_scan: r.isImageScan,
+            created_by: r.createdBy,
+            created_at: r.createdAt.toISOString(),
+          })),
+        });
+      },
+    );
+
+    // 15. Owner-only safe Phase 2 import data reset for active project (keeps users/orgs/projects/profiles/aliases)
+    scope.delete(
+      '/api/v1/imports/project-data',
+      { preHandler: ownerProjectGuard },
+      async (request, reply) => {
+        const auth = getAuthContext(request);
+        const projCtx = getProjectContext(request);
+        const projectId = projCtx.project.id;
+        const now = new Date();
+
+        const deletedCounts = await db.orm.transaction(async (tx) => {
+          const [
+            [batchCnt],
+            [rowCnt],
+            [issueCnt],
+            [transitCnt],
+            [genCnt],
+            [lotCnt],
+            [mivCnt],
+            [moveCnt],
+            [liqCnt],
+            [pdfCnt],
+          ] = await Promise.all([
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(importBatches)
+              .where(eq(importBatches.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(importStagingRows)
+              .where(eq(importStagingRows.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(importIssues)
+              .where(eq(importIssues.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(inTransitRecords)
+              .where(eq(inTransitRecords.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(generalArrivals)
+              .where(eq(generalArrivals.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(stockLots)
+              .where(eq(stockLots.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(stockLotLegacyMivs)
+              .where(eq(stockLotLegacyMivs.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(stockMoves)
+              .where(eq(stockMoves.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(freightLiquidityRecords)
+              .where(eq(freightLiquidityRecords.projectId, projectId)),
+            tx
+              .select({ count: sql<number>`count(*)::int` })
+              .from(legacyPdfAttachments)
+              .where(eq(legacyPdfAttachments.projectId, projectId)),
+          ]);
+
+          const countsSummary = {
+            batches: batchCnt?.count ?? 0,
+            staging_rows: rowCnt?.count ?? 0,
+            issues: issueCnt?.count ?? 0,
+            in_transit: transitCnt?.count ?? 0,
+            general: genCnt?.count ?? 0,
+            detail: lotCnt?.count ?? 0,
+            legacy_mivs: mivCnt?.count ?? 0,
+            stock_moves: moveCnt?.count ?? 0,
+            freight_liquidity: liqCnt?.count ?? 0,
+            pdf_links: pdfCnt?.count ?? 0,
+          };
+
+          // Strict FK-safe deletion order for project-scoped Phase 2 data ONLY
+          await tx.delete(stockMoves).where(eq(stockMoves.projectId, projectId));
+          await tx.delete(stockLotLegacyMivs).where(eq(stockLotLegacyMivs.projectId, projectId));
+          await tx.delete(stockLots).where(eq(stockLots.projectId, projectId));
+          await tx.delete(inTransitRecords).where(eq(inTransitRecords.projectId, projectId));
+          await tx.delete(generalArrivals).where(eq(generalArrivals.projectId, projectId));
+          await tx
+            .delete(freightLiquidityRecords)
+            .where(eq(freightLiquidityRecords.projectId, projectId));
+          await tx
+            .delete(legacyPdfAttachments)
+            .where(eq(legacyPdfAttachments.projectId, projectId));
+          await tx.delete(importBatches).where(eq(importBatches.projectId, projectId));
+
+          await tx.insert(auditLog).values({
+            id: uuidv7(),
+            actorId: auth.user.id,
+            deviceId: auth.session.deviceId,
+            projectId,
+            entityType: 'project',
+            entityId: projectId,
+            action: 'legacy_import_project_data_cleared',
+            beforeJson: countsSummary,
+            afterJson: { cleared: true },
+            createdAt: now,
+          });
+
+          return countsSummary;
+        });
+
+        invalidateProjectRecordCounts(projectId);
+        batchIssueAggCache.clear();
+        stagingCountCache.clear();
+
+        return reply.status(200).send({
+          cleared: true,
+          project_id: projectId,
+          deleted_counts: deletedCounts,
+        });
+      },
+    );
   });
 }

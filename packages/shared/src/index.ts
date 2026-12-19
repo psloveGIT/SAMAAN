@@ -49,6 +49,8 @@ export type {
   EntityAliasInput,
   ImportBatch,
   ImportBatchStatus,
+  ImportBulkResolveAction,
+  ImportBulkResolveInput,
   ImportCommitResult,
   ImportEntityAliasType,
   ImportIssue,
@@ -75,8 +77,10 @@ export type {
   LegacyPdfLinkStatus,
   LegacyPdfMatchCandidate,
   LegacyPdfMatchInput,
+  LegacyPdfMatchSource,
   OwnerBucket,
   ParsedLegacyMivEntry,
+  PreservedLegacyDate,
   QualityBucket,
 } from './importer.js';
 export {
@@ -88,6 +92,8 @@ export {
   IMPORT_SHEET_TYPES,
   ImportBatchSchema,
   ImportBatchStatusSchema,
+  ImportBulkResolveActionSchema,
+  ImportBulkResolveInputSchema,
   ImportCommitResultSchema,
   ImportEntityAliasTypeSchema,
   ImportIssueResolutionSchema,
@@ -107,6 +113,7 @@ export {
   ImportStagingRowSchema,
   ImportStagingRowStatusSchema,
   IN_TRANSIT_FINANCIAL_FIELDS,
+  LEGACY_PDF_DOC_TYPES,
   LEGACY_SHEET_NAMES,
   LegacyDetailStorageClassSchema,
   LegacyExportOptionsSchema,
@@ -117,8 +124,10 @@ export {
   LegacyPdfLinkStatusSchema,
   LegacyPdfMatchCandidateSchema,
   LegacyPdfMatchInputSchema,
+  LegacyPdfMatchSourceSchema,
   OwnerBucketSchema,
   ParsedLegacyMivEntrySchema,
+  PreservedLegacyDateSchema,
   QualityBucketSchema,
 } from './importer.js';
 export type { FormatJalaliOptions, JalaliParts, ParseJalaliResult } from './jalali.js';
@@ -157,7 +166,6 @@ export {
   reverseMoves,
   validateMivIssue,
 } from './ledger.js';
-
 export {
   matchesSearch,
   normalizeCode,
@@ -168,6 +176,15 @@ export {
   toLatinDigits,
   toPersianDigits,
 } from './normalize.js';
+export type { DetectedFormCodes, PdfTargetIndex, PdfTargetIndexEntry } from './pdfMatcher.js';
+export {
+  buildPdfTargetIndex,
+  DOC_TYPE_PRIORITY,
+  detectFormCodesInText,
+  extractDocumentTokens,
+  matchPdfFiles,
+  matchSinglePdfFile,
+} from './pdfMatcher.js';
 export type {
   AutoLockMinutes,
   CurrencyDisplay,

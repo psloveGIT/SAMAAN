@@ -4,6 +4,7 @@ import type {
   ImportBatch,
   ImportCommitResult,
   ImportIssue,
+  ImportIssueSeverity,
   ImportMappingProfile,
   ImportSheetType,
   ImportStageSummary,
@@ -314,17 +315,33 @@ export interface ImportStageResponseDto {
   summary: ImportStageSummary;
 }
 
+export interface ImportIssueCodeSummaryDto {
+  rule_code: string;
+  severity: ImportIssueSeverity;
+  open_count: number;
+  total_count: number;
+}
+
 export interface ImportRowsResponseDto {
   page: number;
   page_size: number;
   total: number;
   financials_redacted: boolean;
+  issue_codes: ImportIssueCodeSummaryDto[];
+  matching_open_warnings: number;
+  matching_open_errors: number;
   rows: ImportStagingRow[];
 }
 
 export interface ResolveImportIssueResponseDto {
   issue: ImportIssue | null;
   row_status: ImportStagingRowStatus | null;
+  batch: ImportBatch | null;
+}
+
+export interface BulkResolveImportIssuesResponseDto {
+  resolved_count: number;
+  affected_rows: number;
   batch: ImportBatch | null;
 }
 
@@ -477,6 +494,23 @@ export interface ExportLegacyWorkbookResultDto {
   blob: Blob;
   filename: string;
   financials_included: boolean;
+}
+
+export interface ClearImportProjectDataResponseDto {
+  cleared: boolean;
+  project_id: string;
+  deleted_counts: {
+    batches: number;
+    staging_rows: number;
+    issues: number;
+    in_transit: number;
+    general: number;
+    detail: number;
+    legacy_mivs: number;
+    stock_moves: number;
+    freight_liquidity: number;
+    pdf_links: number;
+  };
 }
 
 export type { ImportCommitResult, LegacyPdfAttachment, LegacyPdfMatchCandidate };

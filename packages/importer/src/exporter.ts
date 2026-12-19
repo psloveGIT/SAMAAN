@@ -1,14 +1,23 @@
 import { PassThrough } from 'node:stream';
 import {
+  add,
   DIM_MM_SCALE,
   IMPORT_SHEET_TYPES,
   type ImportSheetType,
   IRR_SCALE,
   QTY_SCALE,
+  roundTo,
   WEIGHT_SCALE,
 } from '@samaan/shared';
 import ExcelJS from 'exceljs';
-import { decimalToExcelNumber, isoToLegacyJalali } from './normalizers.js';
+import {
+  decimalToExcelNumber,
+  isoToLegacyJalali,
+  looksLikeDate,
+  normalizeStatus,
+  parseLegacyDecimal,
+  parseMultiJalaliDates,
+} from './normalizers.js';
 import { type ColumnSpec, colToLetter, SHEET_DEFINITIONS } from './schema.js';
 
 export interface InTransitExportRow {
@@ -103,6 +112,7 @@ export interface DetailExportRow {
   bmr_no?: string | null;
   balance_status?: string | null;
   remarks?: string | null;
+  ledger_balances?: Record<string, string> | null;
   custom_fields?: Record<string, unknown> | null;
 }
 
@@ -159,11 +169,58 @@ const HEADER_BORDER: Partial<ExcelJS.Borders> = {
   right: { style: 'thin', color: { argb: 'FF94A3B8' } },
 };
 
+const IN_TRANSIT_STATUS_FA: Readonly<Record<string, string>> = {
+  IN_TRANSIT: 'در راه',
+  ARRIVED: 'رسیده',
+  PLANNED: 'برنامه‌ریزی‌شده',
+  CANCELLED: 'لغوشده',
+};
+
+const NUMERIC_CUSTOM_QTY_FIELDS: ReadonlySet<string> = new Set([
+  'cf_shortage_qty',
+  'cf_overage_qty',
+  'cf_smr_contractor_qty',
+  'cf_miv_mapna_return_qty',
+  'cf_mapna_stock',
+  'cf_contractor_stock',
+]);
+
+function formatMultilineLegacyDates(raw: string): string {
+  const out: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const res = parseMultiJalaliDates(trimmed);
+    if (res.ok) {
+      for (const d of res.dates) {
+        out.push(d.jalali);
+      }
+    } else {
+      out.push(trimmed);
+    }
+  }
+  return out.join('\n');
+}
+
+function sumLedgerBuckets(
+  balances: Record<string, string>,
+  owner: 'org' | 'contractor',
+): number | null {
+  const keys = [`${owner}_unopened`, `${owner}_good`, `${owner}_quarantine`];
+  let total = '0';
+  for (const k of keys) {
+    const v = balances[k];
+    if (v !== undefined) total = add(total, v);
+  }
+  return decimalToExcelNumber(roundTo(total, QTY_SCALE), QTY_SCALE);
+}
+
 function formatExportCellValue(
   spec: ColumnSpec,
   record: Record<string, unknown>,
   rowIdx: number,
   includeFinancials: boolean,
+  sheetType: ImportSheetType,
 ): ExcelJS.CellValue {
   if (spec.kind === 'row_no') {
     return rowIdx + 1;
@@ -177,7 +234,68 @@ function formatExportCellValue(
       ? (record.custom_fields as Record<string, unknown>)
       : null;
   const raw = spec.customKey ? customFields?.[spec.customKey] : record[spec.field];
+
+  if (spec.field === 'cf_mapna_stock' || spec.field === 'cf_contractor_stock') {
+    if (raw !== null && raw !== undefined && raw !== '') {
+      if (typeof raw === 'number') return decimalToExcelNumber(raw, QTY_SCALE);
+      const parsed = parseLegacyDecimal(String(raw).trim(), QTY_SCALE);
+      if (parsed.ok && parsed.value !== null) {
+        return decimalToExcelNumber(parsed.value, QTY_SCALE);
+      }
+      return String(raw);
+    }
+    const balances = record.ledger_balances;
+    if (balances && typeof balances === 'object') {
+      return sumLedgerBuckets(
+        balances as Record<string, string>,
+        spec.field === 'cf_mapna_stock' ? 'org' : 'contractor',
+      );
+    }
+    return null;
+  }
+
+  if (
+    NUMERIC_CUSTOM_QTY_FIELDS.has(spec.field) &&
+    raw !== null &&
+    raw !== undefined &&
+    raw !== ''
+  ) {
+    if (typeof raw === 'number') return decimalToExcelNumber(raw, QTY_SCALE);
+    if (typeof raw === 'string' && !raw.includes('\n')) {
+      const parsed = parseLegacyDecimal(raw.trim(), QTY_SCALE);
+      if (parsed.ok && parsed.value !== null) {
+        return decimalToExcelNumber(parsed.value, QTY_SCALE);
+      }
+    }
+  }
+
+  const multiDatesMap = customFields?._multi_dates as
+    | Record<string, Array<{ iso?: string; jalali?: string }>>
+    | undefined;
+  const dateKey = spec.customKey ?? spec.field;
+  const multiDates = multiDatesMap?.[dateKey];
+
+  if (
+    Array.isArray(multiDates) &&
+    multiDates.length >= 2 &&
+    (spec.kind === 'date' || spec.customKey?.includes('تاریخ'))
+  ) {
+    const formatted = multiDates
+      .map((d) => d.jalali || (d.iso ? isoToLegacyJalali(d.iso) : null) || d.iso || '')
+      .filter(Boolean);
+    if (formatted.length > 0) {
+      return formatted.join('\n');
+    }
+  }
+
   if (raw === null || raw === undefined || raw === '') return null;
+
+  if (
+    spec.kind === 'multiline' &&
+    (spec.field === 'miv_date_raw' || spec.customKey?.includes('تاریخ'))
+  ) {
+    return formatMultilineLegacyDates(String(raw));
+  }
 
   switch (spec.kind) {
     case 'date':
@@ -196,23 +314,68 @@ function formatExportCellValue(
     }
     case 'boolean':
       return raw === true ? 'بله' : 'خیر';
+    case 'status': {
+      const text = String(raw);
+      if (sheetType === 'in_transit') {
+        const canonical = normalizeStatus(text).value;
+        return IN_TRANSIT_STATUS_FA[canonical] ?? text;
+      }
+      return looksLikeDate(text) ? text : normalizeStatus(text).value;
+    }
     default:
       return String(raw);
   }
 }
 
-function numFmtForKind(kind: ColumnSpec['kind']): string | undefined {
-  switch (kind) {
+function numFmtForCellValue(spec: ColumnSpec, value: ExcelJS.CellValue): string | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return undefined;
+  if (spec.kind === 'money_irr' || spec.kind === 'integer' || spec.kind === 'row_no') {
+    return '#,##0';
+  }
+  if (
+    spec.kind === 'qty' ||
+    spec.kind === 'weight' ||
+    spec.kind === 'dim_mm' ||
+    NUMERIC_CUSTOM_QTY_FIELDS.has(spec.field)
+  ) {
+    if (Number.isInteger(value)) return '#,##0';
+    return spec.kind === 'dim_mm' ? '#,##0.#' : '#,##0.###';
+  }
+  return undefined;
+}
+
+function alignmentForSpec(spec: ColumnSpec, value?: ExcelJS.CellValue): Partial<ExcelJS.Alignment> {
+  const hasNewline = typeof value === 'string' && value.includes('\n');
+  switch (spec.kind) {
+    case 'multiline':
+      return { vertical: 'middle', horizontal: 'center', wrapText: true };
+    case 'row_no':
+    case 'code':
+    case 'date':
+    case 'uom':
+    case 'unit':
+    case 'status':
+    case 'storage_class':
+    case 'boolean':
+      return hasNewline
+        ? { vertical: 'middle', horizontal: 'center', wrapText: true }
+        : { vertical: 'middle', horizontal: 'center' };
     case 'money_irr':
     case 'integer':
-      return '#,##0';
     case 'qty':
     case 'weight':
-      return '#,##0.###';
     case 'dim_mm':
-      return '#,##0.#';
+      return { vertical: 'middle', horizontal: 'right', indent: 1 };
     default:
-      return undefined;
+      if (NUMERIC_CUSTOM_QTY_FIELDS.has(spec.field)) {
+        return { vertical: 'middle', horizontal: 'right', indent: 1 };
+      }
+      return {
+        vertical: 'middle',
+        horizontal: 'right',
+        indent: 1,
+        wrapText: hasNewline || spec.field.includes('description') || spec.field === 'remarks',
+      };
   }
 }
 
@@ -230,14 +393,10 @@ function writeSheet(
     properties: { defaultRowHeight: 20 },
   });
 
-  ws.columns = def.columns.map((c) => {
-    const fmt = numFmtForKind(c.kind);
-    return {
-      key: c.field,
-      width: c.width ?? 16,
-      ...(fmt ? { style: { numFmt: fmt } } : {}),
-    };
-  });
+  ws.columns = def.columns.map((c) => ({
+    key: c.field,
+    width: c.width ?? 16,
+  }));
 
   if (hasTwoRowHeader) {
     const groupRowValues = def.columns.map((c) => c.groupFa ?? c.labelFa);
@@ -245,8 +404,8 @@ function writeSheet(
 
     const r1 = ws.addRow(groupRowValues);
     const r2 = ws.addRow(subRowValues);
-    r1.height = 24;
-    r2.height = 28;
+    r1.height = 26;
+    r2.height = 30;
 
     for (let i = 1; i <= def.columns.length; i += 1) {
       const c1 = r1.getCell(i);
@@ -282,7 +441,7 @@ function writeSheet(
     r2.commit();
   } else {
     const headerRow = ws.addRow(def.columns.map((c) => c.labelFa));
-    headerRow.height = 28;
+    headerRow.height = 30;
     for (let i = 1; i <= def.columns.length; i += 1) {
       const cell = headerRow.getCell(i);
       cell.fill = SUB_HEADER_FILL;
@@ -296,19 +455,24 @@ function writeSheet(
   for (let idx = 0; idx < rows.length; idx += 1) {
     const record = rows[idx];
     if (!record) continue;
-    const values = def.columns.map((c) => formatExportCellValue(c, record, idx, includeFinancials));
+    const values = def.columns.map((c) =>
+      formatExportCellValue(c, record, idx, includeFinancials, sheetType),
+    );
     const dataRow = ws.addRow(values);
+    const maxLines = values.reduce<number>(
+      (m, v) => (typeof v === 'string' && v.includes('\n') ? Math.max(m, v.split('\n').length) : m),
+      1,
+    );
+    dataRow.height = maxLines > 1 ? Math.max(24, maxLines * 17 + 8) : 22;
     for (let i = 0; i < def.columns.length; i += 1) {
       const spec = def.columns[i];
-      if (!spec) continue;
-      if (spec.kind === 'multiline') {
-        dataRow.getCell(i + 1).alignment = { wrapText: true, vertical: 'top' };
-      } else {
-        const fmt = numFmtForKind(spec.kind);
-        if (fmt) {
-          dataRow.getCell(i + 1).numFmt = fmt;
-        }
-      }
+      const val = values[i];
+      if (!spec || val === null || val === undefined) continue;
+      const cell = dataRow.getCell(i + 1);
+      cell.font = { name: 'Tahoma', size: 10 };
+      cell.alignment = alignmentForSpec(spec, val);
+      const fmt = numFmtForCellValue(spec, val);
+      if (fmt) cell.numFmt = fmt;
     }
     dataRow.commit();
   }

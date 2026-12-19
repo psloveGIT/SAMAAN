@@ -13,7 +13,7 @@ import {
 import { samaanApi } from '../../lib/apiClient';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
-import { formatProfileDescription, formatProfileName } from './importHelpers';
+import { applyDigitScript, formatProfileDescription, formatProfileName } from './importHelpers';
 
 export interface ProfilesAliasesTabProps {
   canStage: boolean;
@@ -41,7 +41,7 @@ export function ProfilesAliasesTab({
 }: ProfilesAliasesTabProps) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
-  const { num } = useFormat();
+  const { num, effectiveDigits } = useFormat();
   const isFa = prefs.language === 'fa';
 
   const [name, setName] = useState('');
@@ -130,7 +130,9 @@ export function ProfilesAliasesTab({
                     className="surface-inset flex flex-col gap-1 rounded-xl p-3 text-xs"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="font-bold text-fg">{formatProfileName(p, t, isFa)}</span>
+                      <span className="font-bold text-fg">
+                        {formatProfileName(p, t, isFa, effectiveDigits)}
+                      </span>
                       {p.is_default ? (
                         <StatusBadge
                           tone="success"
@@ -242,18 +244,24 @@ export function ProfilesAliasesTab({
             <FormField label={t('imports.profiles.aliasSourceLabel')} htmlFor="alias-src-input">
               <TextInput
                 id="alias-src-input"
-                dir="ltr"
-                className="text-left"
+                dir={aliasSource ? 'auto' : isFa ? 'rtl' : 'ltr'}
                 value={aliasSource}
                 onChange={(e) => setAliasSource(e.target.value)}
-                placeholder={t('imports.profiles.aliasSourcePlaceholder')}
+                placeholder={
+                  isFa
+                    ? applyDigitScript(
+                        t('imports.profiles.aliasSourcePlaceholder'),
+                        effectiveDigits,
+                      )
+                    : t('imports.profiles.aliasSourcePlaceholder')
+                }
               />
             </FormField>
             <FormField label={t('imports.profiles.aliasCanonicalLabel')} htmlFor="alias-can-input">
               <TextInput
                 id="alias-can-input"
-                dir="ltr"
-                className="text-left"
+                dir={aliasCanonical ? 'ltr' : isFa ? 'rtl' : 'ltr'}
+                className={aliasCanonical ? 'text-left' : undefined}
                 value={aliasCanonical}
                 onChange={(e) => setAliasCanonical(e.target.value)}
                 placeholder={t('imports.profiles.aliasCanonicalPlaceholder')}
