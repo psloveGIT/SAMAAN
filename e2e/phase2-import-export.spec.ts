@@ -75,8 +75,8 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
     );
     await measureSearchFit();
 
-    // Sidebar footer reflects Phase 2
-    await expect(page.getByTestId('desktop-sidebar')).toContainText('فاز ۲ – مهاجرت و اکسل قدیمی');
+    // Sidebar footer reflects latest implemented phase (Phase 3)
+    await expect(page.getByTestId('desktop-sidebar')).toContainText('فاز ۳ – عملیات زنده انبار');
 
     // Open Legacy Excel & Import route from Desktop Sidebar
     const navImports = page.getByTestId('desktop-sidebar').getByTestId('nav-item-imports');

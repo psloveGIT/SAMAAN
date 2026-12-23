@@ -7,21 +7,25 @@ import { AuthProvider, useAuth } from './features/auth/AuthProvider';
 import { AuthScreen } from './features/auth/AuthScreen';
 import { PendingApprovalView } from './features/auth/PendingApprovalView';
 import { DashboardPage } from './features/dashboard/DashboardPage';
+import type { OpsNavTarget } from './features/operations/opsTypes';
 import { PreferencesProvider } from './preferences/PreferencesProvider';
 
 const LegacyImportPage = lazy(() => import('./features/imports/LegacyImportPage'));
+const OperationsPage = lazy(() => import('./features/operations/OperationsPage'));
 
 function readHashRoute(): AppRoute {
   if (typeof window === 'undefined') return 'dashboard';
   const clean = window.location.hash.replace(/^#\/?/, '');
   if (clean.startsWith('admin')) return 'admin';
   if (clean.startsWith('imports')) return 'imports';
+  if (clean.startsWith('operations')) return 'operations';
   return 'dashboard';
 }
 
 function hashForRoute(route: AppRoute): string {
   if (route === 'admin') return '#/admin';
   if (route === 'imports') return '#/imports';
+  if (route === 'operations') return '#/operations';
   return '#/dashboard';
 }
 
@@ -30,6 +34,8 @@ function SamaanRootContent() {
   const [searchQuery, setSearchQuery] = useState('');
   const [activeRoute, setActiveRoute] = useState<AppRoute>(() => readHashRoute());
   const [adminTab, setAdminTab] = useState<AdminTabKey>('users');
+  const [opsTarget, setOpsTarget] = useState<OpsNavTarget>({ tab: 'overview' });
+  const [opsCreateSignal, setOpsCreateSignal] = useState(0);
   const prevUserIdRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -91,6 +97,17 @@ function SamaanRootContent() {
     [handleSelectRoute],
   );
 
+  const handleOpenOperations = useCallback(
+    (target: OpsNavTarget) => {
+      setOpsTarget({ tab: target.tab, subTab: target.subTab });
+      if (target.openCreate) {
+        setOpsCreateSignal((n) => n + 1);
+      }
+      handleSelectRoute('operations');
+    },
+    [handleSelectRoute],
+  );
+
   if (!initialized) {
     return (
       <div className="app-canvas flex min-h-dvh w-full items-center justify-center p-6">
@@ -112,7 +129,9 @@ function SamaanRootContent() {
   return (
     <AppShell
       activeRoute={activeRoute}
+      activeOpsTarget={opsTarget}
       onSelectRoute={handleSelectRoute}
+      onOpenOperations={handleOpenOperations}
       onOpenAdminTab={handleOpenAdminTab}
       searchQuery={searchQuery}
       onSearchChange={setSearchQuery}
@@ -123,6 +142,21 @@ function SamaanRootContent() {
           onTabChange={setAdminTab}
           onBackToDashboard={() => handleSelectRoute('dashboard')}
         />
+      ) : activeRoute === 'operations' ? (
+        <Suspense
+          fallback={
+            <GlassCard halo className="p-6">
+              <GlassSkeleton lines={6} />
+            </GlassCard>
+          }
+        >
+          <OperationsPage
+            target={opsTarget}
+            createSignal={opsCreateSignal}
+            onTargetChange={setOpsTarget}
+            onBackToDashboard={() => handleSelectRoute('dashboard')}
+          />
+        </Suspense>
       ) : activeRoute === 'imports' ? (
         <Suspense
           fallback={

@@ -1,6 +1,17 @@
 import {
   type AuthEventType,
+  type BmrFilterQuery,
+  type ConvertGuardPreEntryToAnInput,
+  type CreateArrivalInput,
+  type CreateBmrReportInput,
+  type CreateGcvInput,
+  type CreateGuardPreEntryInput,
   type CreateImportMappingProfileInput,
+  type CreateMivIssueInput,
+  type CreateMivRequestInput,
+  type CreateOpiInput,
+  type CreateSmrInput,
+  type CreateTemporaryEntryInput,
   canViewFinancials,
   DEFAULT_TRUSTED_EMAIL_DOMAINS,
   decideSessionAdmission,
@@ -22,9 +33,11 @@ import {
   normalizeDevicePin,
   normalizeIranMobile,
   normalizeOtpCode,
+  type OpsDocType,
   type PartyRole,
   ProjectPermissionOverridesSchema,
   type ProjectStatus,
+  type RecordTempExitInput,
   type RegistrationMode,
   type Role,
   resolveFeatureFlags,
@@ -33,6 +46,7 @@ import {
   STANDARD_WAREHOUSE_ZONES,
   toLatinDigits,
   toPersianDigits,
+  type UpdateGuardPreEntryInput,
   type UserStatus,
   uuidv7,
   type WarehouseType,
@@ -62,6 +76,7 @@ import {
   type WarehouseDto,
 } from './apiTypes';
 import { type DemoImportContext, demoImports } from './demoImports';
+import { type DemoOpsContext, demoOperations } from './demoOperations';
 
 const DEMO_DB_STORAGE_KEY = 'samaan.demo.db.v1';
 const DEMO_SESSION_STORAGE_KEY = 'samaan.demo.session.v1';
@@ -802,6 +817,26 @@ function buildDemoImportContext(db: DemoDatabaseState): DemoImportContext {
     projectCode: tenancy.project.code,
     permissions: tenancy.permissions,
     canViewFinancials: tenancy.can_view_financials,
+  };
+}
+
+function buildDemoOpsContext(db: DemoDatabaseState): DemoOpsContext {
+  const { user, session } = requireActiveDemoSession(db, false);
+  const projectId = session.active_project_id;
+  if (!projectId) {
+    throw new ApiClientError(400, 'PROJECT_CONTEXT_REQUIRED', 'پروژه فعال یافت نشد.');
+  }
+  const tenancy = buildDemoTenancyContext(db, user, projectId);
+  const parsedOverrides = ProjectPermissionOverridesSchema.safeParse(
+    tenancy.project.settings?.permission_overrides,
+  );
+  return {
+    userId: user.id,
+    projectId: tenancy.project.id,
+    projectCode: tenancy.project.code,
+    role: tenancy.role,
+    featureFlags: tenancy.project.feature_flags,
+    permissionOverrides: parsedOverrides.success ? parsedOverrides.data : undefined,
   };
 }
 
@@ -2889,5 +2924,121 @@ export const demoBackend = {
     const db = loadDb();
     requireOwnerDemoSession(db);
     return demoImports.clearProjectData(buildDemoImportContext(db));
+  },
+
+  // --- Phase 3: Live Warehouse Operations ---
+  async opsGetSummary() {
+    return demoOperations.getSummary(buildDemoOpsContext(loadDb()));
+  },
+  async opsGetNextNumber(docType: OpsDocType, prefix?: string) {
+    return demoOperations.getNextNumber(buildDemoOpsContext(loadDb()), docType, prefix);
+  },
+  async opsListGuardPreEntries() {
+    return demoOperations.listGuardPreEntries(buildDemoOpsContext(loadDb()));
+  },
+  async opsCreateGuardPreEntry(input: CreateGuardPreEntryInput) {
+    return demoOperations.createGuardPreEntry(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsUpdateGuardPreEntry(id: string, input: UpdateGuardPreEntryInput) {
+    return demoOperations.updateGuardPreEntry(buildDemoOpsContext(loadDb()), id, input);
+  },
+  async opsConvertGuardPreEntryToAn(id: string, input: ConvertGuardPreEntryToAnInput) {
+    return demoOperations.convertGuardPreEntryToAn(buildDemoOpsContext(loadDb()), id, input);
+  },
+  async opsListTemporaryEntries() {
+    return demoOperations.listTemporaryEntries(buildDemoOpsContext(loadDb()));
+  },
+  async opsCreateTemporaryEntry(input: CreateTemporaryEntryInput) {
+    return demoOperations.createTemporaryEntry(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsRecordTemporaryExit(id: string, input: RecordTempExitInput) {
+    return demoOperations.recordTemporaryExit(buildDemoOpsContext(loadDb()), id, input);
+  },
+  async opsListArrivals() {
+    return demoOperations.listArrivals(buildDemoOpsContext(loadDb()));
+  },
+  async opsGetArrival(id: string) {
+    return demoOperations.getArrival(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsCreateArrival(input: CreateArrivalInput) {
+    return demoOperations.createArrival(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsPostArrival(id: string) {
+    return demoOperations.postArrival(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsReverseArrival(id: string, reason?: string) {
+    return demoOperations.reverseArrival(buildDemoOpsContext(loadDb()), id, reason);
+  },
+  async opsListOpis() {
+    return demoOperations.listOpis(buildDemoOpsContext(loadDb()));
+  },
+  async opsGetOpi(id: string) {
+    return demoOperations.getOpi(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsCreateOpi(input: CreateOpiInput) {
+    return demoOperations.createOpi(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsPostOpi(id: string) {
+    return demoOperations.postOpi(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsReverseOpi(id: string, reason?: string) {
+    return demoOperations.reverseOpi(buildDemoOpsContext(loadDb()), id, reason);
+  },
+  async opsListGcvs() {
+    return demoOperations.listGcvs(buildDemoOpsContext(loadDb()));
+  },
+  async opsGetGcv(id: string) {
+    return demoOperations.getGcv(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsCreateGcv(input: CreateGcvInput) {
+    return demoOperations.createGcv(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsPostGcv(id: string) {
+    return demoOperations.postGcv(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsReverseGcv(id: string, reason?: string) {
+    return demoOperations.reverseGcv(buildDemoOpsContext(loadDb()), id, reason);
+  },
+  async opsListMivs() {
+    return demoOperations.listMivs(buildDemoOpsContext(loadDb()));
+  },
+  async opsGetMiv(id: string) {
+    return demoOperations.getMiv(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsCreateMiv(input: CreateMivRequestInput) {
+    return demoOperations.createMiv(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsCreateMivIssue(id: string, input: CreateMivIssueInput) {
+    return demoOperations.createMivIssue(buildDemoOpsContext(loadDb()), id, input);
+  },
+  async opsCancelMiv(id: string, reason?: string) {
+    return demoOperations.cancelMiv(buildDemoOpsContext(loadDb()), id, reason);
+  },
+  async opsListSmrs() {
+    return demoOperations.listSmrs(buildDemoOpsContext(loadDb()));
+  },
+  async opsGetSmr(id: string) {
+    return demoOperations.getSmr(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsCreateSmr(input: CreateSmrInput) {
+    return demoOperations.createSmr(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsPostSmr(id: string) {
+    return demoOperations.postSmr(buildDemoOpsContext(loadDb()), id);
+  },
+  async opsReverseSmr(id: string, reason?: string) {
+    return demoOperations.reverseSmr(buildDemoOpsContext(loadDb()), id, reason);
+  },
+  async opsCalculateBmr(filters: BmrFilterQuery) {
+    return demoOperations.calculateBmr(buildDemoOpsContext(loadDb()), filters);
+  },
+  async opsListBmrs() {
+    return demoOperations.listBmrs(buildDemoOpsContext(loadDb()));
+  },
+  async opsCreateBmr(input: CreateBmrReportInput) {
+    return demoOperations.createBmr(buildDemoOpsContext(loadDb()), input);
+  },
+  async opsGetLotLedger(lotId: string) {
+    return demoOperations.getLotLedger(buildDemoOpsContext(loadDb()), lotId);
   },
 };

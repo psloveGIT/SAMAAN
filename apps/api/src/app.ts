@@ -8,6 +8,7 @@ import type { DbHandle } from './db/client.js';
 import { registerAdminRoutes } from './routes/admin.js';
 import { type OtpDispatcher, registerAuthRoutes } from './routes/auth.js';
 import { registerImportRoutes } from './routes/imports.js';
+import { registerOperationRoutes } from './routes/operations.js';
 import { registerTenancyRoutes } from './routes/tenancy.js';
 
 export interface BuildAppOptions {
@@ -99,6 +100,11 @@ export function buildApp(options: BuildAppOptions): FastifyInstance {
   });
 
   registerImportRoutes(app, {
+    db: options.db,
+    guards,
+  });
+
+  registerOperationRoutes(app, {
     db: options.db,
     guards,
   });

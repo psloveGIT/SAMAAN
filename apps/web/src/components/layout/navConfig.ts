@@ -1,5 +1,6 @@
 import type { ModuleKey, Permission } from '@samaan/shared';
 import {
+  Activity,
   Boxes,
   ClipboardList,
   FileSpreadsheet,
@@ -12,6 +13,7 @@ import {
   Truck,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
+import type { OpsNavTarget } from '../../features/operations/opsTypes';
 
 export type NavGroupKey = 'general' | 'receiving' | 'issuance' | 'control' | 'settings';
 
@@ -22,7 +24,8 @@ export interface NavItemConfig {
   moduleKey: ModuleKey;
   icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
   implemented: boolean;
-  action?: 'dashboard' | 'admin' | 'imports' | 'settings';
+  action?: 'dashboard' | 'operations' | 'admin' | 'imports' | 'settings';
+  opsTarget?: OpsNavTarget;
   ownerOnly?: boolean;
   anyPermission?: readonly Permission[];
 }
@@ -44,6 +47,17 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     icon: LayoutDashboard,
     implemented: true,
     action: 'dashboard',
+  },
+  {
+    id: 'operations',
+    group: 'general',
+    labelKey: 'nav.items.operations',
+    moduleKey: 'core.inventory',
+    icon: Activity,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'overview' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'admin',
@@ -79,7 +93,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.guardPreEntry',
     moduleKey: 'plugins.guard_pre_entry',
     icon: Shield,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'guardTemp', subTab: 'guard' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'arrivals',
@@ -87,7 +104,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.arrivals',
     moduleKey: 'core.receiving',
     icon: PackageCheck,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'arrivalOpi', subTab: 'arrival' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'temp-entries',
@@ -95,7 +115,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.temporaryEntries',
     moduleKey: 'core.temporary_entries',
     icon: ClipboardList,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'guardTemp', subTab: 'temp' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'gcv',
@@ -103,7 +126,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.gcv',
     moduleKey: 'core.gcv',
     icon: Boxes,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'gcv' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'miv',
@@ -111,7 +137,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.miv',
     moduleKey: 'core.miv',
     icon: ClipboardList,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'miv' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'smr',
@@ -119,7 +148,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.smr',
     moduleKey: 'core.smr',
     icon: PackageCheck,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'smrBmr', subTab: 'smr' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'inventory',
@@ -135,7 +167,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.opi',
     moduleKey: 'core.opi',
     icon: ClipboardList,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'arrivalOpi', subTab: 'opi' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'bmr',
@@ -143,7 +178,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.bmr',
     moduleKey: 'core.bmr',
     icon: FileText,
-    implemented: false,
+    implemented: true,
+    action: 'operations',
+    opsTarget: { tab: 'smrBmr', subTab: 'bmr' },
+    anyPermission: ['operational.view'],
   },
   {
     id: 'purchase-request',

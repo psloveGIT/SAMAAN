@@ -514,3 +514,479 @@ export interface ClearImportProjectDataResponseDto {
 }
 
 export type { ImportCommitResult, LegacyPdfAttachment, LegacyPdfMatchCandidate };
+
+// --- Phase 3: Live Warehouse Operations DTOs ---
+
+export type OpsDocTypeKey =
+  | 'guard_pre_entry'
+  | 'temporary_entry'
+  | 'arrival'
+  | 'opi'
+  | 'gcv'
+  | 'miv'
+  | 'smr'
+  | 'bmr';
+
+export interface OpsRecentDocDto {
+  id: string;
+  doc_type: 'arrival' | 'opi' | 'gcv' | 'miv' | 'smr';
+  doc_no: string;
+  status: string;
+  doc_date: string;
+  created_at: string;
+}
+
+export interface OpsSummaryDto {
+  as_of_date: string;
+  guard_pre_entry_enabled: boolean;
+  pending_pre_entries: number;
+  open_temp_entries: number;
+  overdue_temp_entries: number;
+  awaiting_opi_lots: number;
+  awaiting_opi_15d: number;
+  awaiting_opi_30d: number;
+  draft_opi_docs: number;
+  active_partial_mivs: number;
+  open_miv_requests: number;
+  open_quarantine_lots: number;
+  recent_documents: OpsRecentDocDto[];
+}
+
+export interface OpsNextNumberDto {
+  doc_type: OpsDocTypeKey;
+  prefix: string;
+  next_no: string;
+}
+
+export interface OpsGuardPreEntryDto {
+  id: string;
+  projectId: string;
+  permitNo: string;
+  permitDate: string;
+  inTransitRecordId: string | null;
+  supplierName: string | null;
+  carrierName: string | null;
+  vehiclePlate: string | null;
+  driverName: string | null;
+  billOfLadingNo: string | null;
+  packageCountDeclared: number | null;
+  grossWeightDeclaredKg: string | null;
+  securityOfficerName: string | null;
+  remarks: string | null;
+  status: 'draft' | 'verified' | 'converted_to_arrival' | 'cancelled';
+  linkedArrivalId: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpsTemporaryEntryLineDto {
+  id: string;
+  temporaryEntryId: string;
+  lineNo: number;
+  description: string;
+  serialOrPlate: string | null;
+  uom: string;
+  qtyIn: string;
+  qtyReturned: string;
+  remarks: string | null;
+}
+
+export interface OpsTemporaryEntryExitDto {
+  id: string;
+  temporaryEntryId: string;
+  exitDate: string;
+  exitPermitNo: string | null;
+  receiverName: string | null;
+  linesJson: Array<{ line_id: string; description: string; qty_exit: string }>;
+  remarks: string | null;
+  createdAt: string;
+}
+
+export interface OpsTemporaryEntryDto {
+  id: string;
+  projectId: string;
+  entryNo: string;
+  guardPermitNo: string | null;
+  entryDate: string;
+  partyId: string | null;
+  partyName: string;
+  vehiclePlate: string | null;
+  driverName: string | null;
+  returnDueDate: string | null;
+  status: 'open' | 'partially_returned' | 'closed';
+  closedAt: string | null;
+  remarks: string | null;
+  is_overdue: boolean;
+  lines: OpsTemporaryEntryLineDto[];
+  exits: OpsTemporaryEntryExitDto[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpsLotBucketBalancesDto {
+  unopened_org: string;
+  good_org: string;
+  quarantine_org: string;
+  unopened_contractor: string;
+  good_contractor: string;
+  quarantine_contractor: string;
+  site_installed: string;
+  total_on_hand: string;
+}
+
+export interface OpsArrivalDto {
+  id: string;
+  projectId: string;
+  anNo: string;
+  arrivalDate: string;
+  sourceType: 'in_transit' | 'guard_pre_entry' | 'hand_carry' | 'local_mr' | 'direct';
+  inTransitRecordId: string | null;
+  guardPreEntryId: string | null;
+  isHandCarry: boolean;
+  supplierName: string | null;
+  releaseNo: string | null;
+  packingListNo: string | null;
+  waybillNo: string | null;
+  vehiclePlate: string | null;
+  driverName: string | null;
+  carrierName: string | null;
+  unitCode: string | null;
+  unloadingPlace: string | null;
+  packageCount: number | null;
+  packagingType: string | null;
+  grossWeightKg: string | null;
+  netWeightKg: string | null;
+  scaleWeightKg: string | null;
+  lengthMm: string | null;
+  widthMm: string | null;
+  heightMm: string | null;
+  status: 'draft' | 'posted' | 'cancelled';
+  postedAt: string | null;
+  reversalReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpsArrivalLineDto {
+  id: string;
+  arrivalNoticeId: string;
+  lineNo: number;
+  lotId: string | null;
+  packageNo: string | null;
+  itemNo: string | null;
+  tagKks: string | null;
+  materialCode: string | null;
+  descriptionEn: string;
+  descriptionFa: string | null;
+  technicalInfo: string | null;
+  uom: string;
+  qtyPackingList: string | null;
+  qtyArrived: string;
+  grossWeightKg: string | null;
+  netWeightKg: string | null;
+  unitCode: string | null;
+  systemName: string | null;
+  subsystemName: string | null;
+  locationCode: string | null;
+  storageClass: MapnaStorageClass | null;
+  isSparePart: boolean;
+  remarks: string | null;
+  lot_balances?: OpsLotBucketBalancesDto | null;
+}
+
+export interface OpsArrivalDetailDto extends OpsArrivalDto {
+  lines: OpsArrivalLineDto[];
+}
+
+export interface OpsOpiDto {
+  id: string;
+  projectId: string;
+  opiNo: string;
+  opiDate: string;
+  arrivalNoticeId: string | null;
+  inspectorName: string | null;
+  hasDiscrepancy: boolean;
+  autoIssueGcv: boolean;
+  gcvNoRequested: string | null;
+  gcvContractorName: string | null;
+  linkedGcvId: string | null;
+  status: 'draft' | 'posted' | 'cancelled';
+  postedAt: string | null;
+  reversalReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpsOpiLineDto {
+  id: string;
+  opiRecordId: string;
+  lineNo: number;
+  lotId: string;
+  arrivalNoticeLineId: string | null;
+  sourceOwnerBucket: 'org' | 'contractor';
+  qtyGood: string;
+  qtyQuarantine: string;
+  gcvQty: string | null;
+  heatBatchNo: string | null;
+  expiryDate: string | null;
+  drumNo: string | null;
+  cableStartM: string | null;
+  cableEndM: string | null;
+  bareCopperWeightKg: string | null;
+  storageClass: MapnaStorageClass | null;
+  locationCode: string | null;
+  isSparePart: boolean | null;
+  hasDiscrepancy: boolean;
+  discrepancyNotes: string | null;
+  remarks: string | null;
+}
+
+export interface OpsOpiDetailDto extends OpsOpiDto {
+  lines: OpsOpiLineDto[];
+}
+
+export interface OpsGcvDto {
+  id: string;
+  projectId: string;
+  gcvNo: string;
+  gcvDate: string;
+  contractorId: string | null;
+  contractorName: string;
+  opiRecordId: string | null;
+  receiverName: string | null;
+  status: 'draft' | 'posted' | 'cancelled';
+  postedAt: string | null;
+  reversalReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpsGcvLineDto {
+  id: string;
+  gcvVoucherId: string;
+  lineNo: number;
+  lotId: string;
+  qty: string;
+  qualityBucket: 'good' | 'unopened';
+  remarks: string | null;
+}
+
+export interface OpsGcvDetailDto extends OpsGcvDto {
+  lines: OpsGcvLineDto[];
+}
+
+export interface OpsMivDto {
+  id: string;
+  projectId: string;
+  mivNo: string;
+  requestDate: string;
+  contractorId: string | null;
+  contractorName: string | null;
+  requesterName: string;
+  unitCode: string | null;
+  systemName: string | null;
+  issuanceMode: 'full' | 'partial';
+  status: 'draft' | 'approved' | 'partially_issued' | 'fully_issued' | 'cancelled';
+  cancelReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpsMivRequestLineDto {
+  id: string;
+  mivRequestId: string;
+  lineNo: number;
+  lotId: string;
+  requestedQty: string;
+  issuedQty: string;
+  sourceOwnerBucket: 'org' | 'contractor';
+  sourceQualityBucket: 'good' | 'quarantine';
+  remarks: string | null;
+  lot_balances?: OpsLotBucketBalancesDto | null;
+}
+
+export interface OpsMivIssueLineDto {
+  id: string;
+  mivIssueId: string;
+  mivRequestLineId: string;
+  lotId: string;
+  issuedQty: string;
+  sourceOwnerBucket: 'org' | 'contractor';
+  sourceQualityBucket: 'good' | 'quarantine';
+}
+
+export interface OpsMivIssueDto {
+  id: string;
+  mivRequestId: string;
+  issueSeq: number;
+  issueNo: string;
+  issueDate: string;
+  receiverName: string;
+  status: 'posted' | 'reversed';
+  spareOverrideReason: string | null;
+  quarantineOverrideReason: string | null;
+  remarks: string | null;
+  postedAt: string;
+  lines: OpsMivIssueLineDto[];
+}
+
+export interface OpsMivDetailDto extends OpsMivDto {
+  lines: OpsMivRequestLineDto[];
+  issues: OpsMivIssueDto[];
+  stock_moves_created?: number;
+}
+
+export interface OpsSmrDto {
+  id: string;
+  projectId: string;
+  smrNo: string;
+  returnDate: string;
+  contractorId: string | null;
+  contractorName: string | null;
+  targetOwnerBucket: 'contractor' | 'org';
+  releaseNoteNo: string | null;
+  status: 'draft' | 'posted' | 'cancelled';
+  postedAt: string | null;
+  reversalReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface OpsSmrLineDto {
+  id: string;
+  smrReturnId: string;
+  lineNo: number;
+  lotId: string;
+  qtyReturned: string;
+  conditionGrade: 'good' | 'quarantine' | 'scrap';
+  returnReason: string | null;
+  remarks: string | null;
+}
+
+export interface OpsSmrDetailDto extends OpsSmrDto {
+  lines: OpsSmrLineDto[];
+}
+
+export interface OpsBmrSummaryDto {
+  received: string;
+  org_unopened: string;
+  org_good: string;
+  org_quarantine: string;
+  org_balance: string;
+  contractor_unopened: string;
+  contractor_good: string;
+  contractor_quarantine: string;
+  contractor_balance: string;
+  quarantine_balance: string;
+  site_issued: string;
+  smr_returned: string;
+  net_consumed: string;
+}
+
+export interface OpsBmrLineDto extends OpsBmrSummaryDto {
+  lot_id: string;
+  unit_code: string | null;
+  supplier_name: string | null;
+  contractor_name: string | null;
+  packing_list_no: string | null;
+  package_no: string | null;
+  item_no: string | null;
+  tag_kks: string | null;
+  description_en: string | null;
+  uom: string | null;
+  storage_class: string | null;
+  location_code: string | null;
+  is_spare_part: boolean;
+  arrival_date?: string | null;
+}
+
+export interface OpsBmrCalculationDto {
+  filters: {
+    unit_code?: string | null;
+    contractor_name?: string | null;
+    supplier_name?: string | null;
+    lot_id?: string | null;
+  };
+  summary: OpsBmrSummaryDto;
+  lines: OpsBmrLineDto[];
+  lot_count: number;
+}
+
+export interface OpsBmrReportDto {
+  id: string;
+  projectId: string;
+  bmrNo: string;
+  reportDate: string;
+  title: string | null;
+  filterJson: Record<string, unknown>;
+  summaryJson: OpsBmrSummaryDto;
+  linesJson: OpsBmrLineDto[];
+  status: 'draft' | 'finalized';
+  finalizedAt: string | null;
+  remarks: string | null;
+  createdAt: string;
+}
+
+export interface OpsLotSummaryDto {
+  id: string;
+  projectId: string;
+  unitCode: string | null;
+  systemName: string | null;
+  subsystemName: string | null;
+  locationCode: string | null;
+  storageClass: MapnaStorageClass | null;
+  supplierName: string | null;
+  contractorName: string | null;
+  arrivalNoticeNo: string | null;
+  arrivalDate: string | null;
+  packingListNo: string | null;
+  packageNo: string | null;
+  itemNo: string | null;
+  tagKks: string | null;
+  materialCode: string | null;
+  descriptionEn: string | null;
+  descriptionFa: string | null;
+  uom: string | null;
+  heatBatchNo: string | null;
+  expiryDate: string | null;
+  drumNo: string | null;
+  cableStartM: string | null;
+  cableEndM: string | null;
+  bareCopperWeightKg: string | null;
+  qcStatus: string | null;
+  hasDiscrepancy: boolean | null;
+  isSparePart: boolean;
+  opiStatus: string | null;
+  opiNo: string | null;
+  gcvNo: string | null;
+  smrNoRaw: string | null;
+}
+
+export interface OpsStockMoveDto {
+  id: string;
+  move_type: string;
+  owner_bucket: 'org' | 'contractor' | 'site_installed';
+  quality_bucket: 'unopened' | 'good' | 'quarantine';
+  qty_delta: string;
+  ref_doc_type: string | null;
+  ref_doc_no: string | null;
+  ref_doc_id: string | null;
+  reversal_of_move_id: string | null;
+  party_name: string | null;
+  location_code: string | null;
+  note: string | null;
+  is_legacy_baseline: boolean;
+  created_by: string | null;
+  created_at: string;
+}
+
+export interface OpsLotLedgerDto {
+  lot: OpsLotSummaryDto;
+  balances: OpsLotBucketBalancesDto;
+  moves: OpsStockMoveDto[];
+}

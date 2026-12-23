@@ -1,11 +1,18 @@
 import {
   AlertTriangle,
+  ArrowLeftRight,
+  Boxes,
   Building2,
+  ClipboardCheck,
+  ClipboardList,
+  Clock,
   FileSpreadsheet,
   Info,
   Link2,
   Lock,
+  PackagePlus,
   RefreshCw,
+  RotateCcw,
   Search,
   ShieldCheck,
   User,
@@ -17,6 +24,7 @@ import { useDynamicFavicon } from '../../brand/useDynamicFavicon';
 import type { AdminTabKey } from '../../features/admin/AdminConsolePage';
 import { useAuth } from '../../features/auth/AuthProvider';
 import { QuickLockOverlay } from '../../features/auth/QuickLockOverlay';
+import type { OpsNavTarget } from '../../features/operations/opsTypes';
 import { useHotkeys } from '../../lib/useHotkeys';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppButton, AppDrawer, AppModal, StatusBadge } from '../ui';
@@ -28,7 +36,9 @@ import { TopBar } from './TopBar';
 
 export interface AppShellProps {
   activeRoute: AppRoute;
+  activeOpsTarget?: OpsNavTarget;
   onSelectRoute: (route: AppRoute) => void;
+  onOpenOperations?: (target: OpsNavTarget) => void;
   onOpenAdminTab?: (tab: AdminTabKey) => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
@@ -37,7 +47,9 @@ export interface AppShellProps {
 
 export function AppShell({
   activeRoute,
+  activeOpsTarget,
   onSelectRoute,
+  onOpenOperations,
   onOpenAdminTab,
   searchQuery,
   onSearchChange,
@@ -101,6 +113,22 @@ export function AppShell({
     mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [onSelectRoute]);
 
+  const handleSelectOperations = useCallback(
+    (target?: OpsNavTarget) => {
+      if (onOpenOperations) {
+        onOpenOperations(target ?? { tab: 'overview' });
+      } else {
+        onSelectRoute('operations');
+      }
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [onOpenOperations, onSelectRoute],
+  );
+
+  const perms = tenancy?.permissions ?? [];
+  const canCreateFieldDraft = perms.includes('field_draft.create');
+  const canCreateDocDraft = perms.includes('document.draft');
+
   useHotkeys({
     onTogglePrivacy: handleTogglePrivacy,
     onFocusSearch: handleFocusSearch,
@@ -117,8 +145,10 @@ export function AppShell({
       {/* Fixed-height pinned Desktop Sidebar with its own independent scroll */}
       <DesktopSidebar
         activeRoute={activeRoute}
+        activeOpsTarget={activeOpsTarget}
         onOpenSettings={() => setSettingsOpen(true)}
         onSelectDashboard={handleSelectDashboard}
+        onSelectOperations={handleSelectOperations}
         onSelectAdmin={handleSelectAdmin}
         onSelectImports={handleSelectImports}
       />
@@ -197,6 +227,7 @@ export function AppShell({
         <SidebarNavContent
           collapsed={false}
           activeRoute={activeRoute}
+          activeOpsTarget={activeOpsTarget}
           onOpenSettings={() => {
             setMobileMenuOpen(false);
             setSettingsOpen(true);
@@ -204,6 +235,10 @@ export function AppShell({
           onSelectDashboard={() => {
             setMobileMenuOpen(false);
             handleSelectDashboard();
+          }}
+          onSelectOperations={(target) => {
+            setMobileMenuOpen(false);
+            handleSelectOperations(target);
           }}
           onSelectAdmin={() => {
             setMobileMenuOpen(false);
@@ -230,6 +265,183 @@ export function AppShell({
         }
       >
         <div className="flex flex-col gap-4">
+          {canCreateFieldDraft || canCreateDocDraft ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-xs font-bold text-muted">{t('quickActions.opsSection')}</p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                {canCreateFieldDraft ? (
+                  <button
+                    type="button"
+                    data-testid="quick-action-ops-an"
+                    onClick={() => {
+                      setQuickActionsOpen(false);
+                      handleSelectOperations({
+                        tab: 'arrivalOpi',
+                        subTab: 'arrival',
+                        openCreate: true,
+                      });
+                    }}
+                    className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                      <PackagePlus className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-fg">
+                        {t('quickActions.opsAn')}
+                      </span>
+                      <span className="block text-xs text-muted">
+                        {t('quickActions.opsAnDesc')}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+                {canCreateDocDraft ? (
+                  <button
+                    type="button"
+                    data-testid="quick-action-ops-opi"
+                    onClick={() => {
+                      setQuickActionsOpen(false);
+                      handleSelectOperations({
+                        tab: 'arrivalOpi',
+                        subTab: 'opi',
+                        openCreate: true,
+                      });
+                    }}
+                    className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                      <ClipboardCheck className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-fg">
+                        {t('quickActions.opsOpi')}
+                      </span>
+                      <span className="block text-xs text-muted">
+                        {t('quickActions.opsOpiDesc')}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+                {canCreateDocDraft ? (
+                  <button
+                    type="button"
+                    data-testid="quick-action-ops-gcv"
+                    onClick={() => {
+                      setQuickActionsOpen(false);
+                      handleSelectOperations({ tab: 'gcv', openCreate: true });
+                    }}
+                    className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                      <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-fg">
+                        {t('quickActions.opsGcv')}
+                      </span>
+                      <span className="block text-xs text-muted">
+                        {t('quickActions.opsGcvDesc')}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+                {canCreateDocDraft ? (
+                  <button
+                    type="button"
+                    data-testid="quick-action-ops-miv"
+                    onClick={() => {
+                      setQuickActionsOpen(false);
+                      handleSelectOperations({ tab: 'miv', openCreate: true });
+                    }}
+                    className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                      <ClipboardList className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-fg">
+                        {t('quickActions.opsMiv')}
+                      </span>
+                      <span className="block text-xs text-muted">
+                        {t('quickActions.opsMivDesc')}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+                {canCreateDocDraft ? (
+                  <button
+                    type="button"
+                    data-testid="quick-action-ops-smr"
+                    onClick={() => {
+                      setQuickActionsOpen(false);
+                      handleSelectOperations({ tab: 'smrBmr', subTab: 'smr', openCreate: true });
+                    }}
+                    className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                      <RotateCcw className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-fg">
+                        {t('quickActions.opsSmr')}
+                      </span>
+                      <span className="block text-xs text-muted">
+                        {t('quickActions.opsSmrDesc')}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+                {canCreateFieldDraft ? (
+                  <button
+                    type="button"
+                    data-testid="quick-action-ops-temp"
+                    onClick={() => {
+                      setQuickActionsOpen(false);
+                      handleSelectOperations({
+                        tab: 'guardTemp',
+                        subTab: 'temp',
+                        openCreate: true,
+                      });
+                    }}
+                    className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                  >
+                    <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                      <Clock className="h-4 w-4" aria-hidden="true" />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-sm font-bold text-fg">
+                        {t('quickActions.opsTemp')}
+                      </span>
+                      <span className="block text-xs text-muted">
+                        {t('quickActions.opsTempDesc')}
+                      </span>
+                    </span>
+                  </button>
+                ) : null}
+              </div>
+              <button
+                type="button"
+                data-testid="quick-action-ops-overview"
+                onClick={() => {
+                  setQuickActionsOpen(false);
+                  handleSelectOperations({ tab: 'overview' });
+                }}
+                className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+              >
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.14)] text-fg">
+                  <Boxes className="h-4 w-4" aria-hidden="true" />
+                </span>
+                <span className="min-w-0">
+                  <span className="block text-sm font-bold text-fg">
+                    {t('nav.items.operations')}
+                  </span>
+                  <span className="block text-xs text-muted">{t('ops.subtitle')}</span>
+                </span>
+              </button>
+            </div>
+          ) : null}
+
           {user?.is_owner ? (
             <div className="flex flex-col gap-2">
               <p className="text-xs font-bold text-muted">{t('quickActions.adminSection')}</p>

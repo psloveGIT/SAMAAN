@@ -754,11 +754,490 @@ CREATE UNIQUE INDEX IF NOT EXISTS legacy_pdf_attachments_project_file_target_uid
   ON legacy_pdf_attachments (project_id, filename, matched_doc_type, COALESCE(matched_doc_no, ''));
 `;
 
+const PHASE3_SCHEMA_SQL = `
+-- Additive Phase 3 columns on existing Phase 2 stock tables
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS drum_no text;
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS cable_start_m numeric(18,3);
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS cable_end_m numeric(18,3);
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS bare_copper_weight_kg numeric(14,3);
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS qc_status text NOT NULL DEFAULT 'ok';
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS has_discrepancy boolean NOT NULL DEFAULT false;
+ALTER TABLE stock_lots ADD COLUMN IF NOT EXISTS arrival_notice_id uuid;
+
+ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS ref_doc_id uuid;
+ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS ref_line_id uuid;
+ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS reversal_of_move_id uuid;
+ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS party_name text;
+ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS location_code text;
+ALTER TABLE stock_moves ADD COLUMN IF NOT EXISTS note text;
+
+ALTER TABLE stock_moves DROP CONSTRAINT IF EXISTS stock_moves_move_type_chk;
+ALTER TABLE stock_moves ADD CONSTRAINT stock_moves_move_type_chk
+  CHECK (move_type IN ('legacy_baseline', 'legacy_adjustment', 'arrival_in', 'opi_pass', 'opi_quarantine', 'gcv_to_contractor', 'miv_issue', 'smr_return_good', 'smr_return_quarantine', 'temp_in', 'temp_exit', 'reversal'));
+
+CREATE INDEX IF NOT EXISTS stock_moves_project_ref_doc_idx
+  ON stock_moves (project_id, ref_doc_type, ref_doc_id);
+CREATE INDEX IF NOT EXISTS stock_moves_project_created_idx
+  ON stock_moves (project_id, created_at);
+CREATE INDEX IF NOT EXISTS stock_moves_reversal_idx
+  ON stock_moves (reversal_of_move_id);
+
+CREATE TABLE IF NOT EXISTS document_sequences (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  doc_type text NOT NULL,
+  prefix text NOT NULL,
+  last_seq integer NOT NULL DEFAULT 0,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE UNIQUE INDEX IF NOT EXISTS document_sequences_proj_type_prefix_uidx
+  ON document_sequences (project_id, doc_type, prefix);
+
+CREATE TABLE IF NOT EXISTS guard_pre_entries (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  permit_no text NOT NULL,
+  permit_no_norm text NOT NULL,
+  permit_date date NOT NULL,
+  in_transit_record_id uuid REFERENCES in_transit_records(id) ON DELETE SET NULL,
+  supplier_name text,
+  carrier_name text,
+  vehicle_plate text,
+  driver_name text,
+  bill_of_lading_no text,
+  package_count_declared integer,
+  gross_weight_declared_kg numeric(14,3),
+  security_officer_name text,
+  remarks text,
+  status text NOT NULL DEFAULT 'draft',
+  linked_arrival_id uuid,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT guard_pre_entries_status_chk
+    CHECK (status IN ('draft', 'verified', 'converted_to_arrival', 'cancelled'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS guard_pre_entries_project_permit_uidx
+  ON guard_pre_entries (project_id, permit_no_norm);
+CREATE INDEX IF NOT EXISTS guard_pre_entries_project_status_idx
+  ON guard_pre_entries (project_id, status);
+
+CREATE TABLE IF NOT EXISTS temporary_entries (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  entry_no text NOT NULL,
+  entry_no_norm text NOT NULL,
+  guard_permit_no text,
+  entry_date date NOT NULL,
+  party_id uuid REFERENCES parties(id) ON DELETE SET NULL,
+  party_name text NOT NULL,
+  vehicle_plate text,
+  driver_name text,
+  return_due_date date,
+  status text NOT NULL DEFAULT 'open',
+  closed_at timestamptz,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT temporary_entries_status_chk
+    CHECK (status IN ('open', 'partially_returned', 'closed'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS temporary_entries_project_no_uidx
+  ON temporary_entries (project_id, entry_no_norm);
+CREATE INDEX IF NOT EXISTS temporary_entries_project_status_idx
+  ON temporary_entries (project_id, status);
+
+CREATE TABLE IF NOT EXISTS temporary_entry_lines (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  temporary_entry_id uuid NOT NULL REFERENCES temporary_entries(id) ON DELETE CASCADE,
+  line_no integer NOT NULL,
+  description text NOT NULL,
+  serial_or_plate text,
+  uom text NOT NULL DEFAULT 'PCS',
+  qty_in numeric(18,3) NOT NULL,
+  qty_returned numeric(18,3) NOT NULL DEFAULT 0.000,
+  remarks text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS temporary_entry_lines_entry_idx
+  ON temporary_entry_lines (temporary_entry_id);
+
+CREATE TABLE IF NOT EXISTS temporary_entry_exits (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  temporary_entry_id uuid NOT NULL REFERENCES temporary_entries(id) ON DELETE CASCADE,
+  exit_date date NOT NULL,
+  exit_permit_no text,
+  receiver_name text,
+  lines_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS temporary_entry_exits_entry_idx
+  ON temporary_entry_exits (temporary_entry_id);
+
+CREATE TABLE IF NOT EXISTS arrival_notices (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  an_no text NOT NULL,
+  an_no_norm text NOT NULL,
+  arrival_date date NOT NULL,
+  source_type text NOT NULL DEFAULT 'direct',
+  in_transit_record_id uuid REFERENCES in_transit_records(id) ON DELETE SET NULL,
+  guard_pre_entry_id uuid REFERENCES guard_pre_entries(id) ON DELETE SET NULL,
+  is_hand_carry boolean NOT NULL DEFAULT false,
+  supplier_name text,
+  release_no text,
+  packing_list_no text,
+  waybill_no text,
+  vehicle_plate text,
+  driver_name text,
+  carrier_name text,
+  unit_code text,
+  unloading_place text,
+  package_count integer,
+  packaging_type text,
+  gross_weight_kg numeric(14,3),
+  net_weight_kg numeric(14,3),
+  scale_weight_kg numeric(14,3),
+  length_mm numeric(10,1),
+  width_mm numeric(10,1),
+  height_mm numeric(10,1),
+  status text NOT NULL DEFAULT 'draft',
+  posted_at timestamptz,
+  posted_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversed_at timestamptz,
+  reversed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversal_reason text,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT arrival_notices_status_chk
+    CHECK (status IN ('draft', 'posted', 'cancelled'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS arrival_notices_project_no_uidx
+  ON arrival_notices (project_id, an_no_norm);
+CREATE INDEX IF NOT EXISTS arrival_notices_project_status_idx
+  ON arrival_notices (project_id, status);
+
+CREATE TABLE IF NOT EXISTS arrival_notice_lines (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  arrival_notice_id uuid NOT NULL REFERENCES arrival_notices(id) ON DELETE CASCADE,
+  line_no integer NOT NULL,
+  lot_id uuid REFERENCES stock_lots(id) ON DELETE SET NULL,
+  package_no text,
+  item_no text,
+  tag_kks text,
+  material_code text,
+  description_en text NOT NULL,
+  description_fa text,
+  technical_info text,
+  uom text NOT NULL DEFAULT 'PCS',
+  qty_packing_list numeric(18,3),
+  qty_arrived numeric(18,3) NOT NULL,
+  gross_weight_kg numeric(14,3),
+  net_weight_kg numeric(14,3),
+  unit_code text,
+  system_name text,
+  subsystem_name text,
+  location_code text,
+  storage_class text,
+  is_spare_part boolean NOT NULL DEFAULT false,
+  remarks text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT arrival_notice_lines_storage_class_chk
+    CHECK (storage_class IS NULL OR storage_class IN ('A', 'B', 'C', 'D'))
+);
+CREATE INDEX IF NOT EXISTS arrival_notice_lines_an_idx
+  ON arrival_notice_lines (arrival_notice_id);
+
+CREATE TABLE IF NOT EXISTS opi_records (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  opi_no text NOT NULL,
+  opi_no_norm text NOT NULL,
+  opi_date date NOT NULL,
+  arrival_notice_id uuid REFERENCES arrival_notices(id) ON DELETE SET NULL,
+  inspector_name text,
+  has_discrepancy boolean NOT NULL DEFAULT false,
+  auto_issue_gcv boolean NOT NULL DEFAULT false,
+  gcv_no_requested text,
+  gcv_contractor_name text,
+  linked_gcv_id uuid,
+  status text NOT NULL DEFAULT 'draft',
+  posted_at timestamptz,
+  posted_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversed_at timestamptz,
+  reversed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversal_reason text,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT opi_records_status_chk
+    CHECK (status IN ('draft', 'posted', 'cancelled'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS opi_records_project_no_uidx
+  ON opi_records (project_id, opi_no_norm);
+CREATE INDEX IF NOT EXISTS opi_records_project_status_idx
+  ON opi_records (project_id, status);
+
+CREATE TABLE IF NOT EXISTS opi_lines (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  opi_record_id uuid NOT NULL REFERENCES opi_records(id) ON DELETE CASCADE,
+  line_no integer NOT NULL,
+  lot_id uuid NOT NULL REFERENCES stock_lots(id) ON DELETE RESTRICT,
+  arrival_notice_line_id uuid REFERENCES arrival_notice_lines(id) ON DELETE SET NULL,
+  source_owner_bucket text NOT NULL DEFAULT 'org',
+  qty_good numeric(18,3) NOT NULL DEFAULT 0.000,
+  qty_quarantine numeric(18,3) NOT NULL DEFAULT 0.000,
+  gcv_qty numeric(18,3),
+  heat_batch_no text,
+  expiry_date date,
+  drum_no text,
+  cable_start_m numeric(18,3),
+  cable_end_m numeric(18,3),
+  bare_copper_weight_kg numeric(14,3),
+  storage_class text,
+  location_code text,
+  is_spare_part boolean,
+  has_discrepancy boolean NOT NULL DEFAULT false,
+  discrepancy_notes text,
+  remarks text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT opi_lines_storage_class_chk
+    CHECK (storage_class IS NULL OR storage_class IN ('A', 'B', 'C', 'D')),
+  CONSTRAINT opi_lines_source_owner_chk
+    CHECK (source_owner_bucket IN ('org', 'contractor'))
+);
+CREATE INDEX IF NOT EXISTS opi_lines_opi_idx
+  ON opi_lines (opi_record_id);
+
+CREATE TABLE IF NOT EXISTS gcv_vouchers (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  gcv_no text NOT NULL,
+  gcv_no_norm text NOT NULL,
+  gcv_date date NOT NULL,
+  contractor_id uuid REFERENCES parties(id) ON DELETE SET NULL,
+  contractor_name text NOT NULL,
+  opi_record_id uuid REFERENCES opi_records(id) ON DELETE SET NULL,
+  receiver_name text,
+  status text NOT NULL DEFAULT 'draft',
+  posted_at timestamptz,
+  posted_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversed_at timestamptz,
+  reversed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversal_reason text,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT gcv_vouchers_status_chk
+    CHECK (status IN ('draft', 'posted', 'cancelled'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS gcv_vouchers_project_no_uidx
+  ON gcv_vouchers (project_id, gcv_no_norm);
+CREATE INDEX IF NOT EXISTS gcv_vouchers_project_status_idx
+  ON gcv_vouchers (project_id, status);
+
+CREATE TABLE IF NOT EXISTS gcv_lines (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  gcv_voucher_id uuid NOT NULL REFERENCES gcv_vouchers(id) ON DELETE CASCADE,
+  line_no integer NOT NULL,
+  lot_id uuid NOT NULL REFERENCES stock_lots(id) ON DELETE RESTRICT,
+  qty numeric(18,3) NOT NULL,
+  quality_bucket text NOT NULL DEFAULT 'good',
+  remarks text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT gcv_lines_quality_chk
+    CHECK (quality_bucket IN ('good', 'unopened'))
+);
+CREATE INDEX IF NOT EXISTS gcv_lines_gcv_idx
+  ON gcv_lines (gcv_voucher_id);
+
+CREATE TABLE IF NOT EXISTS miv_requests (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  miv_no text NOT NULL,
+  miv_no_norm text NOT NULL,
+  request_date date NOT NULL,
+  contractor_id uuid REFERENCES parties(id) ON DELETE SET NULL,
+  contractor_name text,
+  requester_name text NOT NULL,
+  unit_code text,
+  system_name text,
+  issuance_mode text NOT NULL DEFAULT 'full',
+  status text NOT NULL DEFAULT 'approved',
+  cancelled_at timestamptz,
+  cancelled_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  cancel_reason text,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT miv_requests_mode_chk
+    CHECK (issuance_mode IN ('full', 'partial')),
+  CONSTRAINT miv_requests_status_chk
+    CHECK (status IN ('draft', 'approved', 'partially_issued', 'fully_issued', 'cancelled'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS miv_requests_project_no_uidx
+  ON miv_requests (project_id, miv_no_norm);
+CREATE INDEX IF NOT EXISTS miv_requests_project_status_idx
+  ON miv_requests (project_id, status);
+
+CREATE TABLE IF NOT EXISTS miv_request_lines (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  miv_request_id uuid NOT NULL REFERENCES miv_requests(id) ON DELETE CASCADE,
+  line_no integer NOT NULL,
+  lot_id uuid NOT NULL REFERENCES stock_lots(id) ON DELETE RESTRICT,
+  requested_qty numeric(18,3) NOT NULL,
+  issued_qty numeric(18,3) NOT NULL DEFAULT 0.000,
+  source_owner_bucket text NOT NULL,
+  source_quality_bucket text NOT NULL DEFAULT 'good',
+  remarks text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT miv_request_lines_owner_chk
+    CHECK (source_owner_bucket IN ('org', 'contractor')),
+  CONSTRAINT miv_request_lines_quality_chk
+    CHECK (source_quality_bucket IN ('good', 'quarantine'))
+);
+CREATE INDEX IF NOT EXISTS miv_request_lines_req_idx
+  ON miv_request_lines (miv_request_id);
+
+CREATE TABLE IF NOT EXISTS miv_issues (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  miv_request_id uuid NOT NULL REFERENCES miv_requests(id) ON DELETE CASCADE,
+  issue_seq integer NOT NULL,
+  issue_no text NOT NULL,
+  issue_date date NOT NULL,
+  receiver_name text NOT NULL,
+  status text NOT NULL DEFAULT 'posted',
+  spare_override_reason text,
+  spare_override_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  quarantine_override_reason text,
+  remarks text,
+  posted_at timestamptz NOT NULL DEFAULT now(),
+  posted_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversed_at timestamptz,
+  reversed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT miv_issues_status_chk
+    CHECK (status IN ('posted', 'reversed'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS miv_issues_req_seq_uidx
+  ON miv_issues (miv_request_id, issue_seq);
+CREATE INDEX IF NOT EXISTS miv_issues_project_req_idx
+  ON miv_issues (project_id, miv_request_id);
+
+CREATE TABLE IF NOT EXISTS miv_issue_lines (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  miv_issue_id uuid NOT NULL REFERENCES miv_issues(id) ON DELETE CASCADE,
+  miv_request_line_id uuid NOT NULL REFERENCES miv_request_lines(id) ON DELETE RESTRICT,
+  lot_id uuid NOT NULL REFERENCES stock_lots(id) ON DELETE RESTRICT,
+  issued_qty numeric(18,3) NOT NULL,
+  source_owner_bucket text NOT NULL,
+  source_quality_bucket text NOT NULL DEFAULT 'good',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT miv_issue_lines_owner_chk
+    CHECK (source_owner_bucket IN ('org', 'contractor')),
+  CONSTRAINT miv_issue_lines_quality_chk
+    CHECK (source_quality_bucket IN ('good', 'quarantine'))
+);
+CREATE INDEX IF NOT EXISTS miv_issue_lines_issue_idx
+  ON miv_issue_lines (miv_issue_id);
+
+CREATE TABLE IF NOT EXISTS smr_returns (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  smr_no text NOT NULL,
+  smr_no_norm text NOT NULL,
+  return_date date NOT NULL,
+  contractor_id uuid REFERENCES parties(id) ON DELETE SET NULL,
+  contractor_name text,
+  target_owner_bucket text NOT NULL DEFAULT 'contractor',
+  release_note_no text,
+  status text NOT NULL DEFAULT 'draft',
+  posted_at timestamptz,
+  posted_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversed_at timestamptz,
+  reversed_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  reversal_reason text,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT smr_returns_owner_chk
+    CHECK (target_owner_bucket IN ('contractor', 'org')),
+  CONSTRAINT smr_returns_status_chk
+    CHECK (status IN ('draft', 'posted', 'cancelled'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS smr_returns_project_no_uidx
+  ON smr_returns (project_id, smr_no_norm);
+CREATE INDEX IF NOT EXISTS smr_returns_project_status_idx
+  ON smr_returns (project_id, status);
+
+CREATE TABLE IF NOT EXISTS smr_return_lines (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  smr_return_id uuid NOT NULL REFERENCES smr_returns(id) ON DELETE CASCADE,
+  line_no integer NOT NULL,
+  lot_id uuid NOT NULL REFERENCES stock_lots(id) ON DELETE RESTRICT,
+  qty_returned numeric(18,3) NOT NULL,
+  condition_grade text NOT NULL DEFAULT 'good',
+  return_reason text,
+  remarks text,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT smr_return_lines_condition_chk
+    CHECK (condition_grade IN ('good', 'quarantine', 'scrap'))
+);
+CREATE INDEX IF NOT EXISTS smr_return_lines_smr_idx
+  ON smr_return_lines (smr_return_id);
+
+CREATE TABLE IF NOT EXISTS bmr_reports (
+  id uuid PRIMARY KEY,
+  project_id uuid NOT NULL REFERENCES projects(id) ON DELETE RESTRICT,
+  bmr_no text NOT NULL,
+  bmr_no_norm text NOT NULL,
+  report_date date NOT NULL,
+  title text,
+  filter_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  summary_json jsonb NOT NULL DEFAULT '{}'::jsonb,
+  lines_json jsonb NOT NULL DEFAULT '[]'::jsonb,
+  status text NOT NULL DEFAULT 'draft',
+  finalized_at timestamptz,
+  finalized_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  remarks text,
+  created_by uuid REFERENCES users(id) ON DELETE SET NULL,
+  created_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT bmr_reports_status_chk
+    CHECK (status IN ('draft', 'finalized'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS bmr_reports_project_no_uidx
+  ON bmr_reports (project_id, bmr_no_norm);
+CREATE INDEX IF NOT EXISTS bmr_reports_project_status_idx
+  ON bmr_reports (project_id, status);
+`;
+
 /**
- * Ensures all Phase 1 & Phase 2 relational tables and indexes exist cleanly on both
+ * Ensures all Phase 1, Phase 2 & Phase 3 relational tables and indexes exist cleanly on both
  * embedded PGlite (local dev / Vitest) and PostgreSQL 16 (production).
  */
 export async function ensureSchema(db: DbHandle): Promise<void> {
   await db.execSql(PHASE1_SCHEMA_SQL);
   await db.execSql(PHASE2_SCHEMA_SQL);
+  await db.execSql(PHASE3_SCHEMA_SQL);
 }

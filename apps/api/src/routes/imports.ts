@@ -3842,6 +3842,19 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
                 .where(eq(stockMoves.projectId, projCtx.project.id))
                 .groupBy(stockMoves.lotId, stockMoves.ownerBucket, stockMoves.qualityBucket)
             : [];
+        const liveMoveLotRows =
+          lotRows.length > 0
+            ? await db.orm
+                .selectDistinct({ lotId: stockMoves.lotId })
+                .from(stockMoves)
+                .where(
+                  and(
+                    eq(stockMoves.projectId, projCtx.project.id),
+                    eq(stockMoves.isLegacyBaseline, false),
+                  ),
+                )
+            : [];
+        const liveMoveLotIds = new Set(liveMoveLotRows.map((r) => r.lotId));
         const exportBalancesByLot = aggregateLedgerBalances(exportMoveRows);
 
         const workbookBuffer = await exportLegacyWorkbook(
@@ -3937,7 +3950,14 @@ export function registerImportRoutes(app: FastifyInstance, deps: ImportRoutesDep
               balance_status: r.balanceStatus,
               remarks: r.remarks,
               ledger_balances: exportBalancesByLot.get(r.id) ?? null,
-              custom_fields: redactCustomFields(r.customFields, includeFinancials),
+              custom_fields: (() => {
+                const redacted = redactCustomFields(r.customFields, includeFinancials);
+                if (!liveMoveLotIds.has(r.id)) return redacted;
+                const copy = { ...redacted };
+                delete copy['موجودی مپنا'];
+                delete copy['موجودی پیمانکار'];
+                return copy;
+              })(),
             })),
             freight_liquidity: liqRows.map((r) => ({
               source_row_no: r.sourceRowNo,

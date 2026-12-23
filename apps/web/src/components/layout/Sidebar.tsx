@@ -1,22 +1,25 @@
-import { isModuleEnabled, resolveFeatureFlags } from '@samaan/shared';
+import { isModuleEnabled, type ModuleKey, resolveFeatureFlags } from '@samaan/shared';
 import { ChevronLeft, ChevronRight, Settings } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SamaanLogo } from '../../brand/SamaanLogo';
 import { useAuth } from '../../features/auth/AuthProvider';
+import type { OpsNavTarget } from '../../features/operations/opsTypes';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppButton } from '../ui';
 import { NAV_GROUP_ORDER, NAV_ITEMS } from './navConfig';
 
-export type AppRoute = 'dashboard' | 'admin' | 'imports';
+export type AppRoute = 'dashboard' | 'operations' | 'admin' | 'imports';
 
 export interface SidebarContentProps {
   collapsed: boolean;
   excludeSettings?: boolean;
   activeRoute: AppRoute;
+  activeOpsTarget?: OpsNavTarget;
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
+  onSelectOperations: (target?: OpsNavTarget) => void;
   onSelectAdmin: () => void;
   onSelectImports: () => void;
 }
@@ -25,8 +28,10 @@ export function SidebarNavContent({
   collapsed,
   excludeSettings = false,
   activeRoute,
+  activeOpsTarget,
   onOpenSettings,
   onSelectDashboard,
+  onSelectOperations,
   onSelectAdmin,
   onSelectImports,
 }: SidebarContentProps) {
@@ -36,7 +41,14 @@ export function SidebarNavContent({
   const isOwner = Boolean(user?.is_owner);
   const perms = tenancy?.permissions ?? [];
 
-  const flags = useMemo(() => resolveFeatureFlags('standard'), []);
+  const flags = useMemo(
+    () =>
+      resolveFeatureFlags(
+        'standard',
+        tenancy?.project.feature_flags as Partial<Record<ModuleKey, boolean>> | undefined,
+      ),
+    [tenancy?.project.feature_flags],
+  );
   const visibleItems = useMemo(
     () =>
       NAV_ITEMS.filter(
@@ -71,11 +83,16 @@ export function SidebarNavContent({
             {items.map((item) => {
               const Icon = item.icon;
               const isDashboard = item.action === 'dashboard';
+              const isOperations = item.action === 'operations';
               const isAdmin = item.action === 'admin';
               const isImports = item.action === 'imports';
               const isSettings = item.action === 'settings';
               const isActive =
                 (isDashboard && activeRoute === 'dashboard') ||
+                (isOperations &&
+                  activeRoute === 'operations' &&
+                  item.opsTarget?.tab === (activeOpsTarget?.tab ?? 'overview') &&
+                  (!item.opsTarget?.subTab || item.opsTarget.subTab === activeOpsTarget?.subTab)) ||
                 (isAdmin && activeRoute === 'admin') ||
                 (isImports && activeRoute === 'imports');
               const label = t(item.labelKey);
@@ -92,6 +109,8 @@ export function SidebarNavContent({
                       onOpenSettings();
                     } else if (isDashboard) {
                       onSelectDashboard();
+                    } else if (isOperations) {
+                      onSelectOperations(item.opsTarget);
                     } else if (isAdmin) {
                       onSelectAdmin();
                     } else if (isImports) {
@@ -136,8 +155,10 @@ export function SidebarNavContent({
 
 export interface DesktopSidebarProps {
   activeRoute: AppRoute;
+  activeOpsTarget?: OpsNavTarget;
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
+  onSelectOperations: (target?: OpsNavTarget) => void;
   onSelectAdmin: () => void;
   onSelectImports: () => void;
 }
@@ -153,8 +174,10 @@ function formatOrgWithCode(name: string, code?: string): string {
 
 export function DesktopSidebar({
   activeRoute,
+  activeOpsTarget,
   onOpenSettings,
   onSelectDashboard,
+  onSelectOperations,
   onSelectAdmin,
   onSelectImports,
 }: DesktopSidebarProps) {
@@ -238,8 +261,10 @@ export function DesktopSidebar({
         collapsed={collapsed}
         excludeSettings
         activeRoute={activeRoute}
+        activeOpsTarget={activeOpsTarget}
         onOpenSettings={onOpenSettings}
         onSelectDashboard={onSelectDashboard}
+        onSelectOperations={onSelectOperations}
         onSelectAdmin={onSelectAdmin}
         onSelectImports={onSelectImports}
       />

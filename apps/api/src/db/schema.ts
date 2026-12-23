@@ -773,6 +773,13 @@ export const stockLots = pgTable(
     grossWeightKg: numeric('gross_weight_kg', { precision: 14, scale: 3 }),
     heatBatchNo: text('heat_batch_no'),
     expiryDate: date('expiry_date'),
+    drumNo: text('drum_no'),
+    cableStartM: numeric('cable_start_m', { precision: 18, scale: 3 }),
+    cableEndM: numeric('cable_end_m', { precision: 18, scale: 3 }),
+    bareCopperWeightKg: numeric('bare_copper_weight_kg', { precision: 14, scale: 3 }),
+    qcStatus: text('qc_status').default('ok').notNull(),
+    hasDiscrepancy: boolean('has_discrepancy').default(false).notNull(),
+    arrivalNoticeId: uuid('arrival_notice_id'),
     isSparePart: boolean('is_spare_part').default(false).notNull(),
     opiStatus: text('opi_status'),
     opiNo: text('opi_no'),
@@ -871,6 +878,12 @@ export const stockMoves = pgTable(
     qtyDelta: numeric('qty_delta', { precision: 18, scale: 3 }).notNull(),
     refDocType: text('ref_doc_type'),
     refDocNo: text('ref_doc_no'),
+    refDocId: uuid('ref_doc_id'),
+    refLineId: uuid('ref_line_id'),
+    reversalOfMoveId: uuid('reversal_of_move_id'),
+    partyName: text('party_name'),
+    locationCode: text('location_code'),
+    note: text('note'),
     isLegacyBaseline: boolean('is_legacy_baseline').default(false).notNull(),
     importBatchId: uuid('import_batch_id').references(() => importBatches.id, {
       onDelete: 'set null',
@@ -886,6 +899,9 @@ export const stockMoves = pgTable(
       table.qualityBucket,
     ),
     index('stock_moves_batch_idx').on(table.importBatchId),
+    index('stock_moves_project_ref_doc_idx').on(table.projectId, table.refDocType, table.refDocId),
+    index('stock_moves_project_created_idx').on(table.projectId, table.createdAt),
+    index('stock_moves_reversal_idx').on(table.reversalOfMoveId),
     check(
       'stock_moves_owner_bucket_chk',
       sql`${table.ownerBucket} IN ('org', 'contractor', 'site_installed')`,
@@ -893,6 +909,10 @@ export const stockMoves = pgTable(
     check(
       'stock_moves_quality_bucket_chk',
       sql`${table.qualityBucket} IN ('unopened', 'good', 'quarantine')`,
+    ),
+    check(
+      'stock_moves_move_type_chk',
+      sql`${table.moveType} IN ('legacy_baseline', 'legacy_adjustment', 'arrival_in', 'opi_pass', 'opi_quarantine', 'gcv_to_contractor', 'miv_issue', 'smr_return_good', 'smr_return_quarantine', 'temp_in', 'temp_exit', 'reversal')`,
     ),
     check('stock_moves_qty_delta_nonzero_chk', sql`${table.qtyDelta} <> 0`),
   ],
@@ -983,5 +1003,606 @@ export const legacyPdfAttachments = pgTable(
       'legacy_pdf_attachments_confidence_chk',
       sql`${table.confidence} >= 0 AND ${table.confidence} <= 100`,
     ),
+  ],
+);
+
+// ============================================================================
+// Phase 3 — Live Warehouse Operations Core Tables
+// ============================================================================
+
+export const documentSequences = pgTable(
+  'document_sequences',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    docType: text('doc_type').notNull(),
+    prefix: text('prefix').notNull(),
+    lastSeq: integer('last_seq').default(0).notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('document_sequences_proj_type_prefix_uidx').on(
+      table.projectId,
+      table.docType,
+      table.prefix,
+    ),
+  ],
+);
+
+export const guardPreEntries = pgTable(
+  'guard_pre_entries',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    permitNo: text('permit_no').notNull(),
+    permitNoNorm: text('permit_no_norm').notNull(),
+    permitDate: date('permit_date').notNull(),
+    inTransitRecordId: uuid('in_transit_record_id').references(() => inTransitRecords.id, {
+      onDelete: 'set null',
+    }),
+    supplierName: text('supplier_name'),
+    carrierName: text('carrier_name'),
+    vehiclePlate: text('vehicle_plate'),
+    driverName: text('driver_name'),
+    billOfLadingNo: text('bill_of_lading_no'),
+    packageCountDeclared: integer('package_count_declared'),
+    grossWeightDeclaredKg: numeric('gross_weight_declared_kg', { precision: 14, scale: 3 }),
+    securityOfficerName: text('security_officer_name'),
+    remarks: text('remarks'),
+    status: text('status').default('draft').notNull(),
+    linkedArrivalId: uuid('linked_arrival_id'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('guard_pre_entries_project_permit_uidx').on(table.projectId, table.permitNoNorm),
+    index('guard_pre_entries_project_status_idx').on(table.projectId, table.status),
+    check(
+      'guard_pre_entries_status_chk',
+      sql`${table.status} IN ('draft', 'verified', 'converted_to_arrival', 'cancelled')`,
+    ),
+  ],
+);
+
+export const temporaryEntries = pgTable(
+  'temporary_entries',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    entryNo: text('entry_no').notNull(),
+    entryNoNorm: text('entry_no_norm').notNull(),
+    guardPermitNo: text('guard_permit_no'),
+    entryDate: date('entry_date').notNull(),
+    partyId: uuid('party_id').references(() => parties.id, { onDelete: 'set null' }),
+    partyName: text('party_name').notNull(),
+    vehiclePlate: text('vehicle_plate'),
+    driverName: text('driver_name'),
+    returnDueDate: date('return_due_date'),
+    status: text('status').default('open').notNull(),
+    closedAt: timestamp('closed_at', { withTimezone: true }),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('temporary_entries_project_no_uidx').on(table.projectId, table.entryNoNorm),
+    index('temporary_entries_project_status_idx').on(table.projectId, table.status),
+    check(
+      'temporary_entries_status_chk',
+      sql`${table.status} IN ('open', 'partially_returned', 'closed')`,
+    ),
+  ],
+);
+
+export const temporaryEntryLines = pgTable(
+  'temporary_entry_lines',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    temporaryEntryId: uuid('temporary_entry_id')
+      .notNull()
+      .references(() => temporaryEntries.id, { onDelete: 'cascade' }),
+    lineNo: integer('line_no').notNull(),
+    description: text('description').notNull(),
+    serialOrPlate: text('serial_or_plate'),
+    uom: text('uom').default('PCS').notNull(),
+    qtyIn: numeric('qty_in', { precision: 18, scale: 3 }).notNull(),
+    qtyReturned: numeric('qty_returned', { precision: 18, scale: 3 }).default('0.000').notNull(),
+    remarks: text('remarks'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('temporary_entry_lines_entry_idx').on(table.temporaryEntryId)],
+);
+
+export const temporaryEntryExits = pgTable(
+  'temporary_entry_exits',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    temporaryEntryId: uuid('temporary_entry_id')
+      .notNull()
+      .references(() => temporaryEntries.id, { onDelete: 'cascade' }),
+    exitDate: date('exit_date').notNull(),
+    exitPermitNo: text('exit_permit_no'),
+    receiverName: text('receiver_name'),
+    linesJson: jsonb('lines_json')
+      .$type<Array<{ line_id: string; description: string; qty_exit: string }>>()
+      .default([])
+      .notNull(),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [index('temporary_entry_exits_entry_idx').on(table.temporaryEntryId)],
+);
+
+export const arrivalNotices = pgTable(
+  'arrival_notices',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    anNo: text('an_no').notNull(),
+    anNoNorm: text('an_no_norm').notNull(),
+    arrivalDate: date('arrival_date').notNull(),
+    sourceType: text('source_type').default('direct').notNull(),
+    inTransitRecordId: uuid('in_transit_record_id').references(() => inTransitRecords.id, {
+      onDelete: 'set null',
+    }),
+    guardPreEntryId: uuid('guard_pre_entry_id').references(() => guardPreEntries.id, {
+      onDelete: 'set null',
+    }),
+    isHandCarry: boolean('is_hand_carry').default(false).notNull(),
+    supplierName: text('supplier_name'),
+    releaseNo: text('release_no'),
+    packingListNo: text('packing_list_no'),
+    waybillNo: text('waybill_no'),
+    vehiclePlate: text('vehicle_plate'),
+    driverName: text('driver_name'),
+    carrierName: text('carrier_name'),
+    unitCode: text('unit_code'),
+    unloadingPlace: text('unloading_place'),
+    packageCount: integer('package_count'),
+    packagingType: text('packaging_type'),
+    grossWeightKg: numeric('gross_weight_kg', { precision: 14, scale: 3 }),
+    netWeightKg: numeric('net_weight_kg', { precision: 14, scale: 3 }),
+    scaleWeightKg: numeric('scale_weight_kg', { precision: 14, scale: 3 }),
+    lengthMm: numeric('length_mm', { precision: 10, scale: 1 }),
+    widthMm: numeric('width_mm', { precision: 10, scale: 1 }),
+    heightMm: numeric('height_mm', { precision: 10, scale: 1 }),
+    status: text('status').default('draft').notNull(),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    postedBy: uuid('posted_by').references(() => users.id, { onDelete: 'set null' }),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    reversedBy: uuid('reversed_by').references(() => users.id, { onDelete: 'set null' }),
+    reversalReason: text('reversal_reason'),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('arrival_notices_project_no_uidx').on(table.projectId, table.anNoNorm),
+    index('arrival_notices_project_status_idx').on(table.projectId, table.status),
+    check('arrival_notices_status_chk', sql`${table.status} IN ('draft', 'posted', 'cancelled')`),
+  ],
+);
+
+export const arrivalNoticeLines = pgTable(
+  'arrival_notice_lines',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    arrivalNoticeId: uuid('arrival_notice_id')
+      .notNull()
+      .references(() => arrivalNotices.id, { onDelete: 'cascade' }),
+    lineNo: integer('line_no').notNull(),
+    lotId: uuid('lot_id').references(() => stockLots.id, { onDelete: 'set null' }),
+    packageNo: text('package_no'),
+    itemNo: text('item_no'),
+    tagKks: text('tag_kks'),
+    materialCode: text('material_code'),
+    descriptionEn: text('description_en').notNull(),
+    descriptionFa: text('description_fa'),
+    technicalInfo: text('technical_info'),
+    uom: text('uom').default('PCS').notNull(),
+    qtyPackingList: numeric('qty_packing_list', { precision: 18, scale: 3 }),
+    qtyArrived: numeric('qty_arrived', { precision: 18, scale: 3 }).notNull(),
+    grossWeightKg: numeric('gross_weight_kg', { precision: 14, scale: 3 }),
+    netWeightKg: numeric('net_weight_kg', { precision: 14, scale: 3 }),
+    unitCode: text('unit_code'),
+    systemName: text('system_name'),
+    subsystemName: text('subsystem_name'),
+    locationCode: text('location_code'),
+    storageClass: text('storage_class'),
+    isSparePart: boolean('is_spare_part').default(false).notNull(),
+    remarks: text('remarks'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('arrival_notice_lines_an_idx').on(table.arrivalNoticeId),
+    check(
+      'arrival_notice_lines_storage_class_chk',
+      sql`${table.storageClass} IS NULL OR ${table.storageClass} IN ('A', 'B', 'C', 'D')`,
+    ),
+  ],
+);
+
+export const opiRecords = pgTable(
+  'opi_records',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    opiNo: text('opi_no').notNull(),
+    opiNoNorm: text('opi_no_norm').notNull(),
+    opiDate: date('opi_date').notNull(),
+    arrivalNoticeId: uuid('arrival_notice_id').references(() => arrivalNotices.id, {
+      onDelete: 'set null',
+    }),
+    inspectorName: text('inspector_name'),
+    hasDiscrepancy: boolean('has_discrepancy').default(false).notNull(),
+    autoIssueGcv: boolean('auto_issue_gcv').default(false).notNull(),
+    gcvNoRequested: text('gcv_no_requested'),
+    gcvContractorName: text('gcv_contractor_name'),
+    linkedGcvId: uuid('linked_gcv_id'),
+    status: text('status').default('draft').notNull(),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    postedBy: uuid('posted_by').references(() => users.id, { onDelete: 'set null' }),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    reversedBy: uuid('reversed_by').references(() => users.id, { onDelete: 'set null' }),
+    reversalReason: text('reversal_reason'),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('opi_records_project_no_uidx').on(table.projectId, table.opiNoNorm),
+    index('opi_records_project_status_idx').on(table.projectId, table.status),
+    check('opi_records_status_chk', sql`${table.status} IN ('draft', 'posted', 'cancelled')`),
+  ],
+);
+
+export const opiLines = pgTable(
+  'opi_lines',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    opiRecordId: uuid('opi_record_id')
+      .notNull()
+      .references(() => opiRecords.id, { onDelete: 'cascade' }),
+    lineNo: integer('line_no').notNull(),
+    lotId: uuid('lot_id')
+      .notNull()
+      .references(() => stockLots.id, { onDelete: 'restrict' }),
+    arrivalNoticeLineId: uuid('arrival_notice_line_id').references(() => arrivalNoticeLines.id, {
+      onDelete: 'set null',
+    }),
+    sourceOwnerBucket: text('source_owner_bucket').default('org').notNull(),
+    qtyGood: numeric('qty_good', { precision: 18, scale: 3 }).default('0.000').notNull(),
+    qtyQuarantine: numeric('qty_quarantine', { precision: 18, scale: 3 })
+      .default('0.000')
+      .notNull(),
+    gcvQty: numeric('gcv_qty', { precision: 18, scale: 3 }),
+    heatBatchNo: text('heat_batch_no'),
+    expiryDate: date('expiry_date'),
+    drumNo: text('drum_no'),
+    cableStartM: numeric('cable_start_m', { precision: 18, scale: 3 }),
+    cableEndM: numeric('cable_end_m', { precision: 18, scale: 3 }),
+    bareCopperWeightKg: numeric('bare_copper_weight_kg', { precision: 14, scale: 3 }),
+    storageClass: text('storage_class'),
+    locationCode: text('location_code'),
+    isSparePart: boolean('is_spare_part'),
+    hasDiscrepancy: boolean('has_discrepancy').default(false).notNull(),
+    discrepancyNotes: text('discrepancy_notes'),
+    remarks: text('remarks'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('opi_lines_opi_idx').on(table.opiRecordId),
+    check(
+      'opi_lines_storage_class_chk',
+      sql`${table.storageClass} IS NULL OR ${table.storageClass} IN ('A', 'B', 'C', 'D')`,
+    ),
+    check('opi_lines_source_owner_chk', sql`${table.sourceOwnerBucket} IN ('org', 'contractor')`),
+  ],
+);
+
+export const gcvVouchers = pgTable(
+  'gcv_vouchers',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    gcvNo: text('gcv_no').notNull(),
+    gcvNoNorm: text('gcv_no_norm').notNull(),
+    gcvDate: date('gcv_date').notNull(),
+    contractorId: uuid('contractor_id').references(() => parties.id, { onDelete: 'set null' }),
+    contractorName: text('contractor_name').notNull(),
+    opiRecordId: uuid('opi_record_id').references(() => opiRecords.id, { onDelete: 'set null' }),
+    receiverName: text('receiver_name'),
+    status: text('status').default('draft').notNull(),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    postedBy: uuid('posted_by').references(() => users.id, { onDelete: 'set null' }),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    reversedBy: uuid('reversed_by').references(() => users.id, { onDelete: 'set null' }),
+    reversalReason: text('reversal_reason'),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('gcv_vouchers_project_no_uidx').on(table.projectId, table.gcvNoNorm),
+    index('gcv_vouchers_project_status_idx').on(table.projectId, table.status),
+    check('gcv_vouchers_status_chk', sql`${table.status} IN ('draft', 'posted', 'cancelled')`),
+  ],
+);
+
+export const gcvLines = pgTable(
+  'gcv_lines',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    gcvVoucherId: uuid('gcv_voucher_id')
+      .notNull()
+      .references(() => gcvVouchers.id, { onDelete: 'cascade' }),
+    lineNo: integer('line_no').notNull(),
+    lotId: uuid('lot_id')
+      .notNull()
+      .references(() => stockLots.id, { onDelete: 'restrict' }),
+    qty: numeric('qty', { precision: 18, scale: 3 }).notNull(),
+    qualityBucket: text('quality_bucket').default('good').notNull(),
+    remarks: text('remarks'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('gcv_lines_gcv_idx').on(table.gcvVoucherId),
+    check('gcv_lines_quality_chk', sql`${table.qualityBucket} IN ('good', 'unopened')`),
+  ],
+);
+
+export const mivRequests = pgTable(
+  'miv_requests',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    mivNo: text('miv_no').notNull(),
+    mivNoNorm: text('miv_no_norm').notNull(),
+    requestDate: date('request_date').notNull(),
+    contractorId: uuid('contractor_id').references(() => parties.id, { onDelete: 'set null' }),
+    contractorName: text('contractor_name'),
+    requesterName: text('requester_name').notNull(),
+    unitCode: text('unit_code'),
+    systemName: text('system_name'),
+    issuanceMode: text('issuance_mode').default('full').notNull(),
+    status: text('status').default('approved').notNull(),
+    cancelledAt: timestamp('cancelled_at', { withTimezone: true }),
+    cancelledBy: uuid('cancelled_by').references(() => users.id, { onDelete: 'set null' }),
+    cancelReason: text('cancel_reason'),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('miv_requests_project_no_uidx').on(table.projectId, table.mivNoNorm),
+    index('miv_requests_project_status_idx').on(table.projectId, table.status),
+    check('miv_requests_mode_chk', sql`${table.issuanceMode} IN ('full', 'partial')`),
+    check(
+      'miv_requests_status_chk',
+      sql`${table.status} IN ('draft', 'approved', 'partially_issued', 'fully_issued', 'cancelled')`,
+    ),
+  ],
+);
+
+export const mivRequestLines = pgTable(
+  'miv_request_lines',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    mivRequestId: uuid('miv_request_id')
+      .notNull()
+      .references(() => mivRequests.id, { onDelete: 'cascade' }),
+    lineNo: integer('line_no').notNull(),
+    lotId: uuid('lot_id')
+      .notNull()
+      .references(() => stockLots.id, { onDelete: 'restrict' }),
+    requestedQty: numeric('requested_qty', { precision: 18, scale: 3 }).notNull(),
+    issuedQty: numeric('issued_qty', { precision: 18, scale: 3 }).default('0.000').notNull(),
+    sourceOwnerBucket: text('source_owner_bucket').notNull(),
+    sourceQualityBucket: text('source_quality_bucket').default('good').notNull(),
+    remarks: text('remarks'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('miv_request_lines_req_idx').on(table.mivRequestId),
+    check('miv_request_lines_owner_chk', sql`${table.sourceOwnerBucket} IN ('org', 'contractor')`),
+    check(
+      'miv_request_lines_quality_chk',
+      sql`${table.sourceQualityBucket} IN ('good', 'quarantine')`,
+    ),
+  ],
+);
+
+export const mivIssues = pgTable(
+  'miv_issues',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    mivRequestId: uuid('miv_request_id')
+      .notNull()
+      .references(() => mivRequests.id, { onDelete: 'cascade' }),
+    issueSeq: integer('issue_seq').notNull(),
+    issueNo: text('issue_no').notNull(),
+    issueDate: date('issue_date').notNull(),
+    receiverName: text('receiver_name').notNull(),
+    status: text('status').default('posted').notNull(),
+    spareOverrideReason: text('spare_override_reason'),
+    spareOverrideBy: uuid('spare_override_by').references(() => users.id, { onDelete: 'set null' }),
+    quarantineOverrideReason: text('quarantine_override_reason'),
+    remarks: text('remarks'),
+    postedAt: timestamp('posted_at', { withTimezone: true }).defaultNow().notNull(),
+    postedBy: uuid('posted_by').references(() => users.id, { onDelete: 'set null' }),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    reversedBy: uuid('reversed_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('miv_issues_req_seq_uidx').on(table.mivRequestId, table.issueSeq),
+    index('miv_issues_project_req_idx').on(table.projectId, table.mivRequestId),
+    check('miv_issues_status_chk', sql`${table.status} IN ('posted', 'reversed')`),
+  ],
+);
+
+export const mivIssueLines = pgTable(
+  'miv_issue_lines',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    mivIssueId: uuid('miv_issue_id')
+      .notNull()
+      .references(() => mivIssues.id, { onDelete: 'cascade' }),
+    mivRequestLineId: uuid('miv_request_line_id')
+      .notNull()
+      .references(() => mivRequestLines.id, { onDelete: 'restrict' }),
+    lotId: uuid('lot_id')
+      .notNull()
+      .references(() => stockLots.id, { onDelete: 'restrict' }),
+    issuedQty: numeric('issued_qty', { precision: 18, scale: 3 }).notNull(),
+    sourceOwnerBucket: text('source_owner_bucket').notNull(),
+    sourceQualityBucket: text('source_quality_bucket').default('good').notNull(),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('miv_issue_lines_issue_idx').on(table.mivIssueId),
+    check('miv_issue_lines_owner_chk', sql`${table.sourceOwnerBucket} IN ('org', 'contractor')`),
+    check(
+      'miv_issue_lines_quality_chk',
+      sql`${table.sourceQualityBucket} IN ('good', 'quarantine')`,
+    ),
+  ],
+);
+
+export const smrReturns = pgTable(
+  'smr_returns',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    smrNo: text('smr_no').notNull(),
+    smrNoNorm: text('smr_no_norm').notNull(),
+    returnDate: date('return_date').notNull(),
+    contractorId: uuid('contractor_id').references(() => parties.id, { onDelete: 'set null' }),
+    contractorName: text('contractor_name'),
+    targetOwnerBucket: text('target_owner_bucket').default('contractor').notNull(),
+    releaseNoteNo: text('release_note_no'),
+    status: text('status').default('draft').notNull(),
+    postedAt: timestamp('posted_at', { withTimezone: true }),
+    postedBy: uuid('posted_by').references(() => users.id, { onDelete: 'set null' }),
+    reversedAt: timestamp('reversed_at', { withTimezone: true }),
+    reversedBy: uuid('reversed_by').references(() => users.id, { onDelete: 'set null' }),
+    reversalReason: text('reversal_reason'),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('smr_returns_project_no_uidx').on(table.projectId, table.smrNoNorm),
+    index('smr_returns_project_status_idx').on(table.projectId, table.status),
+    check('smr_returns_owner_chk', sql`${table.targetOwnerBucket} IN ('contractor', 'org')`),
+    check('smr_returns_status_chk', sql`${table.status} IN ('draft', 'posted', 'cancelled')`),
+  ],
+);
+
+export const smrReturnLines = pgTable(
+  'smr_return_lines',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    smrReturnId: uuid('smr_return_id')
+      .notNull()
+      .references(() => smrReturns.id, { onDelete: 'cascade' }),
+    lineNo: integer('line_no').notNull(),
+    lotId: uuid('lot_id')
+      .notNull()
+      .references(() => stockLots.id, { onDelete: 'restrict' }),
+    qtyReturned: numeric('qty_returned', { precision: 18, scale: 3 }).notNull(),
+    conditionGrade: text('condition_grade').default('good').notNull(),
+    returnReason: text('return_reason'),
+    remarks: text('remarks'),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index('smr_return_lines_smr_idx').on(table.smrReturnId),
+    check(
+      'smr_return_lines_condition_chk',
+      sql`${table.conditionGrade} IN ('good', 'quarantine', 'scrap')`,
+    ),
+  ],
+);
+
+export const bmrReports = pgTable(
+  'bmr_reports',
+  {
+    id: uuid('id').primaryKey(),
+    projectId: uuid('project_id')
+      .notNull()
+      .references(() => projects.id, { onDelete: 'restrict' }),
+    bmrNo: text('bmr_no').notNull(),
+    bmrNoNorm: text('bmr_no_norm').notNull(),
+    reportDate: date('report_date').notNull(),
+    title: text('title'),
+    filterJson: jsonb('filter_json').$type<Record<string, unknown>>().default({}).notNull(),
+    summaryJson: jsonb('summary_json').$type<Record<string, unknown>>().default({}).notNull(),
+    linesJson: jsonb('lines_json').$type<Array<Record<string, unknown>>>().default([]).notNull(),
+    status: text('status').default('draft').notNull(),
+    finalizedAt: timestamp('finalized_at', { withTimezone: true }),
+    finalizedBy: uuid('finalized_by').references(() => users.id, { onDelete: 'set null' }),
+    remarks: text('remarks'),
+    createdBy: uuid('created_by').references(() => users.id, { onDelete: 'set null' }),
+    createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('bmr_reports_project_no_uidx').on(table.projectId, table.bmrNoNorm),
+    index('bmr_reports_project_status_idx').on(table.projectId, table.status),
+    check('bmr_reports_status_chk', sql`${table.status} IN ('draft', 'finalized')`),
   ],
 );

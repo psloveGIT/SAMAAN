@@ -226,3 +226,22 @@ export function canManageSessionPolicy(actor: Role): boolean {
 export function canAdminProject(actor: Role): boolean {
   return actor === 'owner';
 }
+
+/**
+ * Elevated operational override guard (`stock_count.approve` per `docs/07-roles-permissions.md`):
+ * owner, supply_manager, and supervisor by default (customizable via project overrides).
+ */
+export function canApproveSpareOverride(
+  role: Role,
+  overrides?: ProjectPermissionOverrides,
+): boolean {
+  return hasPermission(role, 'stock_count.approve', overrides);
+}
+
+/**
+ * Document reversal guard (`document.reverse` per `docs/07-roles-permissions.md`):
+ * owner, supply_manager, and supervisor by default (customizable via project overrides).
+ */
+export function canReverseDocument(role: Role, overrides?: ProjectPermissionOverrides): boolean {
+  return hasPermission(role, 'document.reverse', overrides);
+}

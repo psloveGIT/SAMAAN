@@ -1,6 +1,17 @@
 import type {
   AuthEventType,
+  BmrFilterQuery,
+  ConvertGuardPreEntryToAnInput,
+  CreateArrivalInput,
+  CreateBmrReportInput,
+  CreateGcvInput,
+  CreateGuardPreEntryInput,
   CreateImportMappingProfileInput,
+  CreateMivIssueInput,
+  CreateMivRequestInput,
+  CreateOpiInput,
+  CreateSmrInput,
+  CreateTemporaryEntryInput,
   ImportBatch,
   ImportBulkResolveInput,
   ImportCommitResult,
@@ -10,9 +21,12 @@ import type {
   LegacyPdfAttachment,
   LegacyPdfFileInput,
   LegacyPdfMatchCandidate,
+  OpsDocType,
+  RecordTempExitInput,
   RegistrationMode,
   Role,
   SelfRequestableRole,
+  UpdateGuardPreEntryInput,
 } from '@samaan/shared';
 import {
   type AdminProjectDto,
@@ -31,6 +45,25 @@ import {
   type LocationDto,
   type LoginResponseDto,
   type MeResponseDto,
+  type OpsArrivalDetailDto,
+  type OpsArrivalDto,
+  type OpsArrivalLineDto,
+  type OpsBmrCalculationDto,
+  type OpsBmrReportDto,
+  type OpsGcvDetailDto,
+  type OpsGcvDto,
+  type OpsGuardPreEntryDto,
+  type OpsLotLedgerDto,
+  type OpsMivDetailDto,
+  type OpsMivDto,
+  type OpsMivIssueDto,
+  type OpsNextNumberDto,
+  type OpsOpiDetailDto,
+  type OpsOpiDto,
+  type OpsSmrDetailDto,
+  type OpsSmrDto,
+  type OpsSummaryDto,
+  type OpsTemporaryEntryDto,
   type OrganizationDto,
   type OtpVerifyResponseDto,
   type PublicProjectOptionDto,
@@ -1457,6 +1490,419 @@ export const samaanApi = {
           method: 'DELETE',
         }),
       () => demoBackend.importClearProjectData(),
+    );
+  },
+
+  // --- Phase 3: Live Warehouse Operations ---
+  opsGetSummary(): Promise<OpsSummaryDto> {
+    return withFallback(
+      () => httpRequest<OpsSummaryDto>('/api/v1/ops/summary'),
+      () => demoBackend.opsGetSummary(),
+    );
+  },
+
+  opsGetNextNumber(docType: OpsDocType, prefix?: string): Promise<OpsNextNumberDto> {
+    const params = new URLSearchParams({ docType });
+    if (prefix?.trim()) params.set('prefix', prefix.trim());
+    return withFallback(
+      () => httpRequest<OpsNextNumberDto>(`/api/v1/ops/next-number?${params.toString()}`),
+      () => demoBackend.opsGetNextNumber(docType, prefix),
+    );
+  },
+
+  opsListGuardPreEntries(): Promise<{ items: OpsGuardPreEntryDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsGuardPreEntryDto[] }>('/api/v1/ops/guard-pre-entries'),
+      () => demoBackend.opsListGuardPreEntries(),
+    );
+  },
+
+  opsCreateGuardPreEntry(input: CreateGuardPreEntryInput): Promise<OpsGuardPreEntryDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsGuardPreEntryDto>('/api/v1/ops/guard-pre-entries', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateGuardPreEntry(input),
+    );
+  },
+
+  opsUpdateGuardPreEntry(
+    id: string,
+    input: UpdateGuardPreEntryInput,
+  ): Promise<OpsGuardPreEntryDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsGuardPreEntryDto>(
+          `/api/v1/ops/guard-pre-entries/${encodeURIComponent(id)}`,
+          {
+            method: 'PATCH',
+            body: input,
+          },
+        ),
+      () => demoBackend.opsUpdateGuardPreEntry(id, input),
+    );
+  },
+
+  opsConvertGuardPreEntryToAn(
+    id: string,
+    input: ConvertGuardPreEntryToAnInput,
+  ): Promise<{
+    idempotent: boolean;
+    guard_pre_entry: OpsGuardPreEntryDto;
+    arrival: OpsArrivalDto | null;
+  }> {
+    return withFallback(
+      () =>
+        httpRequest<{
+          idempotent: boolean;
+          guard_pre_entry: OpsGuardPreEntryDto;
+          arrival: OpsArrivalDto | null;
+        }>(`/api/v1/ops/guard-pre-entries/${encodeURIComponent(id)}/convert-to-an`, {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsConvertGuardPreEntryToAn(id, input),
+    );
+  },
+
+  opsListTemporaryEntries(): Promise<{ items: OpsTemporaryEntryDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsTemporaryEntryDto[] }>('/api/v1/ops/temporary-entries'),
+      () => demoBackend.opsListTemporaryEntries(),
+    );
+  },
+
+  opsCreateTemporaryEntry(input: CreateTemporaryEntryInput): Promise<OpsTemporaryEntryDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsTemporaryEntryDto>('/api/v1/ops/temporary-entries', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateTemporaryEntry(input),
+    );
+  },
+
+  opsRecordTemporaryExit(id: string, input: RecordTempExitInput): Promise<OpsTemporaryEntryDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsTemporaryEntryDto>(
+          `/api/v1/ops/temporary-entries/${encodeURIComponent(id)}/exit`,
+          { method: 'POST', body: input },
+        ),
+      () => demoBackend.opsRecordTemporaryExit(id, input),
+    );
+  },
+
+  opsListArrivals(): Promise<{ items: OpsArrivalDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsArrivalDto[] }>('/api/v1/ops/arrivals'),
+      () => demoBackend.opsListArrivals(),
+    );
+  },
+
+  opsGetArrival(id: string): Promise<OpsArrivalDetailDto> {
+    return withFallback(
+      () => httpRequest<OpsArrivalDetailDto>(`/api/v1/ops/arrivals/${encodeURIComponent(id)}`),
+      () => demoBackend.opsGetArrival(id),
+    );
+  },
+
+  opsCreateArrival(input: CreateArrivalInput): Promise<OpsArrivalDetailDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsArrivalDetailDto>('/api/v1/ops/arrivals', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateArrival(input),
+    );
+  },
+
+  opsPostArrival(id: string): Promise<{
+    idempotent: boolean;
+    arrival: OpsArrivalDto;
+    lines: OpsArrivalLineDto[];
+    stock_moves_created: number;
+  }> {
+    return withFallback(
+      () =>
+        httpRequest<{
+          idempotent: boolean;
+          arrival: OpsArrivalDto;
+          lines: OpsArrivalLineDto[];
+          stock_moves_created: number;
+        }>(`/api/v1/ops/arrivals/${encodeURIComponent(id)}/post`, { method: 'POST', body: {} }),
+      () => demoBackend.opsPostArrival(id),
+    );
+  },
+
+  opsReverseArrival(
+    id: string,
+    reason?: string,
+  ): Promise<{ idempotent: boolean; arrival: OpsArrivalDto; reversals_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ idempotent: boolean; arrival: OpsArrivalDto; reversals_created: number }>(
+          `/api/v1/ops/arrivals/${encodeURIComponent(id)}/reverse`,
+          { method: 'POST', body: { reason } },
+        ),
+      () => demoBackend.opsReverseArrival(id, reason),
+    );
+  },
+
+  opsListOpis(): Promise<{ items: OpsOpiDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsOpiDto[] }>('/api/v1/ops/opi'),
+      () => demoBackend.opsListOpis(),
+    );
+  },
+
+  opsGetOpi(id: string): Promise<OpsOpiDetailDto> {
+    return withFallback(
+      () => httpRequest<OpsOpiDetailDto>(`/api/v1/ops/opi/${encodeURIComponent(id)}`),
+      () => demoBackend.opsGetOpi(id),
+    );
+  },
+
+  opsCreateOpi(input: CreateOpiInput): Promise<OpsOpiDetailDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsOpiDetailDto>('/api/v1/ops/opi', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateOpi(input),
+    );
+  },
+
+  opsPostOpi(id: string): Promise<{
+    idempotent: boolean;
+    opi: OpsOpiDto;
+    linked_gcv: OpsGcvDto | null;
+    stock_moves_created: number;
+  }> {
+    return withFallback(
+      () =>
+        httpRequest<{
+          idempotent: boolean;
+          opi: OpsOpiDto;
+          linked_gcv: OpsGcvDto | null;
+          stock_moves_created: number;
+        }>(`/api/v1/ops/opi/${encodeURIComponent(id)}/post`, { method: 'POST', body: {} }),
+      () => demoBackend.opsPostOpi(id),
+    );
+  },
+
+  opsReverseOpi(
+    id: string,
+    reason?: string,
+  ): Promise<{ idempotent: boolean; opi: OpsOpiDto; reversals_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ idempotent: boolean; opi: OpsOpiDto; reversals_created: number }>(
+          `/api/v1/ops/opi/${encodeURIComponent(id)}/reverse`,
+          { method: 'POST', body: { reason } },
+        ),
+      () => demoBackend.opsReverseOpi(id, reason),
+    );
+  },
+
+  opsListGcvs(): Promise<{ items: OpsGcvDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsGcvDto[] }>('/api/v1/ops/gcv'),
+      () => demoBackend.opsListGcvs(),
+    );
+  },
+
+  opsGetGcv(id: string): Promise<OpsGcvDetailDto> {
+    return withFallback(
+      () => httpRequest<OpsGcvDetailDto>(`/api/v1/ops/gcv/${encodeURIComponent(id)}`),
+      () => demoBackend.opsGetGcv(id),
+    );
+  },
+
+  opsCreateGcv(input: CreateGcvInput): Promise<OpsGcvDetailDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsGcvDetailDto>('/api/v1/ops/gcv', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateGcv(input),
+    );
+  },
+
+  opsPostGcv(
+    id: string,
+  ): Promise<{ idempotent: boolean; gcv: OpsGcvDto; stock_moves_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ idempotent: boolean; gcv: OpsGcvDto; stock_moves_created: number }>(
+          `/api/v1/ops/gcv/${encodeURIComponent(id)}/post`,
+          { method: 'POST', body: {} },
+        ),
+      () => demoBackend.opsPostGcv(id),
+    );
+  },
+
+  opsReverseGcv(
+    id: string,
+    reason?: string,
+  ): Promise<{ idempotent: boolean; gcv: OpsGcvDto; reversals_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ idempotent: boolean; gcv: OpsGcvDto; reversals_created: number }>(
+          `/api/v1/ops/gcv/${encodeURIComponent(id)}/reverse`,
+          { method: 'POST', body: { reason } },
+        ),
+      () => demoBackend.opsReverseGcv(id, reason),
+    );
+  },
+
+  opsListMivs(): Promise<{ items: OpsMivDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsMivDto[] }>('/api/v1/ops/miv'),
+      () => demoBackend.opsListMivs(),
+    );
+  },
+
+  opsGetMiv(id: string): Promise<OpsMivDetailDto> {
+    return withFallback(
+      () => httpRequest<OpsMivDetailDto>(`/api/v1/ops/miv/${encodeURIComponent(id)}`),
+      () => demoBackend.opsGetMiv(id),
+    );
+  },
+
+  opsCreateMiv(input: CreateMivRequestInput): Promise<OpsMivDetailDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsMivDetailDto>('/api/v1/ops/miv', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateMiv(input),
+    );
+  },
+
+  opsCreateMivIssue(
+    id: string,
+    input: CreateMivIssueInput,
+  ): Promise<{ issue: OpsMivIssueDto; miv_request: OpsMivDto; stock_moves_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ issue: OpsMivIssueDto; miv_request: OpsMivDto; stock_moves_created: number }>(
+          `/api/v1/ops/miv/${encodeURIComponent(id)}/issues`,
+          { method: 'POST', body: input },
+        ),
+      () => demoBackend.opsCreateMivIssue(id, input),
+    );
+  },
+
+  opsCancelMiv(
+    id: string,
+    reason?: string,
+  ): Promise<{ idempotent: boolean; miv_request: OpsMivDto; reversals_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ idempotent: boolean; miv_request: OpsMivDto; reversals_created: number }>(
+          `/api/v1/ops/miv/${encodeURIComponent(id)}/cancel`,
+          { method: 'POST', body: { reason } },
+        ),
+      () => demoBackend.opsCancelMiv(id, reason),
+    );
+  },
+
+  opsListSmrs(): Promise<{ items: OpsSmrDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsSmrDto[] }>('/api/v1/ops/smr'),
+      () => demoBackend.opsListSmrs(),
+    );
+  },
+
+  opsGetSmr(id: string): Promise<OpsSmrDetailDto> {
+    return withFallback(
+      () => httpRequest<OpsSmrDetailDto>(`/api/v1/ops/smr/${encodeURIComponent(id)}`),
+      () => demoBackend.opsGetSmr(id),
+    );
+  },
+
+  opsCreateSmr(input: CreateSmrInput): Promise<OpsSmrDetailDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsSmrDetailDto>('/api/v1/ops/smr', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateSmr(input),
+    );
+  },
+
+  opsPostSmr(
+    id: string,
+  ): Promise<{ idempotent: boolean; smr: OpsSmrDto; stock_moves_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ idempotent: boolean; smr: OpsSmrDto; stock_moves_created: number }>(
+          `/api/v1/ops/smr/${encodeURIComponent(id)}/post`,
+          { method: 'POST', body: {} },
+        ),
+      () => demoBackend.opsPostSmr(id),
+    );
+  },
+
+  opsReverseSmr(
+    id: string,
+    reason?: string,
+  ): Promise<{ idempotent: boolean; smr: OpsSmrDto; reversals_created: number }> {
+    return withFallback(
+      () =>
+        httpRequest<{ idempotent: boolean; smr: OpsSmrDto; reversals_created: number }>(
+          `/api/v1/ops/smr/${encodeURIComponent(id)}/reverse`,
+          { method: 'POST', body: { reason } },
+        ),
+      () => demoBackend.opsReverseSmr(id, reason),
+    );
+  },
+
+  opsCalculateBmr(filters: BmrFilterQuery = {}): Promise<OpsBmrCalculationDto> {
+    const params = new URLSearchParams();
+    if (filters.unit_code?.trim()) params.set('unit_code', filters.unit_code.trim());
+    if (filters.contractor_name?.trim())
+      params.set('contractor_name', filters.contractor_name.trim());
+    if (filters.supplier_name?.trim()) params.set('supplier_name', filters.supplier_name.trim());
+    if (filters.lot_id) params.set('lot_id', filters.lot_id);
+    const qs = params.toString();
+    return withFallback(
+      () => httpRequest<OpsBmrCalculationDto>(`/api/v1/ops/bmr/calculate${qs ? `?${qs}` : ''}`),
+      () => demoBackend.opsCalculateBmr(filters),
+    );
+  },
+
+  opsListBmrs(): Promise<{ items: OpsBmrReportDto[] }> {
+    return withFallback(
+      () => httpRequest<{ items: OpsBmrReportDto[] }>('/api/v1/ops/bmr'),
+      () => demoBackend.opsListBmrs(),
+    );
+  },
+
+  opsCreateBmr(input: CreateBmrReportInput): Promise<OpsBmrReportDto> {
+    return withFallback(
+      () =>
+        httpRequest<OpsBmrReportDto>('/api/v1/ops/bmr', {
+          method: 'POST',
+          body: input,
+        }),
+      () => demoBackend.opsCreateBmr(input),
+    );
+  },
+
+  opsGetLotLedger(lotId: string): Promise<OpsLotLedgerDto> {
+    return withFallback(
+      () => httpRequest<OpsLotLedgerDto>(`/api/v1/ops/lots/${encodeURIComponent(lotId)}/ledger`),
+      () => demoBackend.opsGetLotLedger(lotId),
     );
   },
 };
