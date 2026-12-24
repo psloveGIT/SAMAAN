@@ -1,4 +1,6 @@
 import {
+  ALL_DOC_DEFAULT_PREFIXES,
+  type AllDocType,
   aggregateLotMovesToBuckets,
   type BmrFilterQuery,
   type BmrMetrics,
@@ -7,19 +9,25 @@ import {
   dec,
   EMPTY_LOT_BUCKET_BALANCES,
   type LotBucketBalances,
-  OPS_DOC_DEFAULT_PREFIXES,
-  type OpsDocType,
   type OwnerBucket,
   QTY_SCALE,
   type QualityBucket,
   roundTo,
   type StockMoveType,
+  type SyncOp,
   uuidv7,
   validateBucketMoves,
 } from '@samaan/shared';
 import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { SamaanOrm } from '../db/client.js';
-import { auditLog, documentSequences, stockLots, stockMoves } from '../db/schema.js';
+import {
+  auditLog,
+  documentSequences,
+  projects,
+  stockLots,
+  stockMoves,
+  syncChangeLog,
+} from '../db/schema.js';
 
 export type OrmLike = SamaanOrm;
 
@@ -38,20 +46,20 @@ export class OpsDomainError extends Error {
 }
 
 export function resolveSequencePrefix(
-  docType: OpsDocType,
+  docType: AllDocType,
   projectCode: string,
   customPrefix?: string,
 ): string {
   const trimmed = customPrefix?.trim();
   if (trimmed) {
     return (
-      trimmed.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase() || OPS_DOC_DEFAULT_PREFIXES[docType]
+      trimmed.replace(/[^A-Za-z0-9_-]/g, '').toUpperCase() || ALL_DOC_DEFAULT_PREFIXES[docType]
     );
   }
   const cleanProj = projectCode.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
   return cleanProj
-    ? `${OPS_DOC_DEFAULT_PREFIXES[docType]}-${cleanProj}`
-    : OPS_DOC_DEFAULT_PREFIXES[docType];
+    ? `${ALL_DOC_DEFAULT_PREFIXES[docType]}-${cleanProj}`
+    : ALL_DOC_DEFAULT_PREFIXES[docType];
 }
 
 export function formatSequenceNumber(prefix: string, seq: number): string {
@@ -62,7 +70,7 @@ export async function allocateDocumentNumber(
   tx: OrmLike,
   projectId: string,
   projectCode: string,
-  docType: OpsDocType,
+  docType: AllDocType,
   customPrefix?: string,
 ): Promise<string> {
   const prefix = resolveSequencePrefix(docType, projectCode, customPrefix);
@@ -94,9 +102,9 @@ export async function peekNextDocumentNumber(
   orm: OrmLike,
   projectId: string,
   projectCode: string,
-  docType: OpsDocType,
+  docType: AllDocType,
   customPrefix?: string,
-): Promise<{ doc_type: OpsDocType; prefix: string; next_no: string }> {
+): Promise<{ doc_type: AllDocType; prefix: string; next_no: string }> {
   const prefix = resolveSequencePrefix(docType, projectCode, customPrefix);
   const [existing] = await orm
     .select({ lastSeq: documentSequences.lastSeq })
@@ -116,6 +124,36 @@ export async function peekNextDocumentNumber(
     prefix,
     next_no: formatSequenceNumber(prefix, nextSeq),
   };
+}
+
+export async function appendSyncChange(
+  tx: OrmLike,
+  params: {
+    projectId: string;
+    entity: string;
+    entityId: string;
+    op?: SyncOp;
+    data: Record<string, unknown>;
+  },
+): Promise<number> {
+  const [updated] = await tx
+    .update(projects)
+    .set({ changeSeq: sql`${projects.changeSeq} + 1`, updatedAt: new Date() })
+    .where(eq(projects.id, params.projectId))
+    .returning({ changeSeq: projects.changeSeq });
+
+  const nextSeq = Number(updated?.changeSeq ?? 1);
+  await tx.insert(syncChangeLog).values({
+    id: uuidv7(),
+    projectId: params.projectId,
+    changeSeq: nextSeq,
+    entity: params.entity,
+    entityId: params.entityId,
+    op: params.op ?? 'upsert',
+    dataJson: params.data,
+    createdAt: new Date(),
+  });
+  return nextSeq;
 }
 
 export async function getLotsBalances(

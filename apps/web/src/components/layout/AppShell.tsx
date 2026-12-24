@@ -24,6 +24,8 @@ import { useDynamicFavicon } from '../../brand/useDynamicFavicon';
 import type { AdminTabKey } from '../../features/admin/AdminConsolePage';
 import { useAuth } from '../../features/auth/AuthProvider';
 import { QuickLockOverlay } from '../../features/auth/QuickLockOverlay';
+import type { DiscrepancySubTab, ProcurementSubTab } from '../../features/control/controlTypes';
+import { SyncCenterDrawer } from '../../features/control/SyncCenterDrawer';
 import type { OpsNavTarget } from '../../features/operations/opsTypes';
 import { useHotkeys } from '../../lib/useHotkeys';
 import { usePreferences } from '../../preferences/PreferencesProvider';
@@ -37,8 +39,13 @@ import { TopBar } from './TopBar';
 export interface AppShellProps {
   activeRoute: AppRoute;
   activeOpsTarget?: OpsNavTarget;
+  activeDiscrepancyTab?: DiscrepancySubTab;
+  activeProcurementTab?: ProcurementSubTab;
   onSelectRoute: (route: AppRoute) => void;
   onOpenOperations?: (target: OpsNavTarget) => void;
+  onOpenDiscrepancies?: (tab?: DiscrepancySubTab) => void;
+  onOpenInventoryControl?: () => void;
+  onOpenProcurement?: (tab?: ProcurementSubTab) => void;
   onOpenAdminTab?: (tab: AdminTabKey) => void;
   searchQuery: string;
   onSearchChange: (value: string) => void;
@@ -48,8 +55,13 @@ export interface AppShellProps {
 export function AppShell({
   activeRoute,
   activeOpsTarget,
+  activeDiscrepancyTab,
+  activeProcurementTab,
   onSelectRoute,
   onOpenOperations,
+  onOpenDiscrepancies,
+  onOpenInventoryControl,
+  onOpenProcurement,
   onOpenAdminTab,
   searchQuery,
   onSearchChange,
@@ -62,6 +74,8 @@ export function AppShell({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [accountOpen, setAccountOpen] = useState(false);
   const [accountFocusPin, setAccountFocusPin] = useState(false);
+  const [syncOpen, setSyncOpen] = useState(false);
+  const [pendingSyncCount, setPendingSyncCount] = useState(0);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [quickActionsOpen, setQuickActionsOpen] = useState(false);
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -125,6 +139,30 @@ export function AppShell({
     [onOpenOperations, onSelectRoute],
   );
 
+  const handleSelectDiscrepancies = useCallback(
+    (tab?: DiscrepancySubTab) => {
+      if (onOpenDiscrepancies) onOpenDiscrepancies(tab);
+      else onSelectRoute('discrepancies');
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [onOpenDiscrepancies, onSelectRoute],
+  );
+
+  const handleSelectInventoryControl = useCallback(() => {
+    if (onOpenInventoryControl) onOpenInventoryControl();
+    else onSelectRoute('inventoryControl');
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+  }, [onOpenInventoryControl, onSelectRoute]);
+
+  const handleSelectProcurement = useCallback(
+    (tab?: ProcurementSubTab) => {
+      if (onOpenProcurement) onOpenProcurement(tab);
+      else onSelectRoute('procurement');
+      mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    },
+    [onOpenProcurement, onSelectRoute],
+  );
+
   const perms = tenancy?.permissions ?? [];
   const canCreateFieldDraft = perms.includes('field_draft.create');
   const canCreateDocDraft = perms.includes('document.draft');
@@ -146,9 +184,14 @@ export function AppShell({
       <DesktopSidebar
         activeRoute={activeRoute}
         activeOpsTarget={activeOpsTarget}
+        activeDiscrepancyTab={activeDiscrepancyTab}
+        activeProcurementTab={activeProcurementTab}
         onOpenSettings={() => setSettingsOpen(true)}
         onSelectDashboard={handleSelectDashboard}
         onSelectOperations={handleSelectOperations}
+        onSelectDiscrepancies={handleSelectDiscrepancies}
+        onSelectInventoryControl={handleSelectInventoryControl}
+        onSelectProcurement={handleSelectProcurement}
         onSelectAdmin={handleSelectAdmin}
         onSelectImports={handleSelectImports}
       />
@@ -168,6 +211,8 @@ export function AppShell({
             setAccountFocusPin(true);
             setAccountOpen(true);
           }}
+          onOpenSyncCenter={() => setSyncOpen(true)}
+          pendingSyncCount={pendingSyncCount}
         />
 
         {liveApiDegraded && (
@@ -228,6 +273,8 @@ export function AppShell({
           collapsed={false}
           activeRoute={activeRoute}
           activeOpsTarget={activeOpsTarget}
+          activeDiscrepancyTab={activeDiscrepancyTab}
+          activeProcurementTab={activeProcurementTab}
           onOpenSettings={() => {
             setMobileMenuOpen(false);
             setSettingsOpen(true);
@@ -239,6 +286,18 @@ export function AppShell({
           onSelectOperations={(target) => {
             setMobileMenuOpen(false);
             handleSelectOperations(target);
+          }}
+          onSelectDiscrepancies={(tab) => {
+            setMobileMenuOpen(false);
+            handleSelectDiscrepancies(tab);
+          }}
+          onSelectInventoryControl={() => {
+            setMobileMenuOpen(false);
+            handleSelectInventoryControl();
+          }}
+          onSelectProcurement={(tab) => {
+            setMobileMenuOpen(false);
+            handleSelectProcurement(tab);
           }}
           onSelectAdmin={() => {
             setMobileMenuOpen(false);
@@ -442,6 +501,77 @@ export function AppShell({
             </div>
           ) : null}
 
+          {perms.includes('operational.view') ? (
+            <div className="flex flex-col gap-2">
+              <p className="text-xs font-bold text-muted">{t('quickActions.controlSection')}</p>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <button
+                  type="button"
+                  data-testid="quick-action-control-discrepancies"
+                  onClick={() => {
+                    setQuickActionsOpen(false);
+                    handleSelectDiscrepancies('mer');
+                  }}
+                  className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-warning">
+                    <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold text-fg">
+                      {t('quickActions.controlDiscrepancies')}
+                    </span>
+                    <span className="block text-xs text-muted">
+                      {t('quickActions.controlDiscrepanciesDesc')}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="quick-action-control-inventory"
+                  onClick={() => {
+                    setQuickActionsOpen(false);
+                    handleSelectInventoryControl();
+                  }}
+                  className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)]"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                    <Boxes className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold text-fg">
+                      {t('quickActions.controlInventory')}
+                    </span>
+                    <span className="block text-xs text-muted">
+                      {t('quickActions.controlInventoryDesc')}
+                    </span>
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  data-testid="quick-action-control-pr"
+                  onClick={() => {
+                    setQuickActionsOpen(false);
+                    handleSelectProcurement('pr');
+                  }}
+                  className="surface-inset flex w-full cursor-pointer items-center gap-3 rounded-xl p-3 text-start transition-colors duration-150 hover:bg-[rgb(var(--halo-1-rgb)/0.14)] sm:col-span-2"
+                >
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[rgb(var(--halo-1-rgb)/0.18)] text-accent">
+                    <ClipboardList className="h-4 w-4" aria-hidden="true" />
+                  </span>
+                  <span className="min-w-0">
+                    <span className="block text-sm font-bold text-fg">
+                      {t('quickActions.controlPr')}
+                    </span>
+                    <span className="block text-xs text-muted">
+                      {t('quickActions.controlPrDesc')}
+                    </span>
+                  </span>
+                </button>
+              </div>
+            </div>
+          ) : null}
+
           {user?.is_owner ? (
             <div className="flex flex-col gap-2">
               <p className="text-xs font-bold text-muted">{t('quickActions.adminSection')}</p>
@@ -628,6 +758,11 @@ export function AppShell({
       </AppModal>
 
       <QuickSettingsDrawer open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SyncCenterDrawer
+        open={syncOpen}
+        onClose={() => setSyncOpen(false)}
+        onQueueCountChange={setPendingSyncCount}
+      />
       <AccountSessionsDrawer
         open={accountOpen}
         focusPinSetup={accountFocusPin}

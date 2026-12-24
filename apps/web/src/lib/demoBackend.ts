@@ -1,17 +1,30 @@
 import {
   type AuthEventType,
   type BmrFilterQuery,
+  type CommandBatch,
+  type ControlDocType,
   type ConvertGuardPreEntryToAnInput,
   type CreateArrivalInput,
   type CreateBmrReportInput,
+  type CreateDaorInput,
   type CreateGcvInput,
   type CreateGuardPreEntryInput,
   type CreateImportMappingProfileInput,
+  type CreateLiquidityInput,
+  type CreateLocationMoveInput,
+  type CreateMerInput,
   type CreateMivIssueInput,
   type CreateMivRequestInput,
+  type CreateMnfInput,
+  type CreateMrInput,
   type CreateOpiInput,
+  type CreatePurchaseRequestInput,
+  type CreateRepInput,
+  type CreateResupplyObligationInput,
   type CreateSmrInput,
+  type CreateStockCountInput,
   type CreateTemporaryEntryInput,
+  type CreateUnidentifiedInput,
   canViewFinancials,
   DEFAULT_TRUSTED_EMAIL_DOMAINS,
   decideSessionAdmission,
@@ -37,8 +50,11 @@ import {
   type PartyRole,
   ProjectPermissionOverridesSchema,
   type ProjectStatus,
+  type RecordResupplyReceiptInput,
   type RecordTempExitInput,
   type RegistrationMode,
+  type ResolveDaorInput,
+  type ResolveMerInput,
   type Role,
   resolveFeatureFlags,
   type SelfRequestableRole,
@@ -46,7 +62,13 @@ import {
   STANDARD_WAREHOUSE_ZONES,
   toLatinDigits,
   toPersianDigits,
+  type UpdateDaorInsuranceInput,
   type UpdateGuardPreEntryInput,
+  type UpdateLiquidityInput,
+  type UpdateMnfStatusInput,
+  type UpdateMrStatusInput,
+  type UpdatePurchaseRequestStatusInput,
+  type UpdateUnidentifiedInput,
   type UserStatus,
   uuidv7,
   type WarehouseType,
@@ -75,6 +97,7 @@ import {
   type UserMembershipDto,
   type WarehouseDto,
 } from './apiTypes';
+import { type DemoControlContext, demoControl } from './demoControl';
 import { type DemoImportContext, demoImports } from './demoImports';
 import { type DemoOpsContext, demoOperations } from './demoOperations';
 
@@ -837,6 +860,31 @@ function buildDemoOpsContext(db: DemoDatabaseState): DemoOpsContext {
     role: tenancy.role,
     featureFlags: tenancy.project.feature_flags,
     permissionOverrides: parsedOverrides.success ? parsedOverrides.data : undefined,
+  };
+}
+
+function buildDemoControlContext(db: DemoDatabaseState): DemoControlContext {
+  const { user, session } = requireActiveDemoSession(db, false);
+  const projectId = session.active_project_id;
+  if (!projectId) {
+    throw new ApiClientError(400, 'PROJECT_CONTEXT_REQUIRED', 'پروژه فعال یافت نشد.');
+  }
+  const tenancy = buildDemoTenancyContext(db, user, projectId);
+  const parsedOverrides = ProjectPermissionOverridesSchema.safeParse(
+    tenancy.project.settings?.permission_overrides,
+  );
+  return {
+    userId: user.id,
+    projectId: tenancy.project.id,
+    projectCode: tenancy.project.code,
+    role: tenancy.role,
+    featureFlags: tenancy.project.feature_flags,
+    permissionOverrides: parsedOverrides.success ? parsedOverrides.data : undefined,
+    locations: tenancy.locations,
+    procurementLimits: (tenancy.project.settings?.procurement_limits ?? {}) as Record<
+      string,
+      unknown
+    >,
   };
 }
 
@@ -3040,5 +3088,163 @@ export const demoBackend = {
   },
   async opsGetLotLedger(lotId: string) {
     return demoOperations.getLotLedger(buildDemoOpsContext(loadDb()), lotId);
+  },
+
+  // --- Phase 4: Control, Discrepancies, Inventory Count, Procurement & Sync ---
+  async controlSummary() {
+    return demoControl.summary(buildDemoControlContext(loadDb()));
+  },
+  async controlNextNumber(docType: ControlDocType, prefix?: string) {
+    return demoControl.nextNumber(buildDemoControlContext(loadDb()), docType, prefix);
+  },
+  async controlListMers() {
+    return demoControl.listMers(buildDemoControlContext(loadDb()));
+  },
+  async controlGetMer(id: string) {
+    return demoControl.getMer(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreateMer(input: CreateMerInput) {
+    return demoControl.createMer(buildDemoControlContext(loadDb()), input);
+  },
+  async controlResolveMer(id: string, input: ResolveMerInput) {
+    return demoControl.resolveMer(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlReverseMer(id: string, reason?: string) {
+    return demoControl.reverseMer(buildDemoControlContext(loadDb()), id, reason);
+  },
+  async controlListDaors() {
+    return demoControl.listDaors(buildDemoControlContext(loadDb()));
+  },
+  async controlGetDaor(id: string) {
+    return demoControl.getDaor(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreateDaor(input: CreateDaorInput) {
+    return demoControl.createDaor(buildDemoControlContext(loadDb()), input);
+  },
+  async controlUpdateDaorInsurance(id: string, input: UpdateDaorInsuranceInput) {
+    return demoControl.updateDaorInsurance(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlResolveDaor(id: string, input: ResolveDaorInput) {
+    return demoControl.resolveDaor(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlReverseDaor(id: string, reason?: string) {
+    return demoControl.reverseDaor(buildDemoControlContext(loadDb()), id, reason);
+  },
+  async controlListMnfs() {
+    return demoControl.listMnfs(buildDemoControlContext(loadDb()));
+  },
+  async controlGetMnf(id: string) {
+    return demoControl.getMnf(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreateMnf(input: CreateMnfInput) {
+    return demoControl.createMnf(buildDemoControlContext(loadDb()), input);
+  },
+  async controlUpdateMnfStatus(id: string, input: UpdateMnfStatusInput) {
+    return demoControl.updateMnfStatus(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlListUnidentified() {
+    return demoControl.listUnidentified(buildDemoControlContext(loadDb()));
+  },
+  async controlCreateUnidentified(input: CreateUnidentifiedInput) {
+    return demoControl.createUnidentified(buildDemoControlContext(loadDb()), input);
+  },
+  async controlUpdateUnidentified(id: string, input: UpdateUnidentifiedInput) {
+    return demoControl.updateUnidentified(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlListReps() {
+    return demoControl.listReps(buildDemoControlContext(loadDb()));
+  },
+  async controlGetRep(id: string) {
+    return demoControl.getRep(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreateRep(input: CreateRepInput) {
+    return demoControl.createRep(buildDemoControlContext(loadDb()), input);
+  },
+  async controlPostRep(id: string) {
+    return demoControl.postRep(buildDemoControlContext(loadDb()), id);
+  },
+  async controlReverseRep(id: string, reason?: string) {
+    return demoControl.reverseRep(buildDemoControlContext(loadDb()), id, reason);
+  },
+  async controlListResupplyObligations() {
+    return demoControl.listResupplyObligations(buildDemoControlContext(loadDb()));
+  },
+  async controlGetResupplyObligation(id: string) {
+    return demoControl.getResupplyObligation(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreateResupplyObligation(input: CreateResupplyObligationInput) {
+    return demoControl.createResupplyObligation(buildDemoControlContext(loadDb()), input);
+  },
+  async controlRecordResupplyReceipt(id: string, input: RecordResupplyReceiptInput) {
+    return demoControl.recordResupplyReceipt(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlListLocationMoves() {
+    return demoControl.listLocationMoves(buildDemoControlContext(loadDb()));
+  },
+  async controlGetLocationMove(id: string) {
+    return demoControl.getLocationMove(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreateLocationMove(input: CreateLocationMoveInput) {
+    return demoControl.createLocationMove(buildDemoControlContext(loadDb()), input);
+  },
+  async controlPostLocationMove(id: string) {
+    return demoControl.postLocationMove(buildDemoControlContext(loadDb()), id);
+  },
+  async controlReverseLocationMove(id: string, reason?: string) {
+    return demoControl.reverseLocationMove(buildDemoControlContext(loadDb()), id, reason);
+  },
+  async controlListStockCounts() {
+    return demoControl.listStockCounts(buildDemoControlContext(loadDb()));
+  },
+  async controlGetStockCount(id: string) {
+    return demoControl.getStockCount(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreateStockCount(input: CreateStockCountInput) {
+    return demoControl.createStockCount(buildDemoControlContext(loadDb()), input);
+  },
+  async controlApproveStockCount(id: string, approvalNotes?: string) {
+    return demoControl.approveStockCount(buildDemoControlContext(loadDb()), id, approvalNotes);
+  },
+  async controlRejectStockCount(id: string, reason: string) {
+    return demoControl.rejectStockCount(buildDemoControlContext(loadDb()), id, reason);
+  },
+  async controlReverseStockCount(id: string, reason?: string) {
+    return demoControl.reverseStockCount(buildDemoControlContext(loadDb()), id, reason);
+  },
+  async controlListPurchaseRequests() {
+    return demoControl.listPurchaseRequests(buildDemoControlContext(loadDb()));
+  },
+  async controlGetPurchaseRequest(id: string) {
+    return demoControl.getPurchaseRequest(buildDemoControlContext(loadDb()), id);
+  },
+  async controlCreatePurchaseRequest(input: CreatePurchaseRequestInput) {
+    return demoControl.createPurchaseRequest(buildDemoControlContext(loadDb()), input);
+  },
+  async controlUpdatePurchaseRequestStatus(id: string, input: UpdatePurchaseRequestStatusInput) {
+    return demoControl.updatePurchaseRequestStatus(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlListMrs() {
+    return demoControl.listMrs(buildDemoControlContext(loadDb()));
+  },
+  async controlCreateMr(input: CreateMrInput) {
+    return demoControl.createMr(buildDemoControlContext(loadDb()), input);
+  },
+  async controlUpdateMrStatus(id: string, input: UpdateMrStatusInput) {
+    return demoControl.updateMrStatus(buildDemoControlContext(loadDb()), id, input);
+  },
+  async controlListLiquidity() {
+    return demoControl.listLiquidity(buildDemoControlContext(loadDb()));
+  },
+  async controlCreateLiquidity(input: CreateLiquidityInput) {
+    return demoControl.createLiquidity(buildDemoControlContext(loadDb()), input);
+  },
+  async controlUpdateLiquidity(id: string, input: UpdateLiquidityInput) {
+    return demoControl.updateLiquidity(buildDemoControlContext(loadDb()), id, input);
+  },
+  async syncPull(since = 0, limit = 200) {
+    return demoControl.syncPull(buildDemoControlContext(loadDb()), since, limit);
+  },
+  async syncSendCommands(batch: CommandBatch) {
+    return demoControl.syncCommands(buildDemoControlContext(loadDb()), batch);
   },
 };

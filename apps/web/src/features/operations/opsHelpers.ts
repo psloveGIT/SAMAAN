@@ -31,14 +31,22 @@ export function opsMoveTone(moveType: string): StatusTone {
     case 'arrival_in':
     case 'opi_pass':
     case 'smr_return_good':
+    case 'quarantine_release':
+    case 'rep_in':
+    case 'resupply_in':
       return 'success';
     case 'opi_quarantine':
     case 'smr_return_quarantine':
+    case 'daor_quarantine':
+    case 'stock_count_adjust':
       return 'warning';
     case 'gcv_to_contractor':
     case 'miv_issue':
+    case 'rep_out':
+    case 'location_move':
       return 'info';
     case 'reversal':
+    case 'quarantine_writeoff':
       return 'danger';
     default:
       return 'neutral';

@@ -21,8 +21,8 @@ test.describe('Phase 3 — Live Warehouse Operations E2E', () => {
     const external = collectExternalRequests(page);
     await gotoAuthenticatedDashboard(page);
 
-    // 1. Sidebar footer updated to Phase 3
-    await expect(page.getByText('فاز ۳ – عملیات زنده انبار')).toBeVisible();
+    // 1. Sidebar footer updated to Phase 4
+    await expect(page.getByText('فاز ۴ – کنترل، مغایرت، خرید و همگام‌سازی')).toBeVisible();
 
     // 2. Navigate to Live Operations & check 15-day OPI aging alert
     await page.getByTestId('nav-item-operations').click();

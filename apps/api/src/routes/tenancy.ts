@@ -303,26 +303,7 @@ export function registerTenancyRoutes(app: FastifyInstance, deps: TenancyRoutesD
     },
   );
 
-  // 3. Tenant-isolated Sync Pull probe (enforces active user + project membership)
-  app.get(
-    '/api/v1/sync/pull',
-    { preHandler: guards.requireProjectAccess({ permission: 'operational.view' }) },
-    async (request, reply) => {
-      const projCtx = getProjectContext(request);
-      const query = request.query as { since?: string };
-      const since = Number.parseInt(query.since ?? '0', 10);
-
-      return reply.status(200).send({
-        project_id: projCtx.project.id,
-        cursor:
-          Number.isFinite(since) && since >= 0
-            ? Math.max(since, projCtx.project.changeSeq)
-            : projCtx.project.changeSeq,
-        has_more: false,
-        changes: [],
-      });
-    },
-  );
+  // 3. Tenant-isolated Sync Pull route moved to apps/api/src/routes/sync.ts (Phase 4)
 
   // 4. Project-scoped Units CRUD (dynamic units — GAS1, GAS2, STEAM1, STEAM2, STG, HRSG, Common, Substation...)
   app.get(

@@ -2971,3 +2971,66 @@ export const demoOperations = {
     return { lot, balances, moves };
   },
 };
+
+// Bridge helpers used exclusively by demoControl.ts so Phase 4 mutates the same lot ledger.
+export function demoOpsGetProjectSnapshot(ctx: DemoOpsContext): {
+  lots: OpsLotSummaryDto[];
+  opis: OpsOpiDetailDto[];
+  balancesByLotId: Record<string, OpsLotBucketBalancesDto>;
+} {
+  const { store } = getStore(ctx);
+  const balancesByLotId: Record<string, OpsLotBucketBalancesDto> = {};
+  for (const lot of store.lots) {
+    balancesByLotId[lot.id] = getLotBalancesFromStore(store, lot.id);
+  }
+  return { lots: store.lots, opis: store.opis, balancesByLotId };
+}
+
+export function demoOpsApplyExternalMoves(
+  ctx: DemoOpsContext,
+  moves: ReadonlyArray<{
+    lot_id: string;
+    move_type: string;
+    owner_bucket: OwnerBucket;
+    quality_bucket: QualityBucket;
+    qty_delta: string;
+    ref_doc_type: string;
+    ref_doc_no: string;
+    ref_doc_id: string;
+    party_name?: string | null;
+    location_code?: string | null;
+    note?: string | null;
+  }>,
+  conflictCode = 'INSUFFICIENT_STOCK',
+): number {
+  const { db, store } = getStore(ctx);
+  const created = appendValidatedDemoMoves(store, ctx, moves, conflictCode);
+  saveOpsDb(db);
+  return created.length;
+}
+
+export function demoOpsReverseExternalMoves(
+  ctx: DemoOpsContext,
+  refDocType: string,
+  refDocId: string,
+  refDocNo: string,
+  reason?: string | null,
+): number {
+  const { db, store } = getStore(ctx);
+  const count = reverseDemoMoves(store, ctx, refDocType, refDocId, refDocNo, reason);
+  saveOpsDb(db);
+  return count;
+}
+
+export function demoOpsUpdateLotMeta(
+  ctx: DemoOpsContext,
+  lotId: string,
+  patch: { locationCode?: string | null; storageClass?: MapnaStorageClass | null },
+): void {
+  const { db, store } = getStore(ctx);
+  const lot = store.lots.find((l) => l.id === lotId);
+  if (!lot) return;
+  if (patch.locationCode !== undefined) lot.locationCode = patch.locationCode;
+  if (patch.storageClass !== undefined) lot.storageClass = patch.storageClass;
+  saveOpsDb(db);
+}

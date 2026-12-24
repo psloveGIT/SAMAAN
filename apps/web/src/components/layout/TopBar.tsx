@@ -30,6 +30,8 @@ export interface TopBarProps {
   onOpenSettings: () => void;
   onOpenAccount: () => void;
   onOpenAccountForPin: () => void;
+  onOpenSyncCenter: () => void;
+  pendingSyncCount?: number;
 }
 
 function formatCompactUserName(name: string): string {
@@ -74,6 +76,8 @@ export function TopBar({
   onOpenSettings,
   onOpenAccount,
   onOpenAccountForPin,
+  onOpenSyncCenter,
+  pendingSyncCount = 0,
 }: TopBarProps) {
   const { t } = useTranslation();
   const { prefs, resolvedTheme, setPrefs } = usePreferences();
@@ -333,9 +337,13 @@ export function TopBar({
 
       {/* Quick Comfort Controls + Quick Lock + Account Menu */}
       <div className="order-2 flex shrink-0 items-center gap-1 sm:order-3">
-        <span
-          className="topbar-status-pill surface-inset hidden items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs font-medium text-fg md:inline-flex"
-          title={online ? t('common.online') : t('common.offline')}
+        <button
+          type="button"
+          data-testid="sync-center-button"
+          onClick={onOpenSyncCenter}
+          aria-label={t('sync.pillTooltip')}
+          title={t('sync.pillTooltip')}
+          className="topbar-status-pill surface-inset relative inline-flex cursor-pointer items-center gap-1.5 rounded-xl px-1.5 py-1.5 text-xs font-medium text-fg transition-colors hover:bg-[rgb(var(--halo-1-rgb)/0.14)] focus-visible:outline-2 focus-visible:outline-accent sm:px-2"
         >
           {online ? (
             <Wifi className="h-3.5 w-3.5 text-success" aria-hidden="true" />
@@ -345,7 +353,10 @@ export function TopBar({
           <span className="hidden 2xl:inline">
             {online ? t('common.online') : t('common.offline')}
           </span>
-        </span>
+          {pendingSyncCount > 0 ? (
+            <span className="h-2 w-2 rounded-full bg-warning" aria-hidden="true" />
+          ) : null}
+        </button>
 
         <AppButton
           variant="ghost"

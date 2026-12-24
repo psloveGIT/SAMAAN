@@ -990,3 +990,449 @@ export interface OpsLotLedgerDto {
   balances: OpsLotBucketBalancesDto;
   moves: OpsStockMoveDto[];
 }
+
+// ============================================================================
+// Phase 4 — Control, Discrepancies, Inventory Count, Procurement & Sync DTOs
+// ============================================================================
+
+export type ControlDocTypeDto =
+  | 'mer'
+  | 'daor'
+  | 'mnf'
+  | 'unidentified'
+  | 'rep'
+  | 'location_move'
+  | 'stock_count'
+  | 'purchase_request'
+  | 'mr';
+
+export interface ControlDaorInsuranceAlertDto {
+  id: string;
+  daor_no: string;
+  discovered_on: string;
+  deadline_date: string;
+  days_elapsed: number;
+  days_remaining: number;
+  severity: 'none' | 'warning' | 'overdue';
+}
+
+export interface ControlSummaryDto {
+  as_of_date: string;
+  open_mer_count: number;
+  open_daor_count: number;
+  daor_insurance_alerts: ControlDaorInsuranceAlertDto[];
+  open_mnf_count: number;
+  open_unidentified_count: number;
+  draft_rep_count: number;
+  open_resupply_count: number;
+  overdue_resupply_count: number;
+  pending_stock_count_approvals: number;
+  open_purchase_requests: number;
+  open_mr_requests: number;
+  latest_change_seq: number;
+  financials_redacted: boolean;
+  liquidity_summary: {
+    record_count: number;
+    total_irr: string;
+    unsettled_irr: string;
+  } | null;
+}
+
+export interface ControlNextNumberDto {
+  doc_type: ControlDocTypeDto;
+  prefix: string;
+  next_no: string;
+}
+
+export interface ControlMerDto {
+  id: string;
+  projectId: string;
+  merNo: string;
+  merDate: string;
+  opiRecordId: string | null;
+  supplierName: string | null;
+  contractorName: string | null;
+  status: 'draft' | 'open' | 'in_progress' | 'closed' | 'cancelled';
+  remarks: string | null;
+  reversalReason: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlMerLineDto {
+  id: string;
+  merReportId: string;
+  lineNo: number;
+  lotId: string;
+  opiLineId: string | null;
+  ownerBucket: 'org' | 'contractor';
+  discrepancyType: 'shortage' | 'damage' | 'wrong_item' | 'excess' | 'missing_docs';
+  packingListQty: string;
+  receivedQty: string;
+  discrepantQty: string;
+  resolvedQty: string;
+  disposition: 'pending' | 'release_to_good' | 'scrap' | 'return_to_supplier' | 'repaired';
+  notes: string | null;
+}
+
+export interface ControlMerDetailDto extends ControlMerDto {
+  lines: ControlMerLineDto[];
+}
+
+export interface ControlDaorInsuranceEvalDto {
+  deadline_date: string;
+  days_elapsed: number;
+  days_remaining: number;
+  severity: 'none' | 'warning' | 'overdue';
+}
+
+export interface ControlDaorDto {
+  id: string;
+  projectId: string;
+  daorNo: string;
+  kind: 'damage_after_opi' | 'discrepancy_after_opi';
+  discoveredOn: string;
+  unitCode: string | null;
+  partyName: string | null;
+  damageCategory: string | null;
+  remedialAction: string | null;
+  actionBy: string | null;
+  insuranceClaimed: boolean;
+  insuranceNotifiedAt: string | null;
+  insuranceRefNo: string | null;
+  status: 'draft' | 'open' | 'in_progress' | 'closed' | 'cancelled';
+  remarks: string | null;
+  reversalReason: string | null;
+  insurance_alert?: ControlDaorInsuranceEvalDto;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlDaorLineDto {
+  id: string;
+  daorReportId: string;
+  lineNo: number;
+  lotId: string;
+  ownerBucket: 'org' | 'contractor';
+  affectedQty: string;
+  quarantinedQty: string;
+  resolvedQty: string;
+  damageCategory: string | null;
+  disposition: 'pending' | 'release_to_good' | 'scrap' | 'return_to_supplier' | 'repaired';
+  notes: string | null;
+}
+
+export interface ControlDaorDetailDto extends ControlDaorDto {
+  lines: ControlDaorLineDto[];
+}
+
+export interface ControlMnfDto {
+  id: string;
+  projectId: string;
+  mnfNo: string;
+  reportDate: string;
+  ncrNo: string | null;
+  unitCode: string | null;
+  reason: string | null;
+  costBearer: 'md1' | 'contractor' | 'supplier' | 'client';
+  status: 'draft' | 'open' | 'closed' | 'cancelled';
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlMnfLineDto {
+  id: string;
+  mnfReportId: string;
+  lineNo: number;
+  lotId: string | null;
+  drawingNo: string | null;
+  tagKks: string | null;
+  description: string;
+  uom: string;
+  drawingQty: string;
+  rasQty: string;
+  diffQty: string;
+  notes: string | null;
+}
+
+export interface ControlMnfDetailDto extends ControlMnfDto {
+  lines: ControlMnfLineDto[];
+}
+
+export interface ControlUnidentifiedDto {
+  id: string;
+  projectId: string;
+  recordNo: string;
+  foundDate: string;
+  locationCode: string | null;
+  description: string;
+  suspectedParty: string | null;
+  qtyText: string | null;
+  identifiedLotId: string | null;
+  dispositionNotes: string | null;
+  status: 'open' | 'identified' | 'disposed' | 'closed';
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlRepDto {
+  id: string;
+  projectId: string;
+  repNo: string;
+  repDate: string;
+  urgency: 'normal' | 'urgent';
+  reason: string | null;
+  resupplyByParty: string | null;
+  resupplyDueDate: string | null;
+  costBearer: 'md1' | 'contractor' | 'supplier' | 'client';
+  status: 'draft' | 'posted' | 'cancelled';
+  postedAt: string | null;
+  reversalReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlRepLineDto {
+  id: string;
+  repVoucherId: string;
+  lineNo: number;
+  direction: 'out' | 'in';
+  lotId: string;
+  qty: string;
+  ownerBucket: 'org' | 'contractor';
+  qualityBucket: 'good' | 'quarantine';
+  notes: string | null;
+}
+
+export interface ControlRepDetailDto extends ControlRepDto {
+  lines: ControlRepLineDto[];
+}
+
+export interface ControlResupplyObligationDto {
+  id: string;
+  projectId: string;
+  sourceType: 'mer' | 'daor' | 'rep' | 'mnf' | 'manual';
+  sourceDocId: string | null;
+  sourceDocNo: string | null;
+  lotId: string | null;
+  description: string;
+  obligatedPartyName: string;
+  qtyOwed: string;
+  qtyReceivedBack: string;
+  uom: string;
+  dueDate: string | null;
+  status: 'open' | 'partial' | 'settled' | 'waived';
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlResupplyReceiptDto {
+  id: string;
+  obligationId: string;
+  receiptDate: string;
+  qtyReceived: string;
+  refDocNo: string | null;
+  lotId: string | null;
+  ownerBucket: 'org' | 'contractor';
+  postedToLedger: boolean;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface ControlResupplyObligationDetailDto extends ControlResupplyObligationDto {
+  receipts: ControlResupplyReceiptDto[];
+}
+
+export interface ControlLocationMoveDto {
+  id: string;
+  projectId: string;
+  moveNo: string;
+  moveDate: string;
+  reason: string | null;
+  classMismatchOverrideReason: string | null;
+  classMismatchOverrideBy: string | null;
+  status: 'draft' | 'posted' | 'cancelled';
+  postedAt: string | null;
+  reversalReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlLocationMoveLineDto {
+  id: string;
+  locationMoveId: string;
+  lineNo: number;
+  lotId: string;
+  qty: string;
+  ownerBucket: 'org' | 'contractor';
+  qualityBucket: 'unopened' | 'good' | 'quarantine';
+  fromLocationCode: string | null;
+  toLocationCode: string;
+  fromStorageClass: MapnaStorageClass | null;
+  toStorageClass: MapnaStorageClass | null;
+  notes: string | null;
+}
+
+export interface ControlLocationMoveDetailDto extends ControlLocationMoveDto {
+  lines: ControlLocationMoveLineDto[];
+}
+
+export interface ControlStockCountDto {
+  id: string;
+  projectId: string;
+  countNo: string;
+  countDate: string;
+  warehouseCode: string | null;
+  title: string | null;
+  status: 'draft' | 'submitted' | 'approved' | 'rejected' | 'cancelled';
+  approvedAt: string | null;
+  approvalNotes: string | null;
+  rejectedReason: string | null;
+  reversalReason: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlStockCountLineDto {
+  id: string;
+  stockCountId: string;
+  lineNo: number;
+  lotId: string;
+  ownerBucket: 'org' | 'contractor';
+  qualityBucket: 'unopened' | 'good' | 'quarantine';
+  bookQty: string;
+  countedQty: string;
+  diffQty: string;
+  notes: string | null;
+}
+
+export interface ControlStockCountDetailDto extends ControlStockCountDto {
+  lines: ControlStockCountLineDto[];
+}
+
+export interface ControlPurchaseRequestDto {
+  id: string;
+  projectId: string;
+  requestNo: string;
+  requestDate: string;
+  strategyCode: string | null;
+  hasAttachment: boolean;
+  urgency: 'normal' | 'urgent';
+  unitCode: string | null;
+  island: string | null;
+  systemName: string | null;
+  basisOfSupply: 'a' | 'b' | 'c';
+  basisPartyName: string | null;
+  basisArticleNo: string | null;
+  basisContractSection: 'agreement' | 'special_conditions' | 'general_conditions' | null;
+  basisContractNo: string | null;
+  basisResponsibility: 'md1' | 'contractor' | null;
+  basisOtherText: string | null;
+  costCenter: string | null;
+  totalEstimatedIrr: string | null;
+  pmCeilingIrrSnapshot: string | null;
+  requiresDeputyPmApproval: boolean;
+  financials_redacted?: boolean;
+  status:
+    | 'draft'
+    | 'submitted'
+    | 'approved'
+    | 'not_approved'
+    | 'purchased'
+    | 'received'
+    | 'cancelled';
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlPurchaseRequestLineDto {
+  id: string;
+  purchaseRequestId: string;
+  lineNo: number;
+  materialCode: string | null;
+  description: string;
+  technicalSpecs: string | null;
+  qty: string;
+  uom: string;
+  estimatedBudgetIrr: string | null;
+  usage: string | null;
+  deliveredQty: string;
+  qcHseConfirmed: boolean;
+}
+
+export interface ControlPurchaseRequestDetailDto extends ControlPurchaseRequestDto {
+  lines: ControlPurchaseRequestLineDto[];
+}
+
+export interface ControlMrDto {
+  id: string;
+  projectId: string;
+  mrNo: string;
+  requestDate: string;
+  requesterName: string;
+  unitCode: string | null;
+  sourceWarehouseNote: string | null;
+  description: string;
+  qty: string;
+  uom: string;
+  linkedArrivalId: string | null;
+  status: 'draft' | 'submitted' | 'approved' | 'fulfilled' | 'cancelled';
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ControlLiquidityDto {
+  id: string;
+  projectId: string;
+  requestNo: string | null;
+  requestDate: string | null;
+  shipmentNo: string | null;
+  payeeName: string | null;
+  costType: 'freight' | 'unloading' | 'crane' | 'escort' | 'storage' | 'other' | null;
+  freightAmountIrr: string | null;
+  unloadingAmountIrr: string | null;
+  totalAmountIrr: string | null;
+  settlementDate: string | null;
+  status: 'draft' | 'approved' | 'settled' | 'cancelled';
+  arrivalNoticeId: string | null;
+  inTransitRecordId: string | null;
+  remarks: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SyncChangeLogEntryDto {
+  change_seq: number;
+  entity: string;
+  id: string;
+  op: string;
+  data: Record<string, unknown>;
+}
+
+export interface SyncPullResponseDto {
+  project_id: string;
+  cursor: number;
+  next_since: number;
+  has_more: boolean;
+  changes: SyncChangeLogEntryDto[];
+}
+
+export interface SyncCommandResultDto {
+  command_id: string;
+  status: 'applied' | 'duplicate' | 'rejected';
+  change_seq?: number;
+  result?: Record<string, unknown>;
+  error?: { code: string; message: string };
+}
+
+export interface SyncCommandBatchResponseDto {
+  results: SyncCommandResultDto[];
+}

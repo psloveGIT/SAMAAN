@@ -4,22 +4,35 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SamaanLogo } from '../../brand/SamaanLogo';
 import { useAuth } from '../../features/auth/AuthProvider';
+import type { DiscrepancySubTab, ProcurementSubTab } from '../../features/control/controlTypes';
 import type { OpsNavTarget } from '../../features/operations/opsTypes';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { AppButton } from '../ui';
 import { NAV_GROUP_ORDER, NAV_ITEMS } from './navConfig';
 
-export type AppRoute = 'dashboard' | 'operations' | 'admin' | 'imports';
+export type AppRoute =
+  | 'dashboard'
+  | 'operations'
+  | 'discrepancies'
+  | 'inventoryControl'
+  | 'procurement'
+  | 'admin'
+  | 'imports';
 
 export interface SidebarContentProps {
   collapsed: boolean;
   excludeSettings?: boolean;
   activeRoute: AppRoute;
   activeOpsTarget?: OpsNavTarget;
+  activeDiscrepancyTab?: DiscrepancySubTab;
+  activeProcurementTab?: ProcurementSubTab;
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
   onSelectOperations: (target?: OpsNavTarget) => void;
+  onSelectDiscrepancies?: (tab?: DiscrepancySubTab) => void;
+  onSelectInventoryControl?: () => void;
+  onSelectProcurement?: (tab?: ProcurementSubTab) => void;
   onSelectAdmin: () => void;
   onSelectImports: () => void;
 }
@@ -29,9 +42,14 @@ export function SidebarNavContent({
   excludeSettings = false,
   activeRoute,
   activeOpsTarget,
+  activeDiscrepancyTab,
+  activeProcurementTab,
   onOpenSettings,
   onSelectDashboard,
   onSelectOperations,
+  onSelectDiscrepancies,
+  onSelectInventoryControl,
+  onSelectProcurement,
   onSelectAdmin,
   onSelectImports,
 }: SidebarContentProps) {
@@ -84,6 +102,9 @@ export function SidebarNavContent({
               const Icon = item.icon;
               const isDashboard = item.action === 'dashboard';
               const isOperations = item.action === 'operations';
+              const isDiscrepancies = item.action === 'discrepancies';
+              const isInventoryControl = item.action === 'inventoryControl';
+              const isProcurement = item.action === 'procurement';
               const isAdmin = item.action === 'admin';
               const isImports = item.action === 'imports';
               const isSettings = item.action === 'settings';
@@ -93,6 +114,17 @@ export function SidebarNavContent({
                   activeRoute === 'operations' &&
                   item.opsTarget?.tab === (activeOpsTarget?.tab ?? 'overview') &&
                   (!item.opsTarget?.subTab || item.opsTarget.subTab === activeOpsTarget?.subTab)) ||
+                (isDiscrepancies &&
+                  activeRoute === 'discrepancies' &&
+                  (item.discrepancyTab === 'repResupply'
+                    ? activeDiscrepancyTab === 'repResupply'
+                    : activeDiscrepancyTab !== 'repResupply')) ||
+                (isInventoryControl && activeRoute === 'inventoryControl') ||
+                (isProcurement &&
+                  activeRoute === 'procurement' &&
+                  (item.procurementTab === 'liquidity'
+                    ? activeProcurementTab === 'liquidity'
+                    : activeProcurementTab !== 'liquidity')) ||
                 (isAdmin && activeRoute === 'admin') ||
                 (isImports && activeRoute === 'imports');
               const label = t(item.labelKey);
@@ -111,6 +143,12 @@ export function SidebarNavContent({
                       onSelectDashboard();
                     } else if (isOperations) {
                       onSelectOperations(item.opsTarget);
+                    } else if (isDiscrepancies) {
+                      onSelectDiscrepancies?.(item.discrepancyTab);
+                    } else if (isInventoryControl) {
+                      onSelectInventoryControl?.();
+                    } else if (isProcurement) {
+                      onSelectProcurement?.(item.procurementTab);
                     } else if (isAdmin) {
                       onSelectAdmin();
                     } else if (isImports) {
@@ -156,9 +194,14 @@ export function SidebarNavContent({
 export interface DesktopSidebarProps {
   activeRoute: AppRoute;
   activeOpsTarget?: OpsNavTarget;
+  activeDiscrepancyTab?: DiscrepancySubTab;
+  activeProcurementTab?: ProcurementSubTab;
   onOpenSettings: () => void;
   onSelectDashboard: () => void;
   onSelectOperations: (target?: OpsNavTarget) => void;
+  onSelectDiscrepancies?: (tab?: DiscrepancySubTab) => void;
+  onSelectInventoryControl?: () => void;
+  onSelectProcurement?: (tab?: ProcurementSubTab) => void;
   onSelectAdmin: () => void;
   onSelectImports: () => void;
 }
@@ -175,9 +218,14 @@ function formatOrgWithCode(name: string, code?: string): string {
 export function DesktopSidebar({
   activeRoute,
   activeOpsTarget,
+  activeDiscrepancyTab,
+  activeProcurementTab,
   onOpenSettings,
   onSelectDashboard,
   onSelectOperations,
+  onSelectDiscrepancies,
+  onSelectInventoryControl,
+  onSelectProcurement,
   onSelectAdmin,
   onSelectImports,
 }: DesktopSidebarProps) {
@@ -262,9 +310,14 @@ export function DesktopSidebar({
         excludeSettings
         activeRoute={activeRoute}
         activeOpsTarget={activeOpsTarget}
+        activeDiscrepancyTab={activeDiscrepancyTab}
+        activeProcurementTab={activeProcurementTab}
         onOpenSettings={onOpenSettings}
         onSelectDashboard={onSelectDashboard}
         onSelectOperations={onSelectOperations}
+        onSelectDiscrepancies={onSelectDiscrepancies}
+        onSelectInventoryControl={onSelectInventoryControl}
+        onSelectProcurement={onSelectProcurement}
         onSelectAdmin={onSelectAdmin}
         onSelectImports={onSelectImports}
       />

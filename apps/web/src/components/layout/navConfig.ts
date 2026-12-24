@@ -1,6 +1,7 @@
 import type { ModuleKey, Permission } from '@samaan/shared';
 import {
   Activity,
+  AlertTriangle,
   Boxes,
   ClipboardList,
   FileSpreadsheet,
@@ -13,6 +14,7 @@ import {
   Truck,
 } from 'lucide-react';
 import type { ComponentType } from 'react';
+import type { DiscrepancySubTab, ProcurementSubTab } from '../../features/control/controlTypes';
 import type { OpsNavTarget } from '../../features/operations/opsTypes';
 
 export type NavGroupKey = 'general' | 'receiving' | 'issuance' | 'control' | 'settings';
@@ -24,8 +26,18 @@ export interface NavItemConfig {
   moduleKey: ModuleKey;
   icon: ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
   implemented: boolean;
-  action?: 'dashboard' | 'operations' | 'admin' | 'imports' | 'settings';
+  action?:
+    | 'dashboard'
+    | 'operations'
+    | 'discrepancies'
+    | 'inventoryControl'
+    | 'procurement'
+    | 'admin'
+    | 'imports'
+    | 'settings';
   opsTarget?: OpsNavTarget;
+  discrepancyTab?: DiscrepancySubTab;
+  procurementTab?: ProcurementSubTab;
   ownerOnly?: boolean;
   anyPermission?: readonly Permission[];
 }
@@ -159,7 +171,20 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.inventory',
     moduleKey: 'core.inventory',
     icon: Boxes,
-    implemented: false,
+    implemented: true,
+    action: 'inventoryControl',
+    anyPermission: ['operational.view'],
+  },
+  {
+    id: 'discrepancies',
+    group: 'control',
+    labelKey: 'nav.items.discrepancies',
+    moduleKey: 'core.opi',
+    icon: AlertTriangle,
+    implemented: true,
+    action: 'discrepancies',
+    discrepancyTab: 'mer',
+    anyPermission: ['operational.view'],
   },
   {
     id: 'opi',
@@ -189,7 +214,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.purchaseRequest',
     moduleKey: 'core.purchase_request',
     icon: FileText,
-    implemented: false,
+    implemented: true,
+    action: 'procurement',
+    procurementTab: 'pr',
+    anyPermission: ['operational.view'],
   },
   {
     id: 'liquidity',
@@ -197,7 +225,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.liquidity',
     moduleKey: 'core.liquidity',
     icon: FileText,
-    implemented: false,
+    implemented: true,
+    action: 'procurement',
+    procurementTab: 'liquidity',
+    anyPermission: ['liquidity.view'],
   },
   {
     id: 'resupply-debt',
@@ -205,7 +236,10 @@ export const NAV_ITEMS: readonly NavItemConfig[] = [
     labelKey: 'nav.items.resupplyDebt',
     moduleKey: 'control.resupply_debt',
     icon: Shield,
-    implemented: false,
+    implemented: true,
+    action: 'discrepancies',
+    discrepancyTab: 'repResupply',
+    anyPermission: ['operational.view'],
   },
   {
     id: 'forms',

@@ -53,6 +53,14 @@ export const STOCK_MOVE_TYPES = [
   'smr_return_quarantine',
   'temp_in',
   'temp_exit',
+  'quarantine_release',
+  'quarantine_writeoff',
+  'daor_quarantine',
+  'rep_out',
+  'rep_in',
+  'resupply_in',
+  'location_move',
+  'stock_count_adjust',
   'reversal',
 ] as const;
 
