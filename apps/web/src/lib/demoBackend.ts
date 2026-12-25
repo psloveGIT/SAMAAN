@@ -513,7 +513,7 @@ function createSeedDatabase(): DemoDatabaseState {
         id: SEED_IDS.orgMd1,
         code: 'MD1',
         name_fa: 'مپنا توسعه یک',
-        name_en: 'MAPNA Development 1',
+        name_en: 'MAPNA Dev 1',
       },
     ],
     projects: [

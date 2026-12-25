@@ -11,10 +11,45 @@ import { controlStatusTone, formatControlError } from './controlHelpers';
 
 const QUEUE_KEY = 'samaan.offline.queue.v1';
 const STATE_KEY = 'samaan.sync.state.v1';
+const CHANGES_KEY = 'samaan.sync.changes.v1';
 
 interface PersistedSyncState {
   lastSeq: number;
   lastSyncAt: string | null;
+}
+
+function readChanges(projectId: string): SyncChangeLogEntryDto[] {
+  if (typeof window === 'undefined' || !projectId) return [];
+  try {
+    const raw = window.localStorage.getItem(CHANGES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw) as Record<string, SyncChangeLogEntryDto[]>;
+    return Array.isArray(parsed[projectId]) ? parsed[projectId] : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeChanges(projectId: string, list: SyncChangeLogEntryDto[]): void {
+  if (typeof window === 'undefined' || !projectId) return;
+  try {
+    const raw = window.localStorage.getItem(CHANGES_KEY);
+    const parsed = raw ? (JSON.parse(raw) as Record<string, SyncChangeLogEntryDto[]>) : {};
+    parsed[projectId] = list.slice(0, 200);
+    window.localStorage.setItem(CHANGES_KEY, JSON.stringify(parsed));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function mergeChangesNewestFirst(
+  existing: readonly SyncChangeLogEntryDto[],
+  incoming: readonly SyncChangeLogEntryDto[],
+): SyncChangeLogEntryDto[] {
+  const bySeq = new Map<number, SyncChangeLogEntryDto>();
+  for (const c of existing) bySeq.set(c.change_seq, c);
+  for (const c of incoming) bySeq.set(c.change_seq, c);
+  return Array.from(bySeq.values()).sort((a, b) => b.change_seq - a.change_seq);
 }
 
 function readQueue(projectId: string): CommandEnvelope[] {
@@ -84,6 +119,7 @@ export function SyncCenterDrawer({ open, onClose, onQueueCountChange }: SyncCent
   const [lastBatch, setLastBatch] = useState<CommandEnvelope[]>([]);
   const [changes, setChanges] = useState<SyncChangeLogEntryDto[]>([]);
   const [receipts, setReceipts] = useState<SyncCommandResultDto[]>([]);
+  const [receiptTitles, setReceiptTitles] = useState<Record<string, string>>({});
   const [pulling, setPulling] = useState(false);
   const [flushing, setFlushing] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -92,34 +128,47 @@ export function SyncCenterDrawer({ open, onClose, onQueueCountChange }: SyncCent
   useEffect(() => {
     if (!projectId || !open) return;
     setSyncState(readSyncState(projectId));
+    setChanges(readChanges(projectId));
     const q = readQueue(projectId);
     setQueue(q);
     onQueueCountChange?.(q.length);
   }, [onQueueCountChange, projectId, open]);
 
   const handlePull = useCallback(
-    async (fromStart = false) => {
+    async (fromStart = false, quiet = false) => {
       if (!projectId) return;
       setPulling(true);
-      setErrorMsg(null);
-      setNotice(null);
+      if (!quiet) {
+        setErrorMsg(null);
+        setNotice(null);
+      }
       try {
-        const res = await samaanApi.syncPull(fromStart ? 0 : syncState.lastSeq, 200);
+        const sinceCursor = fromStart ? 0 : readSyncState(projectId).lastSeq;
+        const res = await samaanApi.syncPull(sinceCursor, 200);
         const nextState: PersistedSyncState = {
-          lastSeq: res.next_since,
+          lastSeq: Math.max(sinceCursor, res.next_since),
           lastSyncAt: new Date().toISOString(),
         };
         writeSyncState(projectId, nextState);
         setSyncState(nextState);
-        setChanges(res.changes);
-        setNotice(t('sync.pullSuccessToast', { count: num(res.changes.length) }));
+        setChanges((prev) => {
+          const base = fromStart ? [] : prev;
+          const merged = mergeChangesNewestFirst(base, res.changes);
+          writeChanges(projectId, merged);
+          return merged;
+        });
+        if (!quiet) {
+          setNotice(t('sync.pullSuccessToast', { count: num(res.changes.length) }));
+        }
       } catch (err) {
-        setErrorMsg(formatControlError(err, t, qty));
+        if (!quiet) {
+          setErrorMsg(formatControlError(err, t, qty));
+        }
       } finally {
         setPulling(false);
       }
     },
-    [num, projectId, qty, syncState.lastSeq, t],
+    [num, projectId, qty, t],
   );
 
   const handleEnqueueTest = () => {
@@ -153,6 +202,13 @@ export function SyncCenterDrawer({ open, onClose, onQueueCountChange }: SyncCent
     setNotice(null);
     try {
       const res = await samaanApi.syncSendCommands({ commands: commandsToSend });
+      setReceiptTitles((prev) => {
+        const next = { ...prev };
+        for (const cmd of commandsToSend) {
+          next[cmd.command_id] = cmd.type;
+        }
+        return next;
+      });
       setReceipts(res.results);
       if (clearQueueOnDone) {
         setLastBatch(commandsToSend);
@@ -163,6 +219,9 @@ export function SyncCenterDrawer({ open, onClose, onQueueCountChange }: SyncCent
       const applied = res.results.filter((r) => r.status === 'applied').length;
       const duplicate = res.results.filter((r) => r.status === 'duplicate').length;
       const rejected = res.results.filter((r) => r.status === 'rejected').length;
+      if (applied > 0) {
+        await handlePull(false, true);
+      }
       setNotice(
         t('sync.flushedToast', {
           applied: num(applied),
@@ -216,7 +275,9 @@ export function SyncCenterDrawer({ open, onClose, onQueueCountChange }: SyncCent
               {t('sync.lastSyncAt')}:{' '}
               <strong className="text-fg">
                 {syncState.lastSyncAt ? (
-                  <bdi dir="ltr">{dateTimeTehran(syncState.lastSyncAt).jalaliDateTime}</bdi>
+                  <span className="whitespace-nowrap tabular-nums">
+                    {dateTimeTehran(syncState.lastSyncAt).jalaliDateTime}
+                  </span>
                 ) : (
                   t('sync.neverSynced')
                 )}
@@ -355,10 +416,11 @@ export function SyncCenterDrawer({ open, onClose, onQueueCountChange }: SyncCent
               {queue.map((cmd) => (
                 <li
                   key={cmd.command_id}
-                  className="surface-inset flex items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
+                  className="surface-inset flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                 >
-                  <span className="font-medium text-fg">
-                    {t(`sync.commandTypes.${cmd.type}`, { defaultValue: cmd.type })}
+                  <span className="flex flex-wrap items-center gap-1.5 font-medium text-fg">
+                    <span>{t(`sync.commandTypes.${cmd.type}`, { defaultValue: cmd.type })}</span>
+                    {cmd.type === 'unidentified.create' ? <CodePill code="FQP02/03-03" /> : null}
                   </span>
                   <CodePill code={`#${cmd.command_id.slice(-6)}`} />
                 </li>
@@ -372,15 +434,23 @@ export function SyncCenterDrawer({ open, onClose, onQueueCountChange }: SyncCent
               <ul className="flex flex-col gap-1.5" data-testid="sync-receipts-list">
                 {receipts.map((r) => {
                   const assignedNo = typeof r.result?.doc_no === 'string' ? r.result.doc_no : null;
+                  const cmdType = receiptTitles[r.command_id];
                   return (
                     <li
                       key={`${r.command_id}-${r.status}`}
                       className="surface-inset flex flex-wrap items-center justify-between gap-2 rounded-xl px-3 py-2 text-xs"
                     >
-                      <StatusBadge
-                        tone={controlStatusTone(r.status)}
-                        label={t(`sync.statuses.${r.status}`, { defaultValue: r.status })}
-                      />
+                      <span className="flex flex-wrap items-center gap-2">
+                        <StatusBadge
+                          tone={controlStatusTone(r.status)}
+                          label={t(`sync.statuses.${r.status}`, { defaultValue: r.status })}
+                        />
+                        {cmdType ? (
+                          <span className="font-medium text-fg">
+                            {t(`sync.commandTypes.${cmdType}`, { defaultValue: cmdType })}
+                          </span>
+                        ) : null}
+                      </span>
                       <span className="flex items-center gap-2">
                         {assignedNo ? <CodePill code={assignedNo} tone="accent" /> : null}
                         {r.error ? <span className="text-danger">{r.error.message}</span> : null}

@@ -208,10 +208,10 @@ export function TopBar({
           {switcherOpen ? (
             <div
               data-testid="project-switcher-menu"
-              className="glass-panel absolute start-0 top-full z-50 mt-2 w-72 rounded-2xl p-2.5 shadow-xl"
+              className="glass-panel absolute start-0 top-full z-50 mt-2 w-max min-w-[276px] max-w-[340px] rounded-2xl p-2.5 shadow-xl"
             >
               <div className="flex items-center justify-between gap-2 border-b border-line px-2 pb-2">
-                <span className="text-[11px] font-bold text-muted">
+                <span className="whitespace-nowrap text-[11px] font-bold text-muted">
                   {t('tenancy.accessiblePlants')}
                 </span>
                 <StatusBadge tone="info" label={t(`roles.${activeRole}`)} />

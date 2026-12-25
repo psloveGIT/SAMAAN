@@ -119,7 +119,16 @@ export function QuickLockOverlay() {
       data-testid="quick-lock-overlay"
       className="fixed inset-0 z-[9200] isolate flex min-h-dvh w-full items-center justify-center p-4"
     >
-      <div className="samaan-scrim samaan-scrim-enter absolute inset-0 z-0 h-full w-full backdrop-blur-md" />
+      <div
+        data-testid="quick-lock-backdrop"
+        className={`samaan-scrim-enter absolute inset-0 z-0 h-full w-full ${
+          prefs.sunlight
+            ? 'bg-white'
+            : resolvedTheme === 'white-blue'
+              ? 'bg-slate-100/94 backdrop-blur-2xl'
+              : 'bg-slate-950/92 backdrop-blur-2xl'
+        }`}
+      />
       <GlassCard
         halo
         className={`glass-panel samaan-modal-enter relative z-10 flex w-full max-w-sm flex-col items-center gap-4 p-6 text-center ${

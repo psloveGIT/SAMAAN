@@ -28,6 +28,12 @@ test.describe('Phase 4 — Control, Discrepancies, Inventory Count, Procurement 
     await page.getByTestId('nav-item-discrepancies').click();
     await expect(page.getByTestId('discrepancies-page')).toBeVisible();
 
+    // Verify unified AppTabs and explicit Action column header
+    await expect(page.getByTestId('discrepancies-page').getByRole('tablist')).toBeVisible();
+    await expect(
+      page.getByTestId('discrepancies-page').locator('th', { hasText: 'عملیات' }).first(),
+    ).toBeVisible();
+
     // 15-day DAOR insurance alert banner is visible
     await expect(page.getByTestId('daor-insurance-alert-banner')).toBeVisible();
 
@@ -92,6 +98,10 @@ test.describe('Phase 4 — Control, Discrepancies, Inventory Count, Procurement 
 
     await page.getByTestId('nav-item-inventory').click();
     await expect(page.getByTestId('inventory-control-page')).toBeVisible();
+    await expect(page.getByTestId('inventory-control-page').getByRole('tablist')).toBeVisible();
+    await expect(
+      page.getByTestId('inventory-control-page').locator('th', { hasText: 'عملیات' }).first(),
+    ).toBeVisible();
 
     // Open Create Location Move modal — Class D lot SYN-PL-305 -> Class A location YD1-N1
     await page.getByTestId('new-locmove-btn').click();
@@ -144,6 +154,10 @@ test.describe('Phase 4 — Control, Discrepancies, Inventory Count, Procurement 
     await expect(page.getByTestId('nav-item-liquidity')).toBeVisible();
     await page.getByTestId('nav-item-purchase-request').click();
     await expect(page.getByTestId('procurement-page')).toBeVisible();
+    await expect(page.getByTestId('procurement-page').getByRole('tablist')).toBeVisible();
+    await expect(
+      page.getByTestId('procurement-page').locator('th', { hasText: 'عملیات' }).first(),
+    ).toBeVisible();
     await expect(page.getByTestId('pr-ceiling-badge')).toBeVisible();
     await expect(page.getByTestId('procurement-page')).toContainText('MD1EX-FQW15/01-05');
     await expect(page.getByTestId('procurement-page')).toContainText('ریال');
@@ -171,6 +185,10 @@ test.describe('Phase 4 — Control, Discrepancies, Inventory Count, Procurement 
     await expect(page.getByTestId('nav-item-liquidity')).toHaveCount(0);
     await page.getByTestId('nav-item-purchase-request').click();
     await expect(page.getByTestId('procurement-page')).toBeVisible();
+    await expect(page.getByTestId('procurement-page').getByRole('tablist')).toBeVisible();
+    await expect(
+      page.getByTestId('procurement-page').locator('th', { hasText: 'عملیات' }).first(),
+    ).toBeVisible();
     await expect(page.getByTestId('proc-tab-liquidity')).toHaveCount(0);
     await expect(page.getByTestId('pr-financials-redacted-badge')).toBeVisible();
     await expect(page.getByTestId('procurement-page')).not.toContainText('۶۴۰٬۰۰۰٬۰۰۰');
@@ -189,15 +207,56 @@ test.describe('Phase 4 — Control, Discrepancies, Inventory Count, Procurement 
 
     await page.getByTestId('sync-pull-btn').click();
     await expect(page.getByTestId('sync-changes-list')).toBeVisible();
+    const initialChangesCount = await page.getByTestId('sync-changes-list').locator('li').count();
+    expect(initialChangesCount).toBeGreaterThanOrEqual(1);
 
     await page.getByTestId('sync-enqueue-test-btn').click();
     await page.getByTestId('sync-flush-btn').click();
     await expect(page.getByTestId('sync-receipts-list')).toContainText('اعمال شد');
     await expect(page.getByTestId('sync-receipts-list')).toContainText('UNID-');
+    // Auto-pull after flush preserves prior changes AND includes the newly applied change
+    await expect(page.getByTestId('sync-changes-list').locator('li')).toHaveCount(
+      initialChangesCount + 1,
+    );
 
     // Replay same batch -> duplicate idempotency receipt
     await page.getByTestId('sync-replay-btn').click();
     await expect(page.getByTestId('sync-receipts-list')).toContainText('تکراری');
+
+    expect(external).toEqual([]);
+  });
+
+  test('OPI modal empty expiry default, QuickLock heavy privacy veil, and zero English seed leaks in FA mode', async ({
+    page,
+  }) => {
+    const external = collectExternalRequests(page);
+    await gotoAuthenticatedDashboard(page);
+
+    // Heavy Quick-Lock privacy backdrop
+    await page.getByTestId('quick-lock-button').click();
+    await expect(page.getByTestId('quick-lock-backdrop')).toBeVisible();
+    const backdropCls = (await page.getByTestId('quick-lock-backdrop').getAttribute('class')) ?? '';
+    expect(backdropCls).toContain('backdrop-blur-2xl');
+    await page.getByTestId('pin-key-1').click();
+    await page.getByTestId('pin-key-2').click();
+    await page.getByTestId('pin-key-3').click();
+    await page.getByTestId('pin-key-4').click();
+    await expect(page.getByTestId('quick-lock-backdrop')).toBeHidden();
+
+    // OPI modal opens with empty optional expiryDate and zero English seed leaks in FA UI
+    await page.getByTestId('nav-item-opi').click();
+    await expect(page.getByTestId('operations-page')).toBeVisible();
+    await page.getByTestId('new-opi-btn').click();
+    await expect(page.getByTestId('opi-create-modal')).toBeVisible();
+    await expect(page.getByTestId('opi-expiry-input')).toHaveValue('');
+    await page.keyboard.press('Escape');
+
+    // Lot ledger drawer & overview check for zero English seed notes/UOM in FA mode
+    await page.getByTestId('ops-tab-overview').click();
+    const opsText = (await page.locator('main').textContent()) ?? '';
+    expect(opsText).not.toContain('Awaiting OPI inspection');
+    expect(opsText).not.toContain('Synthetic');
+    expect(opsText).not.toContain('PCS');
 
     expect(external).toEqual([]);
   });

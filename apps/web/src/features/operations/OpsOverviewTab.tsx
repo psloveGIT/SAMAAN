@@ -1,13 +1,5 @@
 import { compareDec } from '@samaan/shared';
-import {
-  AlertTriangle,
-  ClipboardCheck,
-  ClipboardList,
-  Clock,
-  Eye,
-  PackageCheck,
-  Shield,
-} from 'lucide-react';
+import { AlertTriangle, ClipboardList, Clock, Eye, PackageCheck, Shield } from 'lucide-react';
 import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -21,7 +13,9 @@ import {
   StatusBadge,
 } from '../../components/ui';
 import type { OpsBmrLineDto, OpsRecentDocDto, OpsSummaryDto } from '../../lib/apiTypes';
+import { localizeDemoText, localizeUom } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
 import { daysSinceIso, opsStatusTone } from './opsHelpers';
 import type { OpsNavTarget } from './opsTypes';
 
@@ -41,6 +35,8 @@ export function OpsOverviewTab({
   onOpenLotLedger,
 }: OpsOverviewTabProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const lang = prefs.language;
   const { num, qty, date, dateTimeTehran } = useFormat();
 
   const awaitingLots = useMemo(() => {
@@ -81,7 +77,7 @@ export function OpsOverviewTab({
         widthPx: 178,
         cell: (row) => (
           <span className="whitespace-nowrap text-xs tabular-nums text-fg">
-            <bdi dir="ltr">{dateTimeTehran(row.created_at).jalaliDateTime}</bdi>
+            {dateTimeTehran(row.created_at).jalaliDateTime}
           </span>
         ),
         exportValue: (row) => date(row.doc_date).jalali,
@@ -199,24 +195,16 @@ export function OpsOverviewTab({
         <SectionHeader
           title={t('ops.overview.agingTitle')}
           subtitle={t('ops.overview.agingSubtitle')}
-          actions={
-            canDraft ? (
-              <AppButton
-                size="sm"
-                variant="secondary"
-                icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
-                onClick={() => onNavigateTarget({ tab: 'arrivalOpi', subTab: 'opi' })}
-              >
-                {t('ops.actions.startOpi')}
-              </AppButton>
-            ) : undefined
-          }
         />
 
         {awaitingLots.length === 0 ? (
           <p className="text-xs text-muted">{t('ops.overview.agingEmpty')}</p>
         ) : (
-          <ul className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <ul
+            className={`grid grid-cols-1 gap-2.5 ${
+              awaitingLots.length === 1 ? '' : 'md:grid-cols-2'
+            }`}
+          >
             {awaitingLots.map((lot) => {
               const tone = lot.ageDays >= 30 ? 'danger' : lot.ageDays >= 15 ? 'warning' : 'neutral';
               const ageBadgeLabel =
@@ -232,8 +220,8 @@ export function OpsOverviewTab({
                 >
                   <div className="flex flex-wrap items-start justify-between gap-2">
                     <div className="min-w-0">
-                      <p className="truncate text-sm font-bold text-fg" dir="ltr">
-                        {lot.description_en ?? '-'}
+                      <p className="truncate text-sm font-bold text-fg">
+                        {localizeDemoText(lot.description_en, lang) || '-'}
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-1.5">
                         {lot.packing_list_no ? (
@@ -241,7 +229,7 @@ export function OpsOverviewTab({
                         ) : null}
                         {lot.package_no ? <CodePill code={lot.package_no} /> : null}
                         <span className="text-xs font-semibold tabular-nums text-muted">
-                          {qty(lot.org_unopened)} {lot.uom ?? ''}
+                          {qty(lot.org_unopened)} {localizeUom(lot.uom, lang)}
                         </span>
                       </div>
                     </div>

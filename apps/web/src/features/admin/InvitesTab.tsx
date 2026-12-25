@@ -191,7 +191,7 @@ export function InvitesTab() {
               className="flex flex-col items-start leading-tight font-sans tabular-nums"
             >
               <span className="whitespace-nowrap text-xs font-semibold text-fg">
-                <bdi dir="ltr">{dt.jalaliDateTime}</bdi>
+                {dt.jalaliDateTime}
               </span>
               {prefs.dualDate ? (
                 <span className="whitespace-nowrap text-[11px] text-muted">

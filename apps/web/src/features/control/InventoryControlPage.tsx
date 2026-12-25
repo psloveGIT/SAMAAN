@@ -10,7 +10,11 @@ import {
 import {
   AlertTriangle,
   ArrowLeft,
+  ArrowLeftRight,
+  ArrowRight,
+  Boxes,
   CheckCircle2,
+  ClipboardCheck,
   Eye,
   Plus,
   RefreshCw,
@@ -43,10 +47,12 @@ import type {
   ControlStockCountDto,
   OpsBmrLineDto,
 } from '../../lib/apiTypes';
+import { localizeDemoText } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { useAuth } from '../auth/AuthProvider';
 import { LotLedgerDrawer } from '../operations/LotLedgerDrawer';
+import { formatQtyInputValue } from '../operations/opsHelpers';
 import { controlStatusTone, formatControlError, SELECT_CLS } from './controlHelpers';
 import type { InventoryControlSubTab } from './controlTypes';
 
@@ -66,6 +72,7 @@ export default function InventoryControlPage({
   const { tenancy } = useAuth();
   const { num, qty, date } = useFormat();
   const lang = prefs.language;
+  const BackIcon = lang === 'fa' ? ArrowRight : ArrowLeft;
 
   const perms = tenancy?.permissions ?? [];
   const canFieldDraft = perms.includes('field_draft.create');
@@ -252,15 +259,15 @@ export default function InventoryControlPage({
 
   const selectedScLot = lotById.get(scLotId) ?? null;
   const scBookQty = useMemo(() => {
-    if (!selectedScLot) return '0.000';
+    if (!selectedScLot) return '0';
     const key = `${scOwner}_${scQuality}` as keyof OpsBmrLineDto;
-    return String(selectedScLot[key] ?? '0.000');
+    return formatQtyInputValue(String(selectedScLot[key] ?? '0'));
   }, [scOwner, scQuality, selectedScLot]);
   const scLiveDiff = useMemo(() => {
     try {
       return computeStockCountDiff(scBookQty, scCountedQty || '0');
     } catch {
-      return '0.000';
+      return '0';
     }
   }, [scBookQty, scCountedQty]);
 
@@ -269,7 +276,7 @@ export default function InventoryControlPage({
     setScTitle('');
     const first = lots[0];
     setScLotId(first?.lot_id ?? '');
-    setScCountedQty(first?.org_good ?? '0');
+    setScCountedQty(formatQtyInputValue(first?.org_good ?? '0'));
     try {
       const next = await samaanApi.controlNextNumber('stock_count');
       setScNo(next.next_no);
@@ -364,114 +371,134 @@ export default function InventoryControlPage({
     }
   };
 
-  const moveColumns: readonly DataTableColumn<ControlLocationMoveDto>[] = [
-    {
-      key: 'moveNo',
-      header: t('control.inventory.locMove.docNo'),
-      widthPx: 148,
-      cell: (r) => <CodePill code={r.moveNo} tone="accent" />,
-    },
-    {
-      key: 'moveDate',
-      header: t('control.inventory.locMove.date'),
-      widthPx: 120,
-      cell: (r) => <bdi dir="ltr">{date(r.moveDate).text}</bdi>,
-    },
-    {
-      key: 'override',
-      header: t('control.inventory.locMove.reason'),
-      widthPx: 220,
-      cell: (r) =>
-        r.classMismatchOverrideReason ? (
-          <StatusBadge tone="warning" label={t('control.inventory.locMove.overriddenBadge')} />
-        ) : (
-          <span className="truncate text-xs text-muted">{r.reason ?? '-'}</span>
+  const moveColumns: readonly DataTableColumn<ControlLocationMoveDto>[] = useMemo(
+    () => [
+      {
+        key: 'moveNo',
+        header: t('control.inventory.locMove.docNo'),
+        frozen: true,
+        widthPx: 148,
+        cell: (r) => <CodePill code={r.moveNo} tone="accent" />,
+        exportValue: (r) => r.moveNo,
+      },
+      {
+        key: 'moveDate',
+        header: t('control.inventory.locMove.date'),
+        widthPx: 120,
+        cell: (r) => <bdi dir="ltr">{date(r.moveDate).text}</bdi>,
+        exportValue: (r) => r.moveDate,
+      },
+      {
+        key: 'override',
+        header: t('control.inventory.locMove.reason'),
+        widthPx: 260,
+        cell: (r) =>
+          r.classMismatchOverrideReason ? (
+            <StatusBadge tone="warning" label={t('control.inventory.locMove.overriddenBadge')} />
+          ) : (
+            <span className="truncate text-xs text-muted">
+              {localizeDemoText(r.reason, lang) || '-'}
+            </span>
+          ),
+        exportValue: (r) => localizeDemoText(r.reason, lang),
+      },
+      {
+        key: 'status',
+        header: t('ops.overview.colStatus'),
+        widthPx: 128,
+        cell: (r) => (
+          <StatusBadge
+            tone={controlStatusTone(r.status)}
+            label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
+          />
         ),
-    },
-    {
-      key: 'status',
-      header: t('common.details'),
-      widthPx: 128,
-      cell: (r) => (
-        <StatusBadge
-          tone={controlStatusTone(r.status)}
-          label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
-        />
-      ),
-    },
-    {
-      key: 'actions',
-      header: '',
-      widthPx: 120,
-      cell: (r) => (
-        <AppButton
-          size="sm"
-          variant="secondary"
-          icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
-          onClick={async () => {
-            const detail = await samaanApi.controlGetLocationMove(r.id);
-            setMoveDrawer(detail);
-          }}
-          data-testid={`open-locmove-${r.moveNo}`}
-        >
-          {t('common.open')}
-        </AppButton>
-      ),
-    },
-  ];
+      },
+      {
+        key: 'actions',
+        header: t('ops.overview.colAction'),
+        align: 'center',
+        widthPx: 120,
+        cell: (r) => (
+          <AppButton
+            size="sm"
+            variant="secondary"
+            icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={async () => {
+              const detail = await samaanApi.controlGetLocationMove(r.id);
+              setMoveDrawer(detail);
+            }}
+            data-testid={`open-locmove-${r.moveNo}`}
+          >
+            {t('common.open')}
+          </AppButton>
+        ),
+      },
+    ],
+    [date, lang, t],
+  );
 
-  const scColumns: readonly DataTableColumn<ControlStockCountDto>[] = [
-    {
-      key: 'countNo',
-      header: t('control.inventory.stockCount.docNo'),
-      widthPx: 148,
-      cell: (r) => <CodePill code={r.countNo} tone="accent" />,
-    },
-    {
-      key: 'countDate',
-      header: t('control.inventory.stockCount.date'),
-      widthPx: 120,
-      cell: (r) => <bdi dir="ltr">{date(r.countDate).text}</bdi>,
-    },
-    {
-      key: 'title',
-      header: t('control.inventory.stockCount.titleField'),
-      widthPx: 240,
-      cell: (r) => <span className="truncate text-sm">{r.title ?? '-'}</span>,
-    },
-    {
-      key: 'status',
-      header: t('common.details'),
-      widthPx: 148,
-      cell: (r) => (
-        <StatusBadge
-          tone={controlStatusTone(r.status)}
-          label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
-        />
-      ),
-    },
-    {
-      key: 'actions',
-      header: '',
-      widthPx: 120,
-      cell: (r) => (
-        <AppButton
-          size="sm"
-          variant="secondary"
-          icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
-          onClick={async () => {
-            const detail = await samaanApi.controlGetStockCount(r.id);
-            setScDrawer(detail);
-            setScError(null);
-            setScRejectReason('');
-          }}
-          data-testid={`open-stockcount-${r.countNo}`}
-        >
-          {t('common.open')}
-        </AppButton>
-      ),
-    },
-  ];
+  const scColumns: readonly DataTableColumn<ControlStockCountDto>[] = useMemo(
+    () => [
+      {
+        key: 'countNo',
+        header: t('control.inventory.stockCount.docNo'),
+        frozen: true,
+        widthPx: 148,
+        cell: (r) => <CodePill code={r.countNo} tone="accent" />,
+        exportValue: (r) => r.countNo,
+      },
+      {
+        key: 'countDate',
+        header: t('control.inventory.stockCount.date'),
+        widthPx: 120,
+        cell: (r) => <bdi dir="ltr">{date(r.countDate).text}</bdi>,
+        exportValue: (r) => r.countDate,
+      },
+      {
+        key: 'title',
+        header: t('control.inventory.stockCount.titleField'),
+        widthPx: 270,
+        cell: (r) => (
+          <span className="truncate text-sm">{localizeDemoText(r.title, lang) || '-'}</span>
+        ),
+        exportValue: (r) => localizeDemoText(r.title, lang),
+      },
+      {
+        key: 'status',
+        header: t('ops.overview.colStatus'),
+        widthPx: 152,
+        cell: (r) => (
+          <StatusBadge
+            tone={controlStatusTone(r.status)}
+            label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
+          />
+        ),
+      },
+      {
+        key: 'actions',
+        header: t('ops.overview.colAction'),
+        align: 'center',
+        widthPx: 120,
+        cell: (r) => (
+          <AppButton
+            size="sm"
+            variant="secondary"
+            icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={async () => {
+              const detail = await samaanApi.controlGetStockCount(r.id);
+              setScDrawer(detail);
+              setScError(null);
+              setScRejectReason('');
+            }}
+            data-testid={`open-stockcount-${r.countNo}`}
+          >
+            {t('common.open')}
+          </AppButton>
+        ),
+      },
+    ],
+    [date, lang, t],
+  );
 
   const pendingCountApprovals = counts.filter((c) => c.status === 'submitted').length;
 
@@ -481,15 +508,7 @@ export default function InventoryControlPage({
         title={t('control.inventory.title')}
         subtitle={t('control.inventory.subtitle')}
         actions={
-          <>
-            <AppButton
-              size="sm"
-              variant="ghost"
-              icon={<ArrowLeft className="h-4 w-4" aria-hidden="true" />}
-              onClick={onBackToDashboard}
-            >
-              {t('common.backToDashboard')}
-            </AppButton>
+          <div className="flex flex-wrap items-center gap-2">
             <AppButton
               size="sm"
               variant="secondary"
@@ -498,7 +517,15 @@ export default function InventoryControlPage({
             >
               {t('common.refresh')}
             </AppButton>
-          </>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              icon={<BackIcon className="h-4 w-4" aria-hidden="true" />}
+              onClick={onBackToDashboard}
+            >
+              {t('common.backToDashboard')}
+            </AppButton>
+          </div>
         }
       />
 
@@ -520,28 +547,30 @@ export default function InventoryControlPage({
         </GlassCard>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
         <KpiCard
           size="md"
           label={t('control.inventory.kpi.totalMoves')}
           value={num(moves.length)}
+          icon={<ArrowLeftRight className="h-4 w-4" aria-hidden="true" />}
         />
         <KpiCard
           size="md"
           label={t('control.inventory.kpi.pendingCounts')}
           value={num(pendingCountApprovals)}
           valueTone={pendingCountApprovals > 0 ? 'warning' : 'success'}
+          icon={<ClipboardCheck className="h-4 w-4" aria-hidden="true" />}
         />
         <KpiCard
           size="md"
           label={t('control.inventory.kpi.activeLots')}
           value={num(lots.length)}
-          className="col-span-2 lg:col-span-1"
+          icon={<Boxes className="h-4 w-4" aria-hidden="true" />}
         />
       </div>
 
       <AppTabs
-        variant="sub"
+        variant="primary"
         ariaLabel={t('control.inventory.title')}
         value={activeTab}
         onChange={(k) => onTabChange(k as InventoryControlSubTab)}
@@ -549,11 +578,13 @@ export default function InventoryControlPage({
           {
             key: 'locationMove',
             label: t('control.inventory.tabs.locationMove'),
+            icon: <ArrowLeftRight className="h-4 w-4" aria-hidden="true" />,
             testId: 'inv-tab-locationMove',
           },
           {
             key: 'stockCount',
             label: t('control.inventory.tabs.stockCount'),
+            icon: <ClipboardCheck className="h-4 w-4" aria-hidden="true" />,
             testId: 'inv-tab-stockCount',
           },
         ]}
@@ -564,12 +595,14 @@ export default function InventoryControlPage({
           <GlassSkeleton lines={5} />
         </GlassCard>
       ) : activeTab === 'locationMove' ? (
-        <GlassCard className="flex flex-col gap-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-fg">
-              {t('control.inventory.tabs.locationMove')}
-            </h3>
-            {canFieldDraft && (
+        <DataTable
+          title={t('control.inventory.tabs.locationMove')}
+          columns={moveColumns}
+          rows={moves}
+          getRowId={(r) => r.id}
+          emptyMessage={t('common.emptyList')}
+          headerActions={
+            canFieldDraft ? (
               <AppButton
                 size="sm"
                 variant="primary"
@@ -579,20 +612,18 @@ export default function InventoryControlPage({
               >
                 {t('control.inventory.locMove.newBtn')}
               </AppButton>
-            )}
-          </div>
-          <DataTable
-            columns={moveColumns}
-            rows={moves}
-            getRowId={(r) => r.id}
-            emptyMessage={t('common.emptyList')}
-          />
-        </GlassCard>
+            ) : undefined
+          }
+        />
       ) : (
-        <GlassCard className="flex flex-col gap-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-fg">{t('control.inventory.tabs.stockCount')}</h3>
-            {canFieldDraft && (
+        <DataTable
+          title={t('control.inventory.tabs.stockCount')}
+          columns={scColumns}
+          rows={counts}
+          getRowId={(r) => r.id}
+          emptyMessage={t('common.emptyList')}
+          headerActions={
+            canFieldDraft ? (
               <AppButton
                 size="sm"
                 variant="primary"
@@ -602,15 +633,9 @@ export default function InventoryControlPage({
               >
                 {t('control.inventory.stockCount.newBtn')}
               </AppButton>
-            )}
-          </div>
-          <DataTable
-            columns={scColumns}
-            rows={counts}
-            getRowId={(r) => r.id}
-            emptyMessage={t('common.emptyList')}
-          />
-        </GlassCard>
+            ) : undefined
+          }
+        />
       )}
 
       {/* Location Move Create Modal */}
@@ -660,7 +685,12 @@ export default function InventoryControlPage({
                   : '-';
                 return (
                   <option key={l.lot_id} value={l.lot_id}>
-                    {[l.packing_list_no, l.description_en, `[${cls}]`, l.location_code]
+                    {[
+                      l.packing_list_no,
+                      localizeDemoText(l.description_en, lang),
+                      `[${cls}]`,
+                      l.location_code,
+                    ]
                       .filter(Boolean)
                       .join(' · ')}
                   </option>
@@ -917,7 +947,9 @@ export default function InventoryControlPage({
             >
               {lots.map((l) => (
                 <option key={l.lot_id} value={l.lot_id}>
-                  {[l.packing_list_no, l.description_en].filter(Boolean).join(' · ')}
+                  {[l.packing_list_no, localizeDemoText(l.description_en, lang)]
+                    .filter(Boolean)
+                    .join(' · ')}
                 </option>
               ))}
             </select>
@@ -1032,14 +1064,16 @@ export default function InventoryControlPage({
               <CodePill code={scDrawer.countNo} tone="accent" />
               <StatusBadge
                 tone={controlStatusTone(scDrawer.status)}
-                label={t(`control.statuses.${scDrawer.status}`, { defaultValue: scDrawer.status })}
+                label={t(`control.statuses.${scDrawer.status}`, {
+                  defaultValue: scDrawer.status,
+                })}
               />
             </div>
             {scError && <p className="text-danger">{scError}</p>}
             {scDrawer.lines.map((l) => (
               <GlassCard key={l.id} variant="inset" className="flex flex-col gap-2 p-3">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold" dir="ltr">
+                  <span className="font-semibold">
                     {lotById.get(l.lotId)?.packing_list_no ?? l.lotId}
                   </span>
                   <AppButton

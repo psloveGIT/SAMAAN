@@ -178,6 +178,7 @@ export function DataTable<T>({
             <AppButton
               variant="secondary"
               size="sm"
+              disabled={rows.length === 0}
               onClick={() => void handleCopyExcel()}
               icon={<Copy className="h-3.5 w-3.5" aria-hidden="true" />}
             >

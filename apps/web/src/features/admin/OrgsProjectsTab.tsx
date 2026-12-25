@@ -26,6 +26,7 @@ import {
   type UnitDto,
   type WarehouseDto,
 } from '../../lib/apiTypes';
+import { localizeDemoText } from '../../lib/demoLocalization';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { useAuth } from '../auth/AuthProvider';
 
@@ -858,78 +859,34 @@ export function OrgsProjectsTab() {
               </div>
             ) : (
               <>
-                <div className="grid grid-cols-1 gap-2" data-testid="project-warehouses-list">
-                  {warehouses.map((w) => (
-                    <div
-                      key={w.id}
-                      data-testid={`warehouse-chip-${w.code}`}
-                      className="surface-inset flex min-w-0 items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <CodePill code={w.code} tone="accent" />
-                        <span className="break-words font-semibold text-fg">
-                          {stripRedundantCodeSuffix(lang === 'fa' ? w.name_fa : w.name_en, w.code)}
-                        </span>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-0.5">
-                        <AppButton
-                          variant="ghost"
-                          size="xs"
-                          className="px-1 text-muted hover:text-accent"
-                          data-testid={`edit-warehouse-btn-${w.code}`}
-                          onClick={() => openEditWarehouseModal(w)}
-                          aria-label={`${t('common.edit')} ${w.code}`}
-                          title={t('common.edit')}
-                          icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
-                        />
-                        <AppButton
-                          variant="ghost"
-                          size="xs"
-                          className="px-1 text-muted hover:text-danger"
-                          data-testid={`delete-warehouse-btn-${w.code}`}
-                          onClick={() => void handleDeleteWarehouse(w.id)}
-                          aria-label={`${t('common.delete')} ${w.code}`}
-                          title={t('common.delete')}
-                          icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
-                        />
-                      </div>
-                    </div>
-                  ))}
-                </div>
-
-                {locations.length === 0 ? (
-                  <p className="surface-inset rounded-xl px-3 py-3 text-center text-xs text-muted">
-                    {t('admin.orgs.emptyLocations')}
+                <div className="flex flex-col gap-2">
+                  <p className="text-[11px] font-bold text-muted">
+                    {t('admin.orgs.zonesSubTitle')}
                   </p>
-                ) : (
-                  <div className="flex flex-col gap-2" data-testid="project-locations-list">
-                    {locations.map((loc) => (
-                      <GlassCard
-                        key={loc.id}
-                        variant="inset"
-                        className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs"
+                  <div className="grid grid-cols-1 gap-2" data-testid="project-warehouses-list">
+                    {warehouses.map((w) => (
+                      <div
+                        key={w.id}
+                        data-testid={`warehouse-chip-${w.code}`}
+                        className="surface-inset flex min-w-0 items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-xs"
                       >
-                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                          <CodePill code={loc.code} />
-                          {loc.level_label ? (
-                            <span className="break-words text-muted">{loc.level_label}</span>
-                          ) : null}
-                          {lang === 'fa' ? (
-                            <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-[rgb(var(--halo-1-rgb)/0.4)] bg-[rgb(var(--halo-1-rgb)/0.12)] px-2 py-0.5 text-[11px] font-semibold text-accent">
-                              {STORAGE_CLASS_LABELS[loc.storage_class_mapna].fa}
-                            </span>
-                          ) : (
-                            <CodePill code={`MAPNA ${loc.storage_class_mapna}`} tone="accent" />
-                          )}
+                        <div className="flex min-w-0 items-center gap-2">
+                          <CodePill code={w.code} tone="accent" />
+                          <span className="break-words font-semibold text-fg">
+                            {stripRedundantCodeSuffix(
+                              lang === 'fa' ? w.name_fa : w.name_en,
+                              w.code,
+                            )}
+                          </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-0.5">
                           <AppButton
                             variant="ghost"
                             size="xs"
                             className="px-1 text-muted hover:text-accent"
-                            data-testid={`edit-location-btn-${loc.code}`}
-                            onClick={() => openEditLocationModal(loc)}
-                            aria-label={`${t('common.edit')} ${loc.code}`}
+                            data-testid={`edit-warehouse-btn-${w.code}`}
+                            onClick={() => openEditWarehouseModal(w)}
+                            aria-label={`${t('common.edit')} ${w.code}`}
                             title={t('common.edit')}
                             icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
                           />
@@ -937,17 +894,76 @@ export function OrgsProjectsTab() {
                             variant="ghost"
                             size="xs"
                             className="px-1 text-muted hover:text-danger"
-                            data-testid={`delete-location-btn-${loc.code}`}
-                            onClick={() => void handleDeleteLocation(loc.id)}
-                            aria-label={`${t('common.delete')} ${loc.code}`}
+                            data-testid={`delete-warehouse-btn-${w.code}`}
+                            onClick={() => void handleDeleteWarehouse(w.id)}
+                            aria-label={`${t('common.delete')} ${w.code}`}
                             title={t('common.delete')}
                             icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
                           />
                         </div>
-                      </GlassCard>
+                      </div>
                     ))}
                   </div>
-                )}
+                </div>
+
+                <div className="flex flex-col gap-2 border-t border-line/70 pt-3">
+                  <p className="text-[11px] font-bold text-muted">
+                    {t('admin.orgs.locationsSubTitle')}
+                  </p>
+                  {locations.length === 0 ? (
+                    <p className="surface-inset rounded-xl px-3 py-3 text-center text-xs text-muted">
+                      {t('admin.orgs.emptyLocations')}
+                    </p>
+                  ) : (
+                    <div className="flex flex-col gap-2" data-testid="project-locations-list">
+                      {locations.map((loc) => (
+                        <GlassCard
+                          key={loc.id}
+                          variant="inset"
+                          className="flex items-start justify-between gap-2 px-3 py-2.5 text-xs"
+                        >
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                            <CodePill code={loc.code} />
+                            {loc.level_label ? (
+                              <span className="break-words text-muted">
+                                {localizeDemoText(loc.level_label, lang)}
+                              </span>
+                            ) : null}
+                            {lang === 'fa' ? (
+                              <span className="inline-flex items-center whitespace-nowrap rounded-lg border border-[rgb(var(--halo-1-rgb)/0.4)] bg-[rgb(var(--halo-1-rgb)/0.12)] px-2 py-0.5 text-[11px] font-semibold text-accent">
+                                {STORAGE_CLASS_LABELS[loc.storage_class_mapna].fa}
+                              </span>
+                            ) : (
+                              <CodePill code={`MAPNA ${loc.storage_class_mapna}`} tone="accent" />
+                            )}
+                          </div>
+                          <div className="flex shrink-0 items-center gap-0.5">
+                            <AppButton
+                              variant="ghost"
+                              size="xs"
+                              className="px-1 text-muted hover:text-accent"
+                              data-testid={`edit-location-btn-${loc.code}`}
+                              onClick={() => openEditLocationModal(loc)}
+                              aria-label={`${t('common.edit')} ${loc.code}`}
+                              title={t('common.edit')}
+                              icon={<Pencil className="h-3.5 w-3.5" aria-hidden="true" />}
+                            />
+                            <AppButton
+                              variant="ghost"
+                              size="xs"
+                              className="px-1 text-muted hover:text-danger"
+                              data-testid={`delete-location-btn-${loc.code}`}
+                              onClick={() => void handleDeleteLocation(loc.id)}
+                              aria-label={`${t('common.delete')} ${loc.code}`}
+                              title={t('common.delete')}
+                              icon={<Trash2 className="h-3.5 w-3.5" aria-hidden="true" />}
+                            />
+                          </div>
+                        </GlassCard>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </>
             )}
           </GlassCard>

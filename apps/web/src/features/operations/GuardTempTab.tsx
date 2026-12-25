@@ -20,7 +20,9 @@ import {
 } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
 import type { OpsGuardPreEntryDto, OpsTemporaryEntryDto } from '../../lib/apiTypes';
+import { formatPlateDisplay, localizeDemoText } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
 import { formatOpsError, opsStatusTone } from './opsHelpers';
 import type { OpsGuardTempSubTab, OpsNavTarget } from './opsTypes';
 
@@ -30,6 +32,7 @@ export interface GuardTempTabProps {
   guardPreEntryEnabled: boolean;
   canFieldDraft: boolean;
   canDraft: boolean;
+  onSubTabChange?: (subTab: OpsGuardTempSubTab) => void;
   onChanged: () => void;
   onToast: (msg: string) => void;
   onNavigateTarget: (target: OpsNavTarget) => void;
@@ -43,11 +46,14 @@ export function GuardTempTab({
   guardPreEntryEnabled,
   canFieldDraft,
   canDraft,
+  onSubTabChange,
   onChanged,
   onToast,
   onNavigateTarget,
 }: GuardTempTabProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const lang = prefs.language;
   const { qty, date, num } = useFormat();
 
   const [subTab, setSubTab] = useState<OpsGuardTempSubTab>(initialSubTab);
@@ -326,7 +332,11 @@ export function GuardTempTab({
         key: 'supplier',
         header: t('ops.guard.supplier'),
         widthPx: 190,
-        cell: (row) => <span className="truncate text-xs text-fg">{row.supplierName ?? '-'}</span>,
+        cell: (row) => (
+          <span className="truncate text-xs text-fg">
+            {localizeDemoText(row.supplierName, lang) || '-'}
+          </span>
+        ),
       },
       {
         key: 'waybill',
@@ -338,7 +348,8 @@ export function GuardTempTab({
         key: 'plate',
         header: t('ops.guard.plate'),
         widthPx: 144,
-        cell: (row) => (row.vehiclePlate ? <CodePill code={row.vehiclePlate} /> : '-'),
+        cell: (row) =>
+          row.vehiclePlate ? <CodePill code={formatPlateDisplay(row.vehiclePlate, lang)} /> : '-',
       },
       {
         key: 'status',
@@ -388,7 +399,7 @@ export function GuardTempTab({
         ),
       },
     ],
-    [busy, canDraft, canFieldDraft, date, handleVerifyGuard, t],
+    [busy, canDraft, canFieldDraft, date, handleVerifyGuard, lang, t],
   );
 
   const tempColumns: readonly DataTableColumn<OpsTemporaryEntryDto>[] = useMemo(
@@ -405,7 +416,9 @@ export function GuardTempTab({
         header: t('ops.temp.party'),
         widthPx: 200,
         cell: (row) => (
-          <span className="truncate text-xs font-medium text-fg">{row.partyName}</span>
+          <span className="truncate text-xs font-medium text-fg">
+            {localizeDemoText(row.partyName, lang)}
+          </span>
         ),
       },
       {
@@ -469,7 +482,7 @@ export function GuardTempTab({
         ),
       },
     ],
-    [date, t],
+    [date, lang, t],
   );
 
   return (
@@ -478,7 +491,11 @@ export function GuardTempTab({
         variant="sub"
         ariaLabel={t('ops.tabs.guardTemp')}
         value={subTab}
-        onChange={setSubTab}
+        onChange={(v) => {
+          const next = v as OpsGuardTempSubTab;
+          setSubTab(next);
+          onSubTabChange?.(next);
+        }}
         items={[
           {
             key: 'guard',
@@ -964,7 +981,9 @@ export function GuardTempTab({
                 const rem = roundTo(dec(line.qtyIn).minus(line.qtyReturned), QTY_SCALE);
                 return (
                   <GlassCard key={line.id} variant="inset" className="flex flex-col gap-1.5 p-3">
-                    <p className="text-xs font-bold text-fg">{line.description}</p>
+                    <p className="text-xs font-bold text-fg">
+                      {localizeDemoText(line.description, lang)}
+                    </p>
                     <div className="flex flex-wrap gap-3 text-[11px] text-muted">
                       <span>
                         {t('ops.temp.qtyIn')}:{' '}
@@ -996,7 +1015,7 @@ export function GuardTempTab({
                       const next: Record<string, string> = {};
                       for (const l of selectedTemp.lines) {
                         const rem = dec(l.qtyIn).minus(l.qtyReturned);
-                        if (rem.gt(0)) next[l.id] = rem.toFixed();
+                        if (rem.gt(0)) next[l.id] = rem.toFixed().replace(/\.0+$/, '');
                       }
                       setExitQtys(next);
                     }}

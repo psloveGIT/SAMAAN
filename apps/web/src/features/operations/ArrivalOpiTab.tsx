@@ -26,8 +26,10 @@ import type {
   OpsOpiDetailDto,
   OpsOpiDto,
 } from '../../lib/apiTypes';
+import { formatPlateDisplay, localizeDemoText, localizeUom } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
-import { formatOpsError, opsStatusTone } from './opsHelpers';
+import { usePreferences } from '../../preferences/PreferencesProvider';
+import { formatOpsError, formatQtyInputValue, opsStatusTone } from './opsHelpers';
 import type { OpsArrivalOpiSubTab } from './opsTypes';
 
 export interface ArrivalOpiTabProps {
@@ -37,6 +39,7 @@ export interface ArrivalOpiTabProps {
   canDraft: boolean;
   canPost: boolean;
   canReverse: boolean;
+  onSubTabChange?: (subTab: OpsArrivalOpiSubTab) => void;
   onChanged: () => void;
   onToast: (msg: string) => void;
   onOpenLotLedger: (lotId: string) => void;
@@ -64,11 +67,14 @@ export function ArrivalOpiTab({
   canDraft,
   canPost,
   canReverse,
+  onSubTabChange,
   onChanged,
   onToast,
   onOpenLotLedger,
 }: ArrivalOpiTabProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const lang = prefs.language;
   const { qty, date, num } = useFormat();
 
   const [subTab, setSubTab] = useState<OpsArrivalOpiSubTab>(initialSubTab);
@@ -197,7 +203,9 @@ export function ArrivalOpiTab({
         const owner: 'org' | 'contractor' =
           compareDec(first.org_unopened, 0) > 0 ? 'org' : 'contractor';
         setOpiSourceOwner(owner);
-        setOpiQtyGood(owner === 'org' ? first.org_unopened : first.contractor_unopened);
+        setOpiQtyGood(
+          formatQtyInputValue(owner === 'org' ? first.org_unopened : first.contractor_unopened),
+        );
         setOpiQtyQuarantine('0');
         setOpiLocationCode(first.location_code ?? '');
         if (
@@ -484,7 +492,11 @@ export function ArrivalOpiTab({
         key: 'supplier',
         header: t('ops.arrival.supplier'),
         widthPx: 200,
-        cell: (row) => <span className="truncate text-xs text-fg">{row.supplierName ?? '—'}</span>,
+        cell: (row) => (
+          <span className="truncate text-xs text-fg">
+            {localizeDemoText(row.supplierName, lang) || '—'}
+          </span>
+        ),
       },
       {
         key: 'status',
@@ -515,7 +527,7 @@ export function ArrivalOpiTab({
         ),
       },
     ],
-    [date, openAnDetail, t],
+    [date, lang, openAnDetail, t],
   );
 
   const opiColumns: readonly DataTableColumn<OpsOpiDto>[] = useMemo(
@@ -541,7 +553,11 @@ export function ArrivalOpiTab({
         key: 'inspector',
         header: t('ops.opi.inspector'),
         widthPx: 180,
-        cell: (row) => <span className="text-xs text-fg">{row.inspectorName ?? '—'}</span>,
+        cell: (row) => (
+          <span className="text-xs text-fg">
+            {localizeDemoText(row.inspectorName, lang) || '—'}
+          </span>
+        ),
       },
       {
         key: 'discrepancy',
@@ -583,7 +599,7 @@ export function ArrivalOpiTab({
         ),
       },
     ],
-    [date, openOpiDetail, t],
+    [date, lang, openOpiDetail, t],
   );
 
   return (
@@ -598,7 +614,11 @@ export function ArrivalOpiTab({
         variant="sub"
         ariaLabel={t('ops.tabs.arrivalOpi')}
         value={subTab}
-        onChange={(v) => setSubTab(v as OpsArrivalOpiSubTab)}
+        onChange={(v) => {
+          const next = v as OpsArrivalOpiSubTab;
+          setSubTab(next);
+          onSubTabChange?.(next);
+        }}
         items={[
           {
             key: 'arrival',
@@ -880,9 +900,10 @@ export function ArrivalOpiTab({
                   </select>
                 </FormField>
                 <div className="flex items-end justify-between gap-2 pb-1">
-                  <label className="flex items-center gap-1.5 text-xs text-fg">
+                  <label className="flex cursor-pointer items-center gap-1.5 text-xs text-fg">
                     <input
                       type="checkbox"
+                      className="samaan-checkbox"
                       checked={line.is_spare_part}
                       onChange={(e) =>
                         setAnLines((prev) =>
@@ -984,7 +1005,7 @@ export function ArrivalOpiTab({
                   if (found) {
                     const avail =
                       opiSourceOwner === 'org' ? found.org_unopened : found.contractor_unopened;
-                    setOpiQtyGood(avail);
+                    setOpiQtyGood(formatQtyInputValue(avail));
                     setOpiQtyQuarantine('0');
                   }
                 }}
@@ -993,7 +1014,8 @@ export function ArrivalOpiTab({
                 {unopenedLots.map((l) => (
                   <option key={l.lot_id} value={l.lot_id}>
                     {l.packing_list_no ? `${l.packing_list_no} — ` : ''}
-                    {l.description_en ?? l.lot_id} ({t('ops.opi.availableUnopened')}:{' '}
+                    {localizeDemoText(l.description_en, lang) || l.lot_id} (
+                    {t('ops.opi.availableUnopened')}:{' '}
                     {qty(opiSourceOwner === 'org' ? l.org_unopened : l.contractor_unopened)})
                   </option>
                 ))}
@@ -1052,7 +1074,12 @@ export function ArrivalOpiTab({
               />
             </FormField>
             <FormField label={t('ops.opi.expiryDate')} htmlFor="opi-exp-input">
-              <JalaliDatePicker value={opiExpiryDate} onChange={setOpiExpiryDate} />
+              <JalaliDatePicker
+                value={opiExpiryDate}
+                onChange={setOpiExpiryDate}
+                allowEmpty
+                testId="opi-expiry-input"
+              />
             </FormField>
             <FormField label={t('ops.opi.drumNo')} htmlFor="opi-drum-input">
               <TextInput
@@ -1086,9 +1113,10 @@ export function ArrivalOpiTab({
                 onChange={(e) => setOpiCableEnd(e.target.value)}
               />
             </FormField>
-            <label className="flex items-center gap-2 text-xs text-fg sm:col-span-2">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-fg sm:col-span-2">
               <input
                 type="checkbox"
+                className="samaan-checkbox"
                 checked={opiHasDiscrepancy}
                 onChange={(e) => setOpiHasDiscrepancy(e.target.checked)}
               />
@@ -1107,9 +1135,10 @@ export function ArrivalOpiTab({
                 />
               </FormField>
             ) : null}
-            <label className="flex items-center gap-2 text-xs font-medium text-fg sm:col-span-2">
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-fg sm:col-span-2">
               <input
                 type="checkbox"
+                className="samaan-checkbox"
                 checked={opiAutoGcv}
                 onChange={(e) => setOpiAutoGcv(e.target.checked)}
               />
@@ -1191,13 +1220,15 @@ export function ArrivalOpiTab({
               </div>
               <div>
                 <p className="text-muted">{t('ops.arrival.supplier')}</p>
-                <p className="font-bold text-fg">{selectedAn.supplierName ?? '—'}</p>
+                <p className="font-bold text-fg">
+                  {localizeDemoText(selectedAn.supplierName, lang) || '—'}
+                </p>
               </div>
               {selectedAn.vehiclePlate ? (
                 <div>
                   <p className="text-muted">{t('ops.arrival.plate')}</p>
                   <p className="font-bold text-fg">
-                    <bdi dir="ltr">{selectedAn.vehiclePlate}</bdi>
+                    {formatPlateDisplay(selectedAn.vehiclePlate, lang)}
                   </p>
                 </div>
               ) : null}
@@ -1220,11 +1251,17 @@ export function ArrivalOpiTab({
                 >
                   <div className="min-w-0">
                     <p className="truncate font-bold text-fg">
-                      <bdi dir="ltr">{l.descriptionEn}</bdi>
+                      {localizeDemoText(l.descriptionEn, lang)}
                     </p>
                     <p className="mt-1 text-muted">
-                      {qty(l.qtyArrived)} {l.uom}
-                      {l.storageClass ? ` · ${STORAGE_CLASS_LABELS[l.storageClass].fa}` : ''}
+                      {qty(l.qtyArrived)} {localizeUom(l.uom, lang)}
+                      {l.storageClass
+                        ? ` · ${
+                            lang === 'fa'
+                              ? STORAGE_CLASS_LABELS[l.storageClass].fa
+                              : STORAGE_CLASS_LABELS[l.storageClass].en
+                          }`
+                        : ''}
                     </p>
                   </div>
                   <div className="flex shrink-0 items-center gap-1.5">
@@ -1297,7 +1334,9 @@ export function ArrivalOpiTab({
               <p className="font-bold text-fg">
                 <bdi dir="ltr">{date(selectedOpi.opiDate).text}</bdi>
               </p>
-              <p className="mt-1 text-muted">{selectedOpi.inspectorName ?? '—'}</p>
+              <p className="mt-1 text-muted">
+                {localizeDemoText(selectedOpi.inspectorName, lang) || '—'}
+              </p>
             </GlassCard>
             {selectedOpi.lines.map((l) => (
               <GlassCard

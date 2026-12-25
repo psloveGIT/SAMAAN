@@ -51,17 +51,17 @@ export function Time24Picker({
   return (
     <div
       dir="ltr"
-      className={`surface-inset flex min-h-[var(--control-h)] items-center gap-2 rounded-xl px-3 py-1 text-sm text-fg ${compact ? 'inline-flex w-auto' : 'w-full'} ${className}`.trim()}
+      className={`surface-inset flex min-h-[var(--control-h)] items-center justify-center gap-2 rounded-xl px-3 py-1 text-sm text-fg ${compact ? 'inline-flex w-auto' : 'w-full'} ${className}`.trim()}
     >
-      <Clock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
-      <div className="flex flex-1 items-center justify-center gap-2">
+      <div className="inline-flex items-center justify-center gap-1.5">
+        <Clock className="h-4 w-4 shrink-0 text-muted" aria-hidden="true" />
         <select
           id={id}
           aria-label={t('timePicker.hour')}
           disabled={disabled}
           value={currentHour}
           onChange={(event) => onChange(`${event.target.value}:${currentMin}`)}
-          className="w-[62px] cursor-pointer rounded-lg bg-transparent px-1.5 py-1 text-center font-sans text-sm font-semibold tabular-nums text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.12)] focus-visible:outline-2 focus-visible:outline-accent"
+          className="w-[56px] cursor-pointer rounded-lg bg-transparent px-1 py-1 text-center font-sans text-sm font-semibold tabular-nums text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.12)] focus-visible:outline-2 focus-visible:outline-accent"
         >
           {HOURS.map((h) => (
             <option key={h} value={h} className="bg-surface text-fg">
@@ -77,7 +77,7 @@ export function Time24Picker({
           disabled={disabled}
           value={currentMin}
           onChange={(event) => onChange(`${currentHour}:${event.target.value}`)}
-          className="w-[62px] cursor-pointer rounded-lg bg-transparent px-1.5 py-1 text-center font-sans text-sm font-semibold tabular-nums text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.12)] focus-visible:outline-2 focus-visible:outline-accent"
+          className="w-[56px] cursor-pointer rounded-lg bg-transparent px-1 py-1 text-center font-sans text-sm font-semibold tabular-nums text-fg hover:bg-[rgb(var(--halo-1-rgb)/0.12)] focus-visible:outline-2 focus-visible:outline-accent"
         >
           {minutes.map((m) => (
             <option key={m} value={m} className="bg-surface text-fg">
@@ -86,7 +86,6 @@ export function Time24Picker({
           ))}
         </select>
       </div>
-      {!compact ? <span className="h-4 w-4 shrink-0" aria-hidden="true" /> : null}
     </div>
   );
 }

@@ -63,8 +63,7 @@ export function AuditLogTab() {
           const dt = dateTimeTehran(row.created_at);
           return (
             <span
-              dir="ltr"
-              title={dt.gregorianDateTime}
+              title={row.created_at}
               data-testid="audit-timestamp-cell"
               className="whitespace-nowrap font-sans text-xs font-semibold tabular-nums text-fg"
             >

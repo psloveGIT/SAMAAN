@@ -93,7 +93,16 @@ export function OperationsPage({
   }, [loadHeaderData]);
 
   const handleTabChange = (key: string) => {
-    onTargetChange({ tab: key as OpsTabKey });
+    const nextTab = key as OpsTabKey;
+    if (nextTab === 'guardTemp') {
+      onTargetChange({ tab: 'guardTemp', subTab: 'guard' });
+    } else if (nextTab === 'arrivalOpi') {
+      onTargetChange({ tab: 'arrivalOpi', subTab: 'arrival' });
+    } else if (nextTab === 'smrBmr') {
+      onTargetChange({ tab: 'smrBmr', subTab: 'smr' });
+    } else {
+      onTargetChange({ tab: nextTab });
+    }
   };
 
   const BackIcon = prefs.language === 'fa' ? ArrowRight : ArrowLeft;
@@ -196,6 +205,7 @@ export function OperationsPage({
           guardPreEntryEnabled={guardPluginEnabled}
           canFieldDraft={canFieldDraft}
           canDraft={canDraft}
+          onSubTabChange={(subTab) => onTargetChange({ tab: 'guardTemp', subTab })}
           onChanged={handleChanged}
           onToast={setToast}
           onNavigateTarget={onTargetChange}
@@ -208,6 +218,7 @@ export function OperationsPage({
           canDraft={canDraft}
           canPost={canPost}
           canReverse={canReverse}
+          onSubTabChange={(subTab) => onTargetChange({ tab: 'arrivalOpi', subTab })}
           onChanged={handleChanged}
           onToast={setToast}
           onOpenLotLedger={setLedgerLotId}
@@ -243,6 +254,7 @@ export function OperationsPage({
           canDraft={canDraft}
           canPost={canPost}
           canReverse={canReverse}
+          onSubTabChange={(subTab) => onTargetChange({ tab: 'smrBmr', subTab })}
           onChanged={handleChanged}
           onToast={setToast}
           onOpenLotLedger={setLedgerLotId}

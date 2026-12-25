@@ -68,8 +68,16 @@ describe('importHelpers BiDi & plate parsing', () => {
       mockT,
       'fa',
     );
-    expect(isoMsg).toContain('\u20662025-02-17\u2069');
-    expect(isoMsg).not.toContain('۲۰۲۵');
+    expect(isoMsg).toContain('\u2066۲۰۲۵-۰۲-۱۷\u2069');
+    expect(isoMsg).not.toContain('2025');
+
+    const isoLatinMsg = sanitizeIssueMessage(
+      'تاریخ دو رقمی به ۱۴۰۳/۱۱/۲۹ تبدیل شد (میلادی 2025-02-17).',
+      true,
+      mockT,
+      'latin',
+    );
+    expect(isoLatinMsg).toContain('\u20662025-02-17\u2069');
 
     const datePairMsg = sanitizeIssueMessage(
       '«02.06.08 02.06.09» نرمال‌سازی شد.',
@@ -86,7 +94,7 @@ describe('importHelpers BiDi & plate parsing', () => {
       mockT,
       'fa',
     );
-    expect(alreadyIsolated).toContain('\u20662025-02-17\u2069');
+    expect(alreadyIsolated).toContain('\u2066۲۰۲۵-۰۲-۱۷\u2069');
     expect(alreadyIsolated).not.toContain('\u2066\u2066');
 
     const mivMsg = sanitizeIssueMessage(
@@ -184,8 +192,8 @@ describe('importHelpers BiDi & plate parsing', () => {
       'fa',
     );
     const sepRuns = splitTopLevelBidiRuns(fromSeparateIsolates);
-    expect(sepRuns).toContainEqual({ dir: 'ltr', text: '2023-08-30, 2023-08-31' });
-    expect(fromSeparateIsolates).not.toContain('۲۰۲۳');
+    expect(sepRuns).toContainEqual({ dir: 'ltr', text: '۲۰۲۳-۰۸-۳۰, ۲۰۲۳-۰۸-۳۱' });
+    expect(fromSeparateIsolates).not.toContain('2023');
 
     const fromPersianComma = sanitizeIssueMessage(
       'تاریخ‌های میلادی: 2023-08-30، 2023-08-31 ثبت شد.',
@@ -194,7 +202,18 @@ describe('importHelpers BiDi & plate parsing', () => {
       'fa',
     );
     const faRuns = splitTopLevelBidiRuns(fromPersianComma);
-    expect(faRuns).toContainEqual({ dir: 'ltr', text: '2023-08-30, 2023-08-31' });
+    expect(faRuns).toContainEqual({ dir: 'ltr', text: '۲۰۲۳-۰۸-۳۰, ۲۰۲۳-۰۸-۳۱' });
+
+    const fromLatinDigits = sanitizeIssueMessage(
+      'تاریخ‌های میلادی: 2023-08-30، 2023-08-31 ثبت شد.',
+      true,
+      mockT,
+      'latin',
+    );
+    expect(splitTopLevelBidiRuns(fromLatinDigits)).toContainEqual({
+      dir: 'ltr',
+      text: '2023-08-30, 2023-08-31',
+    });
   });
 
   it('formats pipe-delimited keys for replacement/duplicate issues with clean middle-dots and isolates digit-prefixed batch filenames', () => {
@@ -238,8 +257,18 @@ describe('importHelpers BiDi & plate parsing', () => {
       'fa',
     );
     const isoRuns = splitTopLevelBidiRuns(persianIso);
-    expect(isoRuns).toContainEqual({ dir: 'ltr', text: '2025-02-17' });
-    expect(isoRuns).toContainEqual({ dir: 'ltr', text: '2023-08-30, 2023-08-31' });
+    expect(isoRuns).toContainEqual({ dir: 'ltr', text: '۲۰۲۵-۰۲-۱۷' });
+    expect(isoRuns).toContainEqual({ dir: 'ltr', text: '۲۰۲۳-۰۸-۳۰, ۲۰۲۳-۰۸-۳۱' });
+
+    const persianIsoLatinMode = sanitizeIssueMessage(
+      'تاریخ معادل میلادی ۲۰۲۵-۰۲-۱۷ و ۲۰۲۳-۰۸-۳۰، ۲۰۲۳-۰۸-۳۱ ثبت شد.',
+      true,
+      mockT,
+      'latin',
+    );
+    const isoLatinRuns = splitTopLevelBidiRuns(persianIsoLatinMode);
+    expect(isoLatinRuns).toContainEqual({ dir: 'ltr', text: '2025-02-17' });
+    expect(isoLatinRuns).toContainEqual({ dir: 'ltr', text: '2023-08-30, 2023-08-31' });
 
     expect(applyDigitScript('20/32/52/8', 'fa')).toBe('۲۰/۳۲/۵۲/۸');
     expect(applyDigitScript('۲۰/۳۲/۵۲/۸', 'latin')).toBe('20/32/52/8');

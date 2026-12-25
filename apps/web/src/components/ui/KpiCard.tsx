@@ -68,7 +68,7 @@ export function KpiCard({
         } ${className}`.trim()}
       >
         <div className="flex items-start justify-between gap-2">
-          <p className="text-[11px] font-semibold leading-snug text-muted">{label}</p>
+          <p className="text-start text-[11px] font-semibold leading-snug text-muted">{label}</p>
           {icon ? (
             <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[rgb(var(--halo-1-rgb)/0.14)] text-accent">
               {icon}
@@ -78,7 +78,7 @@ export function KpiCard({
         <p
           data-testid={valueTestId}
           data-sensitive={sensitive ? 'true' : undefined}
-          className={`text-lg font-extrabold tracking-tight tabular-nums ${
+          className={`text-start text-lg font-extrabold tracking-tight tabular-nums ${
             VALUE_TONE_CLASSES[valueTone]
           } ${sensitive ? 'privacy-sensitive' : ''}`.trim()}
         >
@@ -109,12 +109,12 @@ export function KpiCard({
       className={`flex flex-col justify-between gap-3 p-[var(--density-card-pad)] ${className}`.trim()}
     >
       <div className="flex items-start justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-xs font-semibold text-muted">{label}</p>
+        <div className="min-w-0 text-start">
+          <p className="text-start text-xs font-semibold text-muted">{label}</p>
           <p
             data-testid={valueTestId}
             data-sensitive={sensitive ? 'true' : undefined}
-            className={`mt-1.5 text-2xl font-extrabold tracking-tight tabular-nums ${
+            className={`mt-1.5 text-start text-2xl font-extrabold tracking-tight tabular-nums ${
               VALUE_TONE_CLASSES[valueTone]
             } ${sensitive ? 'privacy-sensitive' : ''}`.trim()}
           >

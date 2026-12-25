@@ -15,4 +15,13 @@ describe('uuidv7', () => {
     const later = uuidv7(1_700_000_005_000);
     expect(earlier < later).toBe(true);
   });
+
+  it('sorts monotonically within the same millisecond', () => {
+    const ids = Array.from({ length: 20 }, () => uuidv7(1_700_000_010_000));
+    for (let i = 1; i < ids.length; i += 1) {
+      const prev = ids[i - 1] ?? '';
+      const curr = ids[i] ?? '';
+      expect(prev < curr).toBe(true);
+    }
+  });
 });

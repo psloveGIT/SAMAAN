@@ -2,6 +2,13 @@ import type { TFunction } from 'i18next';
 import type { StatusTone } from '../../components/ui';
 import { ApiClientError } from '../../lib/apiTypes';
 
+export function formatQtyInputValue(val: string | number | null | undefined): string {
+  if (val === null || val === undefined) return '';
+  const s = String(val).trim();
+  if (!s) return '';
+  return s.replace(/^(-?\d+\.\d*?[1-9])0+$/, '$1').replace(/^(-?\d+)\.0+$/, '$1');
+}
+
 export function opsStatusTone(status: string): StatusTone {
   switch (status) {
     case 'posted':
@@ -90,10 +97,4 @@ export function formatOpsError(
     if (translated) return translated;
   }
   return t('ops.errors.GENERIC');
-}
-
-export function formatQtyInputValue(raw: string): string {
-  const n = raw.trim();
-  if (!n) return '';
-  return n.replace(/\.000$/, '');
 }

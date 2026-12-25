@@ -188,7 +188,7 @@ test.describe('Phase 3 — Live Warehouse Operations E2E', () => {
     await page.getByTestId('miv-owner-select').selectOption('org');
     const lotSelect = page.getByTestId('miv-lot-select');
     const spareOption = lotSelect.locator('option', {
-      hasText: 'High-Pressure Turbine Seal Kit',
+      hasText: 'کیت آب‌بند توربین',
     });
     await expect(spareOption).toHaveCount(1);
     const spareVal = await spareOption.getAttribute('value');

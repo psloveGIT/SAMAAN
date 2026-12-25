@@ -1,5 +1,19 @@
 import { compareDec, tehranToday } from '@samaan/shared';
-import { CheckCircle2, Eye, Plus, RotateCcw, Save } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowDownLeft,
+  ArrowUpRight,
+  CheckCircle2,
+  Eye,
+  PackageCheck,
+  Plus,
+  RotateCcw,
+  Save,
+  Scale,
+  Undo2,
+  Users,
+  Warehouse,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -26,7 +40,9 @@ import type {
   OpsSmrDetailDto,
   OpsSmrDto,
 } from '../../lib/apiTypes';
+import { localizeDemoText } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
 import { formatOpsError, opsStatusTone } from './opsHelpers';
 import type { OpsSmrBmrSubTab } from './opsTypes';
 
@@ -37,6 +53,7 @@ export interface SmrBmrTabProps {
   canDraft: boolean;
   canPost: boolean;
   canReverse: boolean;
+  onSubTabChange?: (subTab: OpsSmrBmrSubTab) => void;
   onChanged: () => void;
   onToast: (msg: string) => void;
   onOpenLotLedger: (lotId: string) => void;
@@ -49,11 +66,14 @@ export function SmrBmrTab({
   canDraft,
   canPost,
   canReverse,
+  onSubTabChange,
   onChanged,
   onToast,
   onOpenLotLedger,
 }: SmrBmrTabProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const lang = prefs.language;
   const { qty, date, num } = useFormat();
 
   const [subTab, setSubTab] = useState<OpsSmrBmrSubTab>(initialSubTab);
@@ -343,7 +363,7 @@ export function SmrBmrTab({
         widthPx: 220,
         cell: (row) => (
           <span className="truncate text-xs font-medium text-fg">
-            <bdi dir="ltr">{row.description_en ?? '—'}</bdi>
+            {localizeDemoText(row.description_en, lang) || '—'}
           </span>
         ),
       },
@@ -408,7 +428,7 @@ export function SmrBmrTab({
         ),
       },
     ],
-    [onOpenLotLedger, qty, t],
+    [lang, onOpenLotLedger, qty, t],
   );
 
   const savedBmrColumns: readonly DataTableColumn<OpsBmrReportDto>[] = useMemo(
@@ -424,7 +444,11 @@ export function SmrBmrTab({
         key: 'title',
         header: t('ops.bmr.reportTitle'),
         widthPx: 220,
-        cell: (row) => <span className="truncate text-xs text-fg">{row.title ?? '—'}</span>,
+        cell: (row) => (
+          <span className="truncate text-xs text-fg">
+            {localizeDemoText(row.title, lang) || '—'}
+          </span>
+        ),
       },
       {
         key: 'date',
@@ -454,7 +478,7 @@ export function SmrBmrTab({
         ),
       },
     ],
-    [date, num, t],
+    [date, lang, num, t],
   );
 
   return (
@@ -469,7 +493,11 @@ export function SmrBmrTab({
         variant="sub"
         ariaLabel={t('ops.tabs.smrBmr')}
         value={subTab}
-        onChange={(v) => setSubTab(v as OpsSmrBmrSubTab)}
+        onChange={(v) => {
+          const next = v as OpsSmrBmrSubTab;
+          setSubTab(next);
+          onSubTabChange?.(next);
+        }}
         items={[
           {
             key: 'smr',
@@ -521,7 +549,7 @@ export function SmrBmrTab({
         </div>
       ) : (
         <div className="flex flex-col gap-4">
-          <GlassCard className="grid grid-cols-1 gap-3 p-4 sm:grid-cols-4">
+          <GlassCard className="grid grid-cols-1 items-end gap-3 p-4 lg:grid-cols-[1fr_1fr_1fr_auto]">
             <FormField label={t('ops.bmr.filterUnit')} htmlFor="bmr-filter-unit">
               <TextInput
                 id="bmr-filter-unit"
@@ -574,32 +602,38 @@ export function SmrBmrTab({
                 size="compact"
                 label={t('ops.bmr.kpiReceived')}
                 value={qty(bmrCalc.summary.received)}
+                icon={<ArrowDownLeft className="h-4 w-4" aria-hidden="true" />}
               />
               <KpiCard
                 size="compact"
                 label={t('ops.bmr.kpiOrgBalance')}
                 value={qty(bmrCalc.summary.org_balance)}
+                icon={<Warehouse className="h-4 w-4" aria-hidden="true" />}
               />
               <KpiCard
                 size="compact"
                 label={t('ops.bmr.kpiContractorBalance')}
                 value={qty(bmrCalc.summary.contractor_balance)}
+                icon={<Users className="h-4 w-4" aria-hidden="true" />}
               />
               <KpiCard
                 size="compact"
                 label={t('ops.bmr.kpiSiteIssued')}
                 value={qty(bmrCalc.summary.site_issued)}
+                icon={<ArrowUpRight className="h-4 w-4" aria-hidden="true" />}
               />
               <KpiCard
                 size="compact"
                 label={t('ops.bmr.kpiSmrReturned')}
                 value={qty(bmrCalc.summary.smr_returned)}
+                icon={<Undo2 className="h-4 w-4" aria-hidden="true" />}
               />
               <KpiCard
                 size="compact"
                 label={t('ops.bmr.kpiNetConsumed')}
                 value={qty(bmrCalc.summary.net_consumed)}
                 valueTone="info"
+                icon={<PackageCheck className="h-4 w-4" aria-hidden="true" />}
               />
               <KpiCard
                 size="compact"
@@ -607,6 +641,13 @@ export function SmrBmrTab({
                 value={qty(bmrCalc.summary.quarantine_balance)}
                 valueTone={
                   compareDec(bmrCalc.summary.quarantine_balance, 0) > 0 ? 'warning' : 'muted'
+                }
+                icon={
+                  compareDec(bmrCalc.summary.quarantine_balance, 0) > 0 ? (
+                    <AlertTriangle className="h-4 w-4" aria-hidden="true" />
+                  ) : (
+                    <Scale className="h-4 w-4" aria-hidden="true" />
+                  )
                 }
               />
             </div>
@@ -723,8 +764,8 @@ export function SmrBmrTab({
                 {installedLots.map((l) => (
                   <option key={l.lot_id} value={l.lot_id}>
                     {l.packing_list_no ? `${l.packing_list_no} — ` : ''}
-                    {l.description_en ?? l.lot_id} ({t('ops.smr.installedQty')}:{' '}
-                    {qty(l.net_consumed)})
+                    {localizeDemoText(l.description_en, lang) || l.lot_id} (
+                    {t('ops.smr.installedQty')}: {qty(l.net_consumed)})
                   </option>
                 ))}
               </select>
@@ -859,9 +900,10 @@ export function SmrBmrTab({
           <FormField label={t('ops.bmr.reportDate')} htmlFor="bmr-date-input">
             <JalaliDatePicker value={bmrDate} onChange={setBmrDate} />
           </FormField>
-          <label className="flex items-center gap-2 text-xs text-fg">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
             <input
               type="checkbox"
+              className="samaan-checkbox"
               checked={bmrFinalize}
               onChange={(e) => setBmrFinalize(e.target.checked)}
             />

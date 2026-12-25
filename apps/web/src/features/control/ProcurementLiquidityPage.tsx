@@ -4,11 +4,25 @@ import {
   dec,
   evaluateProcurementCeiling,
   type LiquidityCostType,
+  type LiquidityStatus,
   type PrBasisOfSupply,
   type PrUrgency,
   tehranToday,
 } from '@samaan/shared';
-import { AlertTriangle, ArrowLeft, CheckCircle2, Eye, Lock, Plus, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  Banknote,
+  CheckCircle2,
+  ClipboardList,
+  Clock,
+  Eye,
+  Lock,
+  Plus,
+  RefreshCw,
+  ShoppingCart,
+} from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import {
@@ -37,7 +51,9 @@ import type {
   ControlPurchaseRequestDto,
   ControlSummaryDto,
 } from '../../lib/apiTypes';
+import { localizeDemoText, localizeUom } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
 import { useAuth } from '../auth/AuthProvider';
 import {
   controlStatusTone,
@@ -59,8 +75,11 @@ export default function ProcurementLiquidityPage({
   onBackToDashboard,
 }: ProcurementLiquidityPageProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
   const { tenancy } = useAuth();
   const { num, qty, date } = useFormat();
+  const lang = prefs.language;
+  const BackIcon = lang === 'fa' ? ArrowRight : ArrowLeft;
 
   const perms = tenancy?.permissions ?? [];
   const canViewLiquidity = Boolean(
@@ -127,7 +146,7 @@ export default function ProcurementLiquidityPage({
   const [prBasis, setPrBasis] = useState<PrBasisOfSupply>('a');
   const [prDesc, setPrDesc] = useState('');
   const [prQty, setPrQty] = useState('1');
-  const [prUom, setPrUom] = useState('PCS');
+  const [prUom, setPrUom] = useState(lang === 'fa' ? 'عدد' : 'PCS');
   const [prBudget, setPrBudget] = useState('0');
   const [prError, setPrError] = useState<string | null>(null);
   const [prSaving, setPrSaving] = useState(false);
@@ -146,7 +165,7 @@ export default function ProcurementLiquidityPage({
     setPrError(null);
     setPrDesc('');
     setPrQty('1');
-    setPrUom('PCS');
+    setPrUom(lang === 'fa' ? 'عدد' : 'PCS');
     setPrBudget('100000000');
     setPrBasis('a');
     setPrUrgency('normal');
@@ -199,11 +218,12 @@ export default function ProcurementLiquidityPage({
 
   // ── MR state ────────────────────────────────────────────────────────────────
   const [mrCreateOpen, setMrCreateOpen] = useState(false);
+  const [mrDrawer, setMrDrawer] = useState<ControlMrDto | null>(null);
   const [mrNo, setMrNo] = useState('');
   const [mrRequester, setMrRequester] = useState('');
   const [mrDesc, setMrDesc] = useState('');
   const [mrQty, setMrQty] = useState('1');
-  const [mrUom, setMrUom] = useState('PCS');
+  const [mrUom, setMrUom] = useState(lang === 'fa' ? 'عدد' : 'PCS');
   const [mrError, setMrError] = useState<string | null>(null);
 
   const openMrCreate = async () => {
@@ -211,6 +231,7 @@ export default function ProcurementLiquidityPage({
     setMrRequester('');
     setMrDesc('');
     setMrQty('1');
+    setMrUom(lang === 'fa' ? 'عدد' : 'PCS');
     try {
       const next = await samaanApi.controlNextNumber('mr');
       setMrNo(next.next_no);
@@ -246,8 +267,10 @@ export default function ProcurementLiquidityPage({
 
   // ── Liquidity state ─────────────────────────────────────────────────────────
   const [liqModalOpen, setLiqModalOpen] = useState(false);
+  const [editingLiq, setEditingLiq] = useState<ControlLiquidityDto | null>(null);
   const [liqPayee, setLiqPayee] = useState('');
   const [liqCostType, setLiqCostType] = useState<LiquidityCostType>('freight');
+  const [liqStatus, setLiqStatus] = useState<LiquidityStatus>('draft');
   const [liqFreight, setLiqFreight] = useState('0');
   const [liqUnloading, setLiqUnloading] = useState('0');
   const [liqDate, setLiqDate] = useState(tehranToday());
@@ -262,7 +285,31 @@ export default function ProcurementLiquidityPage({
     }
   }, [liqFreight, liqUnloading]);
 
-  const handleCreateLiquidity = async (e: React.FormEvent) => {
+  const openLiqModal = useCallback(
+    (row: ControlLiquidityDto | null) => {
+      setEditingLiq(row);
+      if (row) {
+        setLiqPayee(localizeDemoText(row.payeeName, lang));
+        setLiqCostType(row.costType ?? 'freight');
+        setLiqStatus(row.status);
+        setLiqFreight(row.freightAmountIrr ?? '0');
+        setLiqUnloading(row.unloadingAmountIrr ?? '0');
+        setLiqDate(row.requestDate ?? tehranToday());
+      } else {
+        setLiqPayee('');
+        setLiqCostType('freight');
+        setLiqStatus('draft');
+        setLiqFreight('0');
+        setLiqUnloading('0');
+        setLiqDate(tehranToday());
+      }
+      setLiqError(null);
+      setLiqModalOpen(true);
+    },
+    [lang],
+  );
+
+  const handleSaveLiquidity = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!liqPayee.trim()) {
       setLiqError(t('common.requiredField'));
@@ -271,16 +318,29 @@ export default function ProcurementLiquidityPage({
     setLiqSaving(true);
     setLiqError(null);
     try {
-      const created = await samaanApi.controlCreateLiquidity({
-        request_date: liqDate,
-        payee_name: liqPayee.trim(),
-        cost_type: liqCostType,
-        freight_amount_irr: liqFreight.trim() || '0',
-        unloading_amount_irr: liqUnloading.trim() || '0',
-        status: 'draft',
-      });
+      if (editingLiq) {
+        await samaanApi.controlUpdateLiquidity(editingLiq.id, {
+          payee_name: liqPayee.trim(),
+          cost_type: liqCostType,
+          freight_amount_irr: liqFreight.trim() || '0',
+          unloading_amount_irr: liqUnloading.trim() || '0',
+          status: liqStatus,
+        });
+        showToast(t('control.procurement.liquidity.updatedToast'));
+      } else {
+        const created = await samaanApi.controlCreateLiquidity({
+          request_date: liqDate,
+          payee_name: liqPayee.trim(),
+          cost_type: liqCostType,
+          freight_amount_irr: liqFreight.trim() || '0',
+          unloading_amount_irr: liqUnloading.trim() || '0',
+          status: 'draft',
+        });
+        showToast(
+          t('control.procurement.liquidity.createdToast', { no: created.requestNo ?? '-' }),
+        );
+      }
       setLiqModalOpen(false);
-      showToast(t('control.procurement.liquidity.createdToast', { no: created.requestNo ?? '-' }));
       await loadAll();
     } catch (err) {
       setLiqError(formatControlError(err, t, qty));
@@ -294,203 +354,269 @@ export default function ProcurementLiquidityPage({
     [liqFilter, liquidity],
   );
 
-  const prColumns: readonly DataTableColumn<ControlPurchaseRequestDto>[] = [
-    {
-      key: 'requestNo',
-      header: t('control.procurement.pr.docNo'),
-      widthPx: 144,
-      cell: (r) => <CodePill code={r.requestNo} tone="accent" />,
-    },
-    {
-      key: 'requestDate',
-      header: t('control.procurement.pr.date'),
-      widthPx: 118,
-      cell: (r) => <bdi dir="ltr">{date(r.requestDate).text}</bdi>,
-    },
-    {
-      key: 'basis',
-      header: t('control.procurement.pr.basis'),
-      widthPx: 112,
-      cell: (r) => <span>{t(`control.basisShort.${r.basisOfSupply}`)}</span>,
-    },
-    {
-      key: 'totalEstimatedIrr',
-      header: t('control.procurement.pr.totalEstimated'),
-      widthPx: 196,
-      cell: (r) =>
-        prsRedacted || r.financials_redacted || !canViewLiquidity ? (
-          <span data-testid="pr-financials-redacted-badge">
-            <StatusBadge tone="neutral" label={t('control.procurement.pr.financialsRedacted')} />
-          </span>
-        ) : (
-          <span className="privacy-sensitive font-bold tabular-nums text-fg">
-            {formatIrrAmount(r.totalEstimatedIrr, num, t)}
-          </span>
+  const prColumns: readonly DataTableColumn<ControlPurchaseRequestDto>[] = useMemo(
+    () => [
+      {
+        key: 'requestNo',
+        header: t('control.procurement.pr.docNo'),
+        frozen: true,
+        widthPx: 144,
+        cell: (r) => <CodePill code={r.requestNo} tone="accent" />,
+        exportValue: (r) => r.requestNo,
+      },
+      {
+        key: 'requestDate',
+        header: t('control.procurement.pr.date'),
+        widthPx: 118,
+        cell: (r) => <bdi dir="ltr">{date(r.requestDate).text}</bdi>,
+        exportValue: (r) => r.requestDate,
+      },
+      {
+        key: 'basis',
+        header: t('control.procurement.pr.basis'),
+        widthPx: 112,
+        cell: (r) => <span>{t(`control.basisShort.${r.basisOfSupply}`)}</span>,
+      },
+      {
+        key: 'totalEstimatedIrr',
+        header: t('control.procurement.pr.totalEstimated'),
+        widthPx: 196,
+        cell: (r) =>
+          prsRedacted || r.financials_redacted || !canViewLiquidity ? (
+            <span data-testid="pr-financials-redacted-badge">
+              <StatusBadge tone="neutral" label={t('control.procurement.pr.financialsRedacted')} />
+            </span>
+          ) : (
+            <span className="privacy-sensitive font-bold tabular-nums text-fg">
+              {formatIrrAmount(r.totalEstimatedIrr, num, t)}
+            </span>
+          ),
+      },
+      {
+        key: 'ceiling',
+        header: t('control.procurement.pr.pmCeiling'),
+        widthPx: 210,
+        cell: (r) =>
+          r.requiresDeputyPmApproval ? (
+            <span data-testid="pr-ceiling-badge">
+              <StatusBadge tone="warning" label={t('control.procurement.pr.deputyPmRequired')} />
+            </span>
+          ) : (
+            <StatusBadge tone="success" label={t('control.procurement.pr.withinPmCeiling')} />
+          ),
+      },
+      {
+        key: 'status',
+        header: t('ops.overview.colStatus'),
+        widthPx: 144,
+        cell: (r) => (
+          <StatusBadge
+            tone={controlStatusTone(r.status)}
+            label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
+          />
         ),
-    },
-    {
-      key: 'ceiling',
-      header: t('control.procurement.pr.pmCeiling'),
-      widthPx: 210,
-      cell: (r) =>
-        r.requiresDeputyPmApproval ? (
-          <span data-testid="pr-ceiling-badge">
-            <StatusBadge tone="warning" label={t('control.procurement.pr.deputyPmRequired')} />
-          </span>
-        ) : (
-          <StatusBadge tone="success" label={t('control.procurement.pr.withinPmCeiling')} />
-        ),
-    },
-    {
-      key: 'status',
-      header: t('common.details'),
-      widthPx: 144,
-      cell: (r) => (
-        <StatusBadge
-          tone={controlStatusTone(r.status)}
-          label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
-        />
-      ),
-    },
-    {
-      key: 'actions',
-      header: '',
-      widthPx: 112,
-      cell: (r) => (
-        <AppButton
-          size="sm"
-          variant="secondary"
-          icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
-          onClick={async () => {
-            const detail = await samaanApi.controlGetPurchaseRequest(r.id);
-            setPrDrawer(detail);
-          }}
-          data-testid={`open-pr-${r.requestNo}`}
-        >
-          {t('common.open')}
-        </AppButton>
-      ),
-    },
-  ];
-
-  const mrColumns: readonly DataTableColumn<ControlMrDto>[] = [
-    {
-      key: 'mrNo',
-      header: t('control.procurement.mr.docNo'),
-      widthPx: 144,
-      cell: (r) => <CodePill code={r.mrNo} tone="accent" />,
-    },
-    {
-      key: 'requestDate',
-      header: t('control.procurement.mr.date'),
-      widthPx: 120,
-      cell: (r) => <bdi dir="ltr">{date(r.requestDate).text}</bdi>,
-    },
-    {
-      key: 'description',
-      header: t('control.procurement.mr.description'),
-      widthPx: 240,
-      cell: (r) => <span className="truncate text-sm">{r.description}</span>,
-    },
-    {
-      key: 'qty',
-      header: t('control.procurement.mr.qty'),
-      widthPx: 110,
-      cell: (r) => (
-        <span className="font-semibold tabular-nums">
-          {qty(r.qty)} {r.uom}
-        </span>
-      ),
-    },
-    {
-      key: 'status',
-      header: t('common.details'),
-      widthPx: 144,
-      cell: (r) => (
-        <StatusBadge
-          tone={controlStatusTone(r.status)}
-          label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
-        />
-      ),
-    },
-  ];
-
-  const liqColumns: readonly DataTableColumn<ControlLiquidityDto>[] = [
-    {
-      key: 'requestNo',
-      header: t('control.procurement.liquidity.docNo'),
-      widthPx: 144,
-      cell: (r) => (r.requestNo ? <CodePill code={r.requestNo} tone="accent" /> : <span>-</span>),
-    },
-    {
-      key: 'payeeName',
-      header: t('control.procurement.liquidity.payee'),
-      widthPx: 200,
-      cell: (r) => <span className="privacy-sensitive truncate text-sm">{r.payeeName ?? '-'}</span>,
-    },
-    {
-      key: 'costType',
-      header: t('control.procurement.liquidity.costType'),
-      widthPx: 120,
-      cell: (r) => (
-        <span>
-          {r.costType ? t(`control.costTypes.${r.costType}`, { defaultValue: r.costType }) : '-'}
-        </span>
-      ),
-    },
-    {
-      key: 'totalAmountIrr',
-      header: t('control.procurement.liquidity.totalIrr'),
-      widthPx: 176,
-      cell: (r) => (
-        <span className="privacy-sensitive font-bold tabular-nums text-fg">
-          {formatIrrAmount(r.totalAmountIrr, num, t)}
-        </span>
-      ),
-    },
-    {
-      key: 'status',
-      header: t('common.details'),
-      widthPx: 128,
-      cell: (r) => (
-        <StatusBadge
-          tone={controlStatusTone(r.status)}
-          label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
-        />
-      ),
-    },
-    {
-      key: 'actions',
-      header: '',
-      widthPx: 136,
-      cell: (r) =>
-        canEditLiquidity && r.status !== 'settled' && r.status !== 'cancelled' ? (
+      },
+      {
+        key: 'actions',
+        header: t('ops.overview.colAction'),
+        align: 'center',
+        widthPx: 120,
+        cell: (r) => (
           <AppButton
             size="sm"
             variant="secondary"
+            icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
             onClick={async () => {
-              await samaanApi.controlUpdateLiquidity(r.id, {
-                status: 'settled',
-                settlement_date: tehranToday(),
-              });
-              showToast(t('control.procurement.liquidity.updatedToast'));
-              await loadAll();
+              const detail = await samaanApi.controlGetPurchaseRequest(r.id);
+              setPrDrawer(detail);
             }}
+            data-testid={`open-pr-${r.requestNo}`}
           >
-            {t('control.procurement.liquidity.markSettledBtn')}
+            {t('common.open')}
           </AppButton>
-        ) : null,
-    },
-  ];
+        ),
+      },
+    ],
+    [canViewLiquidity, date, num, prsRedacted, t],
+  );
+
+  const mrColumns: readonly DataTableColumn<ControlMrDto>[] = useMemo(
+    () => [
+      {
+        key: 'mrNo',
+        header: t('control.procurement.mr.docNo'),
+        frozen: true,
+        widthPx: 144,
+        cell: (r) => <CodePill code={r.mrNo} tone="accent" />,
+        exportValue: (r) => r.mrNo,
+      },
+      {
+        key: 'requestDate',
+        header: t('control.procurement.mr.date'),
+        widthPx: 120,
+        cell: (r) => <bdi dir="ltr">{date(r.requestDate).text}</bdi>,
+        exportValue: (r) => r.requestDate,
+      },
+      {
+        key: 'description',
+        header: t('control.procurement.mr.description'),
+        widthPx: 260,
+        cell: (r) => (
+          <span className="truncate text-sm">{localizeDemoText(r.description, lang)}</span>
+        ),
+        exportValue: (r) => localizeDemoText(r.description, lang),
+      },
+      {
+        key: 'qty',
+        header: t('control.procurement.mr.qty'),
+        widthPx: 120,
+        cell: (r) => (
+          <span className="font-semibold tabular-nums">
+            {qty(r.qty)} {localizeUom(r.uom, lang)}
+          </span>
+        ),
+      },
+      {
+        key: 'status',
+        header: t('ops.overview.colStatus'),
+        widthPx: 144,
+        cell: (r) => (
+          <StatusBadge
+            tone={controlStatusTone(r.status)}
+            label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
+          />
+        ),
+      },
+      {
+        key: 'actions',
+        header: t('ops.overview.colAction'),
+        align: 'center',
+        widthPx: 120,
+        cell: (r) => (
+          <AppButton
+            size="sm"
+            variant="secondary"
+            icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+            onClick={() => setMrDrawer(r)}
+            data-testid={`open-mr-${r.mrNo}`}
+          >
+            {t('common.open')}
+          </AppButton>
+        ),
+      },
+    ],
+    [date, lang, qty, t],
+  );
+
+  const liqColumns: readonly DataTableColumn<ControlLiquidityDto>[] = useMemo(
+    () => [
+      {
+        key: 'requestNo',
+        header: t('control.procurement.liquidity.docNo'),
+        frozen: true,
+        widthPx: 144,
+        cell: (r) => (r.requestNo ? <CodePill code={r.requestNo} tone="accent" /> : <span>-</span>),
+        exportValue: (r) => r.requestNo ?? '',
+      },
+      {
+        key: 'payeeName',
+        header: t('control.procurement.liquidity.payee'),
+        widthPx: 210,
+        cell: (r) => (
+          <span className="privacy-sensitive truncate text-sm">
+            {localizeDemoText(r.payeeName, lang) || '-'}
+          </span>
+        ),
+      },
+      {
+        key: 'costType',
+        header: t('control.procurement.liquidity.costType'),
+        widthPx: 124,
+        cell: (r) => (
+          <span>
+            {r.costType ? t(`control.costTypes.${r.costType}`, { defaultValue: r.costType }) : '-'}
+          </span>
+        ),
+      },
+      {
+        key: 'totalAmountIrr',
+        header: t('control.procurement.liquidity.totalIrr'),
+        widthPx: 176,
+        cell: (r) => (
+          <span className="privacy-sensitive font-bold tabular-nums text-fg">
+            {formatIrrAmount(r.totalAmountIrr, num, t)}
+          </span>
+        ),
+      },
+      {
+        key: 'status',
+        header: t('ops.overview.colStatus'),
+        widthPx: 128,
+        cell: (r) => (
+          <StatusBadge
+            tone={controlStatusTone(r.status)}
+            label={t(`control.statuses.${r.status}`, { defaultValue: r.status })}
+          />
+        ),
+      },
+      {
+        key: 'actions',
+        header: t('ops.overview.colAction'),
+        align: 'center',
+        widthPx: 220,
+        cell: (r) => (
+          <div className="flex flex-wrap items-center justify-center gap-1.5">
+            <AppButton
+              size="sm"
+              variant="secondary"
+              icon={<Eye className="h-3.5 w-3.5" aria-hidden="true" />}
+              onClick={() => openLiqModal(r)}
+              data-testid={`open-liq-${r.requestNo ?? r.id}`}
+            >
+              {canEditLiquidity ? t('common.edit') : t('common.open')}
+            </AppButton>
+            {canEditLiquidity && r.status !== 'settled' && r.status !== 'cancelled' ? (
+              <AppButton
+                size="sm"
+                variant="primary"
+                onClick={async () => {
+                  await samaanApi.controlUpdateLiquidity(r.id, {
+                    status: 'settled',
+                    settlement_date: tehranToday(),
+                  });
+                  showToast(t('control.procurement.liquidity.updatedToast'));
+                  await loadAll();
+                }}
+              >
+                {t('control.procurement.liquidity.markSettledBtn')}
+              </AppButton>
+            ) : null}
+          </div>
+        ),
+      },
+    ],
+    [canEditLiquidity, lang, loadAll, num, openLiqModal, showToast, t],
+  );
 
   const tabItems = [
-    { key: 'pr', label: t('control.procurement.tabs.pr'), testId: 'proc-tab-pr' },
-    { key: 'mr', label: t('control.procurement.tabs.mr'), testId: 'proc-tab-mr' },
+    {
+      key: 'pr',
+      label: t('control.procurement.tabs.pr'),
+      icon: <ShoppingCart className="h-4 w-4" aria-hidden="true" />,
+      testId: 'proc-tab-pr',
+    },
+    {
+      key: 'mr',
+      label: t('control.procurement.tabs.mr'),
+      icon: <ClipboardList className="h-4 w-4" aria-hidden="true" />,
+      testId: 'proc-tab-mr',
+    },
     ...(canViewLiquidity
       ? [
           {
             key: 'liquidity',
             label: t('control.procurement.tabs.liquidity'),
+            icon: <Banknote className="h-4 w-4" aria-hidden="true" />,
             testId: 'proc-tab-liquidity',
           },
         ]
@@ -503,15 +629,7 @@ export default function ProcurementLiquidityPage({
         title={t('control.procurement.title')}
         subtitle={t('control.procurement.subtitle')}
         actions={
-          <>
-            <AppButton
-              size="sm"
-              variant="ghost"
-              icon={<ArrowLeft className="h-4 w-4" aria-hidden="true" />}
-              onClick={onBackToDashboard}
-            >
-              {t('common.backToDashboard')}
-            </AppButton>
+          <div className="flex flex-wrap items-center gap-2">
             <AppButton
               size="sm"
               variant="secondary"
@@ -520,7 +638,15 @@ export default function ProcurementLiquidityPage({
             >
               {t('common.refresh')}
             </AppButton>
-          </>
+            <AppButton
+              size="sm"
+              variant="secondary"
+              icon={<BackIcon className="h-4 w-4" aria-hidden="true" />}
+              onClick={onBackToDashboard}
+            >
+              {t('common.backToDashboard')}
+            </AppButton>
+          </div>
         }
       />
 
@@ -542,16 +668,18 @@ export default function ProcurementLiquidityPage({
         </GlassCard>
       )}
 
-      <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <KpiCard
           size="md"
           label={t('control.procurement.kpi.openPr')}
           value={num(summary?.open_purchase_requests ?? 0)}
+          icon={<ShoppingCart className="h-4 w-4" aria-hidden="true" />}
         />
         <KpiCard
           size="md"
           label={t('control.procurement.kpi.openMr')}
           value={num(summary?.open_mr_requests ?? 0)}
+          icon={<ClipboardList className="h-4 w-4" aria-hidden="true" />}
         />
         {canViewLiquidity && summary?.liquidity_summary && (
           <>
@@ -560,6 +688,7 @@ export default function ProcurementLiquidityPage({
               sensitive
               label={t('control.procurement.kpi.totalLiquidity')}
               value={formatIrrAmount(summary.liquidity_summary.total_irr, num, t)}
+              icon={<Banknote className="h-4 w-4" aria-hidden="true" />}
             />
             <KpiCard
               size="md"
@@ -567,13 +696,14 @@ export default function ProcurementLiquidityPage({
               valueTone={dec(summary.liquidity_summary.unsettled_irr).gt(0) ? 'warning' : 'success'}
               label={t('control.procurement.kpi.unsettledLiquidity')}
               value={formatIrrAmount(summary.liquidity_summary.unsettled_irr, num, t)}
+              icon={<Clock className="h-4 w-4" aria-hidden="true" />}
             />
           </>
         )}
       </div>
 
       <AppTabs
-        variant="sub"
+        variant="primary"
         ariaLabel={t('control.procurement.title')}
         value={activeTab}
         onChange={(k) => onTabChange(k as ProcurementSubTab)}
@@ -598,36 +728,38 @@ export default function ProcurementLiquidityPage({
           </p>
         </GlassCard>
       ) : activeTab === 'pr' ? (
-        <GlassCard className="flex flex-col gap-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <DataTable
+          title={t('control.procurement.tabs.pr')}
+          columns={prColumns}
+          rows={prs}
+          getRowId={(r) => r.id}
+          emptyMessage={t('common.emptyList')}
+          headerActions={
             <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-bold text-fg">{t('control.procurement.tabs.pr')}</h3>
               <CodePill code="MD1EX-FQW15/01-05" tone="accent" />
+              {canCreatePr ? (
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={() => void openPrCreate()}
+                  data-testid="new-pr-btn"
+                >
+                  {t('control.procurement.pr.newBtn')}
+                </AppButton>
+              ) : null}
             </div>
-            {canCreatePr && (
-              <AppButton
-                size="sm"
-                variant="primary"
-                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-                onClick={() => void openPrCreate()}
-                data-testid="new-pr-btn"
-              >
-                {t('control.procurement.pr.newBtn')}
-              </AppButton>
-            )}
-          </div>
-          <DataTable
-            columns={prColumns}
-            rows={prs}
-            getRowId={(r) => r.id}
-            emptyMessage={t('common.emptyList')}
-          />
-        </GlassCard>
+          }
+        />
       ) : activeTab === 'mr' ? (
-        <GlassCard className="flex flex-col gap-3 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-fg">{t('control.procurement.tabs.mr')}</h3>
-            {canCreatePr && (
+        <DataTable
+          title={t('control.procurement.tabs.mr')}
+          columns={mrColumns}
+          rows={mrs}
+          getRowId={(r) => r.id}
+          emptyMessage={t('common.emptyList')}
+          headerActions={
+            canCreatePr ? (
               <AppButton
                 size="sm"
                 variant="primary"
@@ -637,53 +769,42 @@ export default function ProcurementLiquidityPage({
               >
                 {t('control.procurement.mr.newBtn')}
               </AppButton>
-            )}
-          </div>
-          <DataTable
-            columns={mrColumns}
-            rows={mrs}
-            getRowId={(r) => r.id}
-            emptyMessage={t('common.emptyList')}
-          />
-        </GlassCard>
+            ) : undefined
+          }
+        />
       ) : (
-        <GlassCard className="flex flex-col gap-3 p-4" data-testid="liquidity-tab-panel">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <AppFilterPills
-              value={liqFilter}
-              onChange={(k) => setLiqFilter(k as 'all' | LiquidityCostType)}
-              items={[
-                { key: 'all', label: t('control.procurement.liquidity.filterAll') },
-                { key: 'freight', label: t('control.costTypes.freight') },
-                { key: 'unloading', label: t('control.costTypes.unloading') },
-                { key: 'crane', label: t('control.costTypes.crane') },
-              ]}
-            />
-            {canEditLiquidity && (
-              <AppButton
-                size="sm"
-                variant="primary"
-                icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
-                onClick={() => {
-                  setLiqPayee('');
-                  setLiqFreight('0');
-                  setLiqUnloading('0');
-                  setLiqError(null);
-                  setLiqModalOpen(true);
-                }}
-                data-testid="new-liquidity-btn"
-              >
-                {t('control.procurement.liquidity.newBtn')}
-              </AppButton>
-            )}
-          </div>
+        <div className="flex flex-col gap-3" data-testid="liquidity-tab-panel">
+          <AppFilterPills
+            value={liqFilter}
+            onChange={(k) => setLiqFilter(k as 'all' | LiquidityCostType)}
+            items={[
+              { key: 'all', label: t('control.procurement.liquidity.filterAll') },
+              { key: 'freight', label: t('control.costTypes.freight') },
+              { key: 'unloading', label: t('control.costTypes.unloading') },
+              { key: 'crane', label: t('control.costTypes.crane') },
+            ]}
+          />
           <DataTable
+            title={t('control.procurement.tabs.liquidity')}
             columns={liqColumns}
             rows={filteredLiquidity}
             getRowId={(r) => r.id}
             emptyMessage={t('common.emptyList')}
+            headerActions={
+              canEditLiquidity ? (
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  icon={<Plus className="h-3.5 w-3.5" aria-hidden="true" />}
+                  onClick={() => openLiqModal(null)}
+                  data-testid="new-liquidity-btn"
+                >
+                  {t('control.procurement.liquidity.newBtn')}
+                </AppButton>
+              ) : undefined
+            }
           />
-        </GlassCard>
+        </div>
       )}
 
       {/* PR Create Modal */}
@@ -749,7 +870,6 @@ export default function ProcurementLiquidityPage({
                 id="pr-uom-input"
                 value={prUom}
                 onChange={(e) => setPrUom(e.target.value)}
-                normalize="code"
               />
             </FormField>
             <FormField label={t('control.procurement.pr.unit')} htmlFor="pr-unit-input">
@@ -761,7 +881,11 @@ export default function ProcurementLiquidityPage({
               />
             </FormField>
           </div>
-          <FormField label={t('control.procurement.pr.estimatedBudget')} htmlFor="pr-budget-input">
+          <FormField
+            label={t('control.procurement.pr.estimatedBudget')}
+            htmlFor="pr-budget-input"
+            hint={formatIrrAmount(liveCeiling.total_estimated_irr, num, t)}
+          >
             <TextInput
               id="pr-budget-input"
               value={prBudget}
@@ -834,7 +958,9 @@ export default function ProcurementLiquidityPage({
               <CodePill code="MD1EX-FQW15/01-05" />
               <StatusBadge
                 tone={controlStatusTone(prDrawer.status)}
-                label={t(`control.statuses.${prDrawer.status}`, { defaultValue: prDrawer.status })}
+                label={t(`control.statuses.${prDrawer.status}`, {
+                  defaultValue: prDrawer.status,
+                })}
               />
             </div>
             {prDrawer.requiresDeputyPmApproval && (
@@ -857,10 +983,12 @@ export default function ProcurementLiquidityPage({
             </GlassCard>
             {prDrawer.lines.map((l) => (
               <GlassCard key={l.id} variant="inset" className="flex flex-col gap-1 p-3">
-                <span className="font-semibold text-fg">{l.description}</span>
+                <span className="font-semibold text-fg">
+                  {localizeDemoText(l.description, lang)}
+                </span>
                 <div className="flex items-center justify-between text-muted">
                   <span>
-                    {qty(l.qty)} {l.uom}
+                    {qty(l.qty)} {localizeUom(l.uom, lang)}
                   </span>
                   {prsRedacted || prDrawer.financials_redacted || !canViewLiquidity ? (
                     <span>{t('control.procurement.pr.financialsRedacted')}</span>
@@ -872,6 +1000,90 @@ export default function ProcurementLiquidityPage({
                 </div>
               </GlassCard>
             ))}
+          </div>
+        )}
+      </AppDrawer>
+
+      {/* MR Detail Drawer */}
+      <AppDrawer
+        open={mrDrawer !== null}
+        onClose={() => setMrDrawer(null)}
+        title={t('control.procurement.mr.drawerTitle')}
+        subtitle={mrDrawer?.mrNo}
+        testId="mr-detail-drawer"
+        footer={
+          <div className="flex w-full flex-wrap justify-between gap-2">
+            <div className="flex gap-2">
+              {canDraft && mrDrawer?.status === 'submitted' && (
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  onClick={async () => {
+                    const updated = await samaanApi.controlUpdateMrStatus(mrDrawer.id, {
+                      status: 'approved',
+                    });
+                    setMrDrawer(updated);
+                    showToast(t('control.procurement.mr.updatedToast'));
+                    await loadAll();
+                  }}
+                >
+                  {t('control.procurement.mr.approveBtn')}
+                </AppButton>
+              )}
+              {canDraft && mrDrawer?.status === 'approved' && (
+                <AppButton
+                  size="sm"
+                  variant="primary"
+                  onClick={async () => {
+                    const updated = await samaanApi.controlUpdateMrStatus(mrDrawer.id, {
+                      status: 'fulfilled',
+                    });
+                    setMrDrawer(updated);
+                    showToast(t('control.procurement.mr.updatedToast'));
+                    await loadAll();
+                  }}
+                >
+                  {t('control.procurement.mr.fulfillBtn')}
+                </AppButton>
+              )}
+            </div>
+            <AppButton variant="secondary" size="sm" onClick={() => setMrDrawer(null)}>
+              {t('common.close')}
+            </AppButton>
+          </div>
+        }
+      >
+        {mrDrawer && (
+          <div className="flex flex-col gap-3 text-xs">
+            <div className="flex flex-wrap items-center gap-2">
+              <CodePill code={mrDrawer.mrNo} tone="accent" />
+              <StatusBadge
+                tone={controlStatusTone(mrDrawer.status)}
+                label={t(`control.statuses.${mrDrawer.status}`, {
+                  defaultValue: mrDrawer.status,
+                })}
+              />
+            </div>
+            <GlassCard variant="inset" className="flex flex-col gap-1.5 p-3">
+              <p className="font-semibold text-fg">
+                {localizeDemoText(mrDrawer.description, lang)}
+              </p>
+              <p className="text-muted">
+                {t('control.procurement.mr.requester')}:{' '}
+                <strong className="text-fg">
+                  {localizeDemoText(mrDrawer.requesterName, lang)}
+                </strong>
+              </p>
+              <p className="text-muted">
+                {t('control.procurement.mr.qty')}:{' '}
+                <strong className="tabular-nums text-fg">
+                  {qty(mrDrawer.qty)} {localizeUom(mrDrawer.uom, lang)}
+                </strong>
+              </p>
+              {mrDrawer.remarks ? (
+                <p className="text-muted">{localizeDemoText(mrDrawer.remarks, lang)}</p>
+              ) : null}
+            </GlassCard>
           </div>
         )}
       </AppDrawer>
@@ -925,7 +1137,6 @@ export default function ProcurementLiquidityPage({
                 id="mr-uom-input"
                 value={mrUom}
                 onChange={(e) => setMrUom(e.target.value)}
-                normalize="code"
               />
             </FormField>
           </div>
@@ -940,7 +1151,7 @@ export default function ProcurementLiquidityPage({
         </form>
       </AppModal>
 
-      {/* Liquidity Modal */}
+      {/* Liquidity Create / Edit Modal */}
       <AppModal
         open={liqModalOpen}
         onClose={() => setLiqModalOpen(false)}
@@ -948,7 +1159,7 @@ export default function ProcurementLiquidityPage({
         testId="liquidity-modal"
       >
         <form
-          onSubmit={(e) => void handleCreateLiquidity(e)}
+          onSubmit={(e) => void handleSaveLiquidity(e)}
           noValidate
           className="flex flex-col gap-3"
         >
@@ -960,6 +1171,7 @@ export default function ProcurementLiquidityPage({
           >
             <TextInput
               id="liq-payee-input"
+              disabled={!canEditLiquidity && Boolean(editingLiq)}
               value={liqPayee}
               onChange={(e) => setLiqPayee(e.target.value)}
             />
@@ -972,6 +1184,7 @@ export default function ProcurementLiquidityPage({
               <select
                 id="liq-type-select"
                 className={SELECT_CLS}
+                disabled={!canEditLiquidity && Boolean(editingLiq)}
                 value={liqCostType}
                 onChange={(e) => setLiqCostType(e.target.value as LiquidityCostType)}
               >
@@ -983,14 +1196,32 @@ export default function ProcurementLiquidityPage({
                 <option value="other">{t('control.costTypes.other')}</option>
               </select>
             </FormField>
-            <FormField label={t('control.procurement.liquidity.date')} htmlFor="liq-date-input">
-              <JalaliDatePicker value={liqDate} onChange={setLiqDate} />
-            </FormField>
+            {editingLiq ? (
+              <FormField label={t('ops.overview.colStatus')} htmlFor="liq-status-select">
+                <select
+                  id="liq-status-select"
+                  className={SELECT_CLS}
+                  disabled={!canEditLiquidity}
+                  value={liqStatus}
+                  onChange={(e) => setLiqStatus(e.target.value as LiquidityStatus)}
+                >
+                  <option value="draft">{t('control.statuses.draft')}</option>
+                  <option value="approved">{t('control.statuses.approved')}</option>
+                  <option value="settled">{t('control.statuses.settled')}</option>
+                  <option value="cancelled">{t('control.statuses.cancelled')}</option>
+                </select>
+              </FormField>
+            ) : (
+              <FormField label={t('control.procurement.liquidity.date')} htmlFor="liq-date-input">
+                <JalaliDatePicker value={liqDate} onChange={setLiqDate} />
+              </FormField>
+            )}
           </div>
           <div className="grid grid-cols-2 gap-3">
             <FormField label={t('control.procurement.liquidity.freightIrr')} htmlFor="liq-fr-input">
               <TextInput
                 id="liq-fr-input"
+                disabled={!canEditLiquidity && Boolean(editingLiq)}
                 value={liqFreight}
                 onChange={(e) => setLiqFreight(e.target.value)}
                 normalize="code"
@@ -1002,6 +1233,7 @@ export default function ProcurementLiquidityPage({
             >
               <TextInput
                 id="liq-un-input"
+                disabled={!canEditLiquidity && Boolean(editingLiq)}
                 value={liqUnloading}
                 onChange={(e) => setLiqUnloading(e.target.value)}
                 normalize="code"
@@ -1018,9 +1250,11 @@ export default function ProcurementLiquidityPage({
             <AppButton variant="secondary" type="button" onClick={() => setLiqModalOpen(false)}>
               {t('common.cancel')}
             </AppButton>
-            <AppButton variant="primary" type="submit" disabled={liqSaving}>
-              {t('common.save')}
-            </AppButton>
+            {canEditLiquidity ? (
+              <AppButton variant="primary" type="submit" disabled={liqSaving}>
+                {t('common.save')}
+              </AppButton>
+            ) : null}
           </div>
         </form>
       </AppModal>

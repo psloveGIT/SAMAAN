@@ -20,6 +20,9 @@ export interface JalaliDatePickerProps {
   id?: string;
   value: string;
   onChange: (isoDate: string) => void;
+  allowEmpty?: boolean;
+  placeholder?: string;
+  testId?: string;
   className?: string;
 }
 
@@ -36,19 +39,31 @@ function getJalaliMonthFirstWeekdaySat0(jy: number, jm: number): number {
   return (utcDay + 1) % 7;
 }
 
-export function JalaliDatePicker({ id, value, onChange, className = '' }: JalaliDatePickerProps) {
+export function JalaliDatePicker({
+  id,
+  value,
+  onChange,
+  allowEmpty = false,
+  placeholder,
+  testId,
+  className = '',
+}: JalaliDatePickerProps) {
   const { t } = useTranslation();
   const { prefs } = usePreferences();
   const isFa = prefs.language === 'fa';
   const effectiveDigits: 'fa' | 'latin' = isFa ? prefs.digits : 'latin';
 
-  const safeIso = /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : tehranToday();
+  const hasValidDate = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  const safeIso = hasValidDate ? value : tehranToday();
   const selectedParts = isoToJalali(safeIso);
-  const formattedDisplay = formatJalali(safeIso, {
-    digits: effectiveDigits,
-    style: 'numeric',
-    lang: prefs.language,
-  });
+  const formattedDisplay =
+    allowEmpty && !hasValidDate
+      ? ''
+      : formatJalali(safeIso, {
+          digits: effectiveDigits,
+          style: 'numeric',
+          lang: prefs.language,
+        });
 
   const [inputText, setInputText] = useState(formattedDisplay);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -65,6 +80,11 @@ export function JalaliDatePicker({ id, value, onChange, className = '' }: Jalali
   }, [formattedDisplay, safeIso]);
 
   const handleBlur = () => {
+    if (allowEmpty && inputText.trim() === '') {
+      setParseError(null);
+      if (value !== '') onChange('');
+      return;
+    }
     const parsed = parseJalaliInput(inputText);
     if (!parsed.ok) {
       setParseError(t('datePicker.invalidDate'));
@@ -115,10 +135,16 @@ export function JalaliDatePicker({ id, value, onChange, className = '' }: Jalali
       <div className="flex items-center gap-1.5">
         <input
           id={id}
+          data-testid={testId}
           type="text"
           dir="ltr"
           value={inputText}
-          title={`${t('datePicker.gregorianTooltip')}: ${gregorianLocalized}`}
+          placeholder={placeholder}
+          title={
+            allowEmpty && !hasValidDate
+              ? undefined
+              : `${t('datePicker.gregorianTooltip')}: ${gregorianLocalized}`
+          }
           onChange={(event) => {
             setInputText(event.target.value);
             setParseError(null);
@@ -136,7 +162,7 @@ export function JalaliDatePicker({ id, value, onChange, className = '' }: Jalali
         />
       </div>
 
-      {prefs.dualDate ? (
+      {prefs.dualDate && (!allowEmpty || hasValidDate) ? (
         <p
           data-testid="datepicker-gregorian-badge"
           className="mt-1.5 flex items-center gap-1.5 text-xs font-medium text-muted"

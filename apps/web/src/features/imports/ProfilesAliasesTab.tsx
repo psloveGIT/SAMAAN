@@ -52,8 +52,11 @@ export function ProfilesAliasesTab({
   const [aliasCanonical, setAliasCanonical] = useState('');
   const [nameError, setNameError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [savingAlias, setSavingAlias] = useState(false);
   const [noticeKey, setNoticeKey] = useState<string | null>(null);
+  const [aliasNoticeKey, setAliasNoticeKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [aliasErrorMsg, setAliasErrorMsg] = useState<string | null>(null);
 
   if (!canStage) {
     return (
@@ -75,16 +78,6 @@ export function ProfilesAliasesTab({
     setNameError(null);
     setSaving(true);
     try {
-      const aliasList =
-        aliasSource.trim() && aliasCanonical.trim()
-          ? [
-              {
-                alias_type: aliasType,
-                source_value: aliasSource.trim(),
-                canonical_value: aliasCanonical.trim(),
-              },
-            ]
-          : [];
       await samaanApi.importSaveProfile({
         name: name.trim(),
         description: description.trim() || null,
@@ -92,19 +85,54 @@ export function ProfilesAliasesTab({
         sheet_aliases: {},
         column_mappings: {},
         header_row_hints: {},
-        aliases: aliasList,
+        aliases: [],
       });
       setName('');
       setDescription('');
       setIsDefault(false);
-      setAliasSource('');
-      setAliasCanonical('');
       setNoticeKey('imports.profiles.savedToast');
       await onChanged();
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Save failed');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleAddAlias = async (e: FormEvent) => {
+    e.preventDefault();
+    setAliasNoticeKey(null);
+    setAliasErrorMsg(null);
+    if (!aliasSource.trim() || !aliasCanonical.trim()) {
+      setAliasErrorMsg(t('imports.profiles.aliasRequiredError'));
+      return;
+    }
+    const targetProfile = profiles.find((p) => p.is_default) ?? profiles[0];
+    setSavingAlias(true);
+    try {
+      await samaanApi.importSaveProfile({
+        name: targetProfile?.name ?? 'MAPNA MD1 Standard',
+        description: targetProfile?.description ?? null,
+        is_default: targetProfile?.is_default ?? true,
+        sheet_aliases: targetProfile?.sheet_aliases ?? {},
+        column_mappings: targetProfile?.column_mappings ?? {},
+        header_row_hints: targetProfile?.header_row_hints ?? {},
+        aliases: [
+          {
+            alias_type: aliasType,
+            source_value: aliasSource.trim(),
+            canonical_value: aliasCanonical.trim(),
+          },
+        ],
+      });
+      setAliasSource('');
+      setAliasCanonical('');
+      setAliasNoticeKey('imports.profiles.aliasSavedToast');
+      await onChanged();
+    } catch (err) {
+      setAliasErrorMsg(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setSavingAlias(false);
     }
   };
 
@@ -184,113 +212,159 @@ export function ProfilesAliasesTab({
         </GlassCard>
       </div>
 
-      <GlassCard halo className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
-        <div className="flex items-center gap-2">
-          <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
-          <h3 className="text-sm font-bold text-fg">{t('imports.profiles.newProfileTitle')}</h3>
-        </div>
-        <form noValidate onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3">
-          <FormField
-            label={t('imports.profiles.nameLabel')}
-            htmlFor="prof-name-input"
-            required
-            error={nameError ?? undefined}
-          >
-            <TextInput
-              id="prof-name-input"
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value);
-                if (nameError) setNameError(null);
-              }}
-              placeholder={t('imports.profiles.namePlaceholder')}
-            />
-          </FormField>
-
-          <FormField label={t('imports.profiles.descLabel')} htmlFor="prof-desc-input">
-            <TextInput
-              id="prof-desc-input"
-              value={description}
-              onChange={(e) => setDescription(e.target.value)}
-              placeholder={t('imports.profiles.descPlaceholder')}
-            />
-          </FormField>
-
-          <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-fg">
-            <input
-              type="checkbox"
-              checked={isDefault}
-              onChange={(e) => setIsDefault(e.target.checked)}
-              className="samaan-checkbox"
-            />
-            <span>{t('imports.profiles.defaultLabel')}</span>
-          </label>
-
-          <div className="grid grid-cols-1 gap-3 border-t border-line pt-3 sm:grid-cols-3">
-            <FormField label={t('imports.profiles.aliasTypeLabel')} htmlFor="alias-type-select">
-              <select
-                id="alias-type-select"
-                value={aliasType}
-                onChange={(e) => setAliasType(e.target.value as ImportEntityAliasType)}
-                className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-2.5 py-1.5 text-xs text-fg focus-visible:outline-2 focus-visible:outline-accent"
-              >
-                {ALIAS_TYPES.map((at) => (
-                  <option key={at} value={at}>
-                    {t(`imports.profiles.aliasTypes.${at}`)}
-                  </option>
-                ))}
-              </select>
-            </FormField>
-            <FormField label={t('imports.profiles.aliasSourceLabel')} htmlFor="alias-src-input">
-              <TextInput
-                id="alias-src-input"
-                dir={aliasSource ? 'auto' : isFa ? 'rtl' : 'ltr'}
-                value={aliasSource}
-                onChange={(e) => setAliasSource(e.target.value)}
-                placeholder={
-                  isFa
-                    ? applyDigitScript(
-                        t('imports.profiles.aliasSourcePlaceholder'),
-                        effectiveDigits,
-                      )
-                    : t('imports.profiles.aliasSourcePlaceholder')
-                }
-              />
-            </FormField>
-            <FormField label={t('imports.profiles.aliasCanonicalLabel')} htmlFor="alias-can-input">
-              <TextInput
-                id="alias-can-input"
-                dir={aliasCanonical ? 'ltr' : isFa ? 'rtl' : 'ltr'}
-                className={aliasCanonical ? 'text-left' : undefined}
-                value={aliasCanonical}
-                onChange={(e) => setAliasCanonical(e.target.value)}
-                placeholder={t('imports.profiles.aliasCanonicalPlaceholder')}
-              />
-            </FormField>
+      <div className="flex min-w-0 flex-col gap-4">
+        <GlassCard halo className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
+          <div className="flex items-center gap-2">
+            <Plus className="h-4 w-4 text-accent" aria-hidden="true" />
+            <h3 className="text-sm font-bold text-fg">{t('imports.profiles.newProfileTitle')}</h3>
           </div>
-
-          {errorMsg ? (
-            <p role="alert" className="text-xs font-semibold text-danger">
-              {errorMsg}
-            </p>
-          ) : null}
-          {noticeKey ? (
-            <p
-              role="status"
-              className="flex items-center gap-1.5 text-xs font-semibold text-success"
+          <form noValidate onSubmit={(e) => void handleSubmit(e)} className="flex flex-col gap-3">
+            <FormField
+              label={t('imports.profiles.nameLabel')}
+              htmlFor="prof-name-input"
+              required
+              error={nameError ?? undefined}
             >
-              <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{t(noticeKey)}</span>
-            </p>
-          ) : null}
+              <TextInput
+                id="prof-name-input"
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value);
+                  if (nameError) setNameError(null);
+                }}
+                placeholder={t('imports.profiles.namePlaceholder')}
+              />
+            </FormField>
 
-          <div className="flex justify-end pt-1">
-            <AppButton type="submit" variant="primary" size="md" disabled={saving}>
-              {saving ? t('imports.profiles.saving') : t('imports.profiles.saveBtn')}
-            </AppButton>
+            <FormField label={t('imports.profiles.descLabel')} htmlFor="prof-desc-input">
+              <TextInput
+                id="prof-desc-input"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t('imports.profiles.descPlaceholder')}
+              />
+            </FormField>
+
+            <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-fg">
+              <input
+                type="checkbox"
+                checked={isDefault}
+                onChange={(e) => setIsDefault(e.target.checked)}
+                className="samaan-checkbox"
+              />
+              <span>{t('imports.profiles.defaultLabel')}</span>
+            </label>
+
+            {errorMsg ? (
+              <p role="alert" className="text-xs font-semibold text-danger">
+                {errorMsg}
+              </p>
+            ) : null}
+            {noticeKey ? (
+              <p
+                role="status"
+                className="flex items-center gap-1.5 text-xs font-semibold text-success"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t(noticeKey)}</span>
+              </p>
+            ) : null}
+
+            <div className="flex justify-end pt-1">
+              <AppButton type="submit" variant="primary" size="md" disabled={saving}>
+                {saving ? t('imports.profiles.saving') : t('imports.profiles.saveBtn')}
+              </AppButton>
+            </div>
+          </form>
+        </GlassCard>
+
+        <GlassCard halo className="flex min-w-0 flex-col gap-4 p-4 sm:p-5">
+          <div className="flex items-center gap-2">
+            <Tags className="h-4 w-4 text-accent" aria-hidden="true" />
+            <h3 className="text-sm font-bold text-fg">{t('imports.profiles.newAliasTitle')}</h3>
           </div>
-        </form>
-      </GlassCard>
+          <form noValidate onSubmit={(e) => void handleAddAlias(e)} className="flex flex-col gap-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <FormField label={t('imports.profiles.aliasTypeLabel')} htmlFor="alias-type-select">
+                <select
+                  id="alias-type-select"
+                  value={aliasType}
+                  onChange={(e) => setAliasType(e.target.value as ImportEntityAliasType)}
+                  className="surface-inset min-h-[var(--control-h)] w-full rounded-xl px-2.5 py-1.5 text-xs text-fg focus-visible:outline-2 focus-visible:outline-accent"
+                >
+                  {ALIAS_TYPES.map((at) => (
+                    <option key={at} value={at}>
+                      {t(`imports.profiles.aliasTypes.${at}`)}
+                    </option>
+                  ))}
+                </select>
+              </FormField>
+              <FormField label={t('imports.profiles.aliasSourceLabel')} htmlFor="alias-src-input">
+                <TextInput
+                  id="alias-src-input"
+                  dir={aliasSource ? 'auto' : isFa ? 'rtl' : 'ltr'}
+                  value={aliasSource}
+                  onChange={(e) => {
+                    setAliasSource(e.target.value);
+                    if (aliasErrorMsg) setAliasErrorMsg(null);
+                  }}
+                  placeholder={
+                    isFa
+                      ? applyDigitScript(
+                          t('imports.profiles.aliasSourcePlaceholder'),
+                          effectiveDigits,
+                        )
+                      : t('imports.profiles.aliasSourcePlaceholder')
+                  }
+                />
+              </FormField>
+              <FormField
+                label={t('imports.profiles.aliasCanonicalLabel')}
+                htmlFor="alias-can-input"
+              >
+                <TextInput
+                  id="alias-can-input"
+                  dir={aliasCanonical ? 'ltr' : isFa ? 'rtl' : 'ltr'}
+                  className={aliasCanonical ? 'text-left' : undefined}
+                  value={aliasCanonical}
+                  onChange={(e) => {
+                    setAliasCanonical(e.target.value);
+                    if (aliasErrorMsg) setAliasErrorMsg(null);
+                  }}
+                  placeholder={t('imports.profiles.aliasCanonicalPlaceholder')}
+                />
+              </FormField>
+            </div>
+
+            {aliasErrorMsg ? (
+              <p role="alert" className="text-xs font-semibold text-danger">
+                {aliasErrorMsg}
+              </p>
+            ) : null}
+            {aliasNoticeKey ? (
+              <p
+                role="status"
+                className="flex items-center gap-1.5 text-xs font-semibold text-success"
+              >
+                <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                <span>{t(aliasNoticeKey)}</span>
+              </p>
+            ) : null}
+
+            <div className="flex justify-end pt-1">
+              <AppButton
+                type="submit"
+                variant="primary"
+                size="md"
+                data-testid="add-alias-btn"
+                disabled={savingAlias}
+              >
+                {savingAlias ? t('imports.profiles.saving') : t('imports.profiles.addAliasBtn')}
+              </AppButton>
+            </div>
+          </form>
+        </GlassCard>
+      </div>
     </div>
   );
 }

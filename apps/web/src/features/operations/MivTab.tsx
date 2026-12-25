@@ -18,8 +18,10 @@ import {
 } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
 import type { OpsBmrLineDto, OpsMivDetailDto, OpsMivDto } from '../../lib/apiTypes';
+import { localizeDemoText } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
-import { formatOpsError, opsStatusTone } from './opsHelpers';
+import { usePreferences } from '../../preferences/PreferencesProvider';
+import { formatOpsError, formatQtyInputValue, opsStatusTone } from './opsHelpers';
 
 export interface MivTabProps {
   lotLines: readonly OpsBmrLineDto[];
@@ -45,6 +47,8 @@ export function MivTab({
   onOpenLotLedger,
 }: MivTabProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const lang = prefs.language;
   const { qty, date, num, frac } = useFormat();
 
   const [mivs, setMivs] = useState<OpsMivDto[]>([]);
@@ -148,7 +152,7 @@ export function MivTab({
         const map: Record<string, string> = {};
         for (const l of detail.lines) {
           const rem = roundTo(sub(l.requestedQty, l.issuedQty), QTY_SCALE);
-          map[l.id] = compareDec(rem, 0) > 0 ? rem : '';
+          map[l.id] = compareDec(rem, 0) > 0 ? formatQtyInputValue(rem) : '';
         }
         setIssueQtys(map);
         setReceiverName(detail.contractorName ?? detail.requesterName ?? '');
@@ -270,7 +274,9 @@ export function MivTab({
         header: t('ops.miv.requester'),
         widthPx: 180,
         cell: (row) => (
-          <span className="truncate text-xs font-medium text-fg">{row.requesterName}</span>
+          <span className="truncate text-xs font-medium text-fg">
+            {localizeDemoText(row.requesterName, lang)}
+          </span>
         ),
       },
       {
@@ -278,7 +284,9 @@ export function MivTab({
         header: t('ops.miv.contractor'),
         widthPx: 180,
         cell: (row) => (
-          <span className="truncate text-xs text-fg">{row.contractorName ?? '—'}</span>
+          <span className="truncate text-xs text-fg">
+            {localizeDemoText(row.contractorName, lang) || '—'}
+          </span>
         ),
       },
       {
@@ -320,7 +328,7 @@ export function MivTab({
         ),
       },
     ],
-    [date, openDetail, t],
+    [date, lang, openDetail, t],
   );
 
   return (
@@ -486,7 +494,7 @@ export function MivTab({
                 return (
                   <option key={l.lot_id} value={l.lot_id}>
                     {l.packing_list_no ? `${l.packing_list_no} — ` : ''}
-                    {l.description_en ?? l.lot_id}
+                    {localizeDemoText(l.description_en, lang) || l.lot_id}
                     {l.is_spare_part ? ` [${t('ops.arrival.spareBadge')}]` : ''} (
                     {t('ops.miv.availableQty')}: {qty(avail)})
                   </option>
@@ -504,9 +512,10 @@ export function MivTab({
             />
           </FormField>
           <div className="flex items-end pb-2">
-            <label className="flex items-center gap-2 text-xs text-fg">
+            <label className="flex cursor-pointer items-center gap-2 text-xs text-fg">
               <input
                 type="checkbox"
+                className="samaan-checkbox"
                 checked={issueImmediately}
                 onChange={(e) => setIssueImmediately(e.target.checked)}
               />
@@ -595,11 +604,15 @@ export function MivTab({
             <GlassCard variant="inset" className="grid grid-cols-2 gap-2 p-3 text-xs">
               <div>
                 <p className="text-muted">{t('ops.miv.requester')}</p>
-                <p className="font-bold text-fg">{selected.requesterName}</p>
+                <p className="font-bold text-fg">
+                  {localizeDemoText(selected.requesterName, lang)}
+                </p>
               </div>
               <div>
                 <p className="text-muted">{t('ops.miv.contractor')}</p>
-                <p className="font-bold text-fg">{selected.contractorName ?? '—'}</p>
+                <p className="font-bold text-fg">
+                  {localizeDemoText(selected.contractorName, lang) || '—'}
+                </p>
               </div>
             </GlassCard>
 
@@ -612,7 +625,7 @@ export function MivTab({
                   <div className="flex items-start justify-between gap-2">
                     <div className="min-w-0">
                       <p className="truncate font-bold text-fg">
-                        <bdi dir="ltr">{meta?.description_en ?? l.lotId}</bdi>
+                        {localizeDemoText(meta?.description_en, lang) || l.lotId}
                       </p>
                       <p className="mt-1 text-muted">
                         {t(`ops.ownerBuckets.${l.sourceOwnerBucket}`)} · {t('ops.miv.progressCol')}:{' '}
@@ -660,7 +673,8 @@ export function MivTab({
                       <CodePill code={iss.issueNo} />
                     </p>
                     <p className="mt-1 text-muted">
-                      <bdi dir="ltr">{date(iss.issueDate).text}</bdi> · {iss.receiverName}
+                      <bdi dir="ltr">{date(iss.issueDate).text}</bdi> ·{' '}
+                      {localizeDemoText(iss.receiverName, lang)}
                     </p>
                   </div>
                   <StatusBadge
@@ -683,7 +697,7 @@ export function MivTab({
                       const next: Record<string, string> = {};
                       for (const l of selected.lines) {
                         const rem = dec(l.requestedQty).minus(l.issuedQty);
-                        next[l.id] = rem.gt(0) ? roundTo(rem, QTY_SCALE) : '';
+                        next[l.id] = rem.gt(0) ? formatQtyInputValue(roundTo(rem, QTY_SCALE)) : '';
                       }
                       setIssueQtys(next);
                     }}

@@ -18,7 +18,9 @@ import {
 } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
 import type { OpsBmrLineDto, OpsGcvDetailDto, OpsGcvDto } from '../../lib/apiTypes';
+import { localizeDemoText } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
+import { usePreferences } from '../../preferences/PreferencesProvider';
 import { formatOpsError, opsStatusTone } from './opsHelpers';
 
 export interface GcvTabProps {
@@ -43,6 +45,8 @@ export function GcvTab({
   onOpenLotLedger,
 }: GcvTabProps) {
   const { t } = useTranslation();
+  const { prefs } = usePreferences();
+  const lang = prefs.language;
   const { qty, date, num } = useFormat();
 
   const [gcvs, setGcvs] = useState<OpsGcvDto[]>([]);
@@ -204,7 +208,9 @@ export function GcvTab({
         header: t('ops.gcv.contractor'),
         widthPx: 220,
         cell: (row) => (
-          <span className="truncate text-xs font-medium text-fg">{row.contractorName}</span>
+          <span className="truncate text-xs font-medium text-fg">
+            {localizeDemoText(row.contractorName, lang)}
+          </span>
         ),
       },
       {
@@ -235,7 +241,7 @@ export function GcvTab({
         ),
       },
     ],
-    [date, openDetail, t],
+    [date, lang, openDetail, t],
   );
 
   return (
@@ -359,7 +365,8 @@ export function GcvTab({
                 return (
                   <option key={lot.lot_id} value={lot.lot_id}>
                     {lot.packing_list_no ? `${lot.packing_list_no} — ` : ''}
-                    {lot.description_en ?? lot.lot_id} ({t('ops.gcv.availableOrg')}: {qty(avail)})
+                    {localizeDemoText(lot.description_en, lang) || lot.lot_id} (
+                    {t('ops.gcv.availableOrg')}: {qty(avail)})
                   </option>
                 );
               })}
@@ -421,7 +428,7 @@ export function GcvTab({
               />
             </div>
             <GlassCard variant="inset" className="p-3 text-xs">
-              <p className="font-bold text-fg">{selected.contractorName}</p>
+              <p className="font-bold text-fg">{localizeDemoText(selected.contractorName, lang)}</p>
               <p className="mt-1 text-muted">
                 <bdi dir="ltr">{date(selected.gcvDate).text}</bdi>
               </p>

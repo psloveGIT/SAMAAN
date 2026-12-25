@@ -42,5 +42,10 @@ Every feature page MUST compose strictly from the locked primitives exported by 
 - **Filter Bars & Sheet Switchers:** Always use `AppFilterPills` — uniform `rounded-xl` buttons with unified subtle theme-accent active state (`nav-item-active`). NEVER mix `rounded-full` bright solid pills with `rounded-xl` buttons, and NEVER stack multiple solid `primary` buttons/pills on top of each other.
 - **Stat / KPI Cards & Ledger Buckets:** Always use `KpiCard` (`size="md"` for Dashboard, `size="compact"` for operational summaries & ledger balances) so every stat card shares the identical border, hairline specular top, and tabular typography.
 - **Buttons:** Always use `AppButton` (uniform `rounded-xl` radius across all sizes; `whitespace-nowrap` on `xs` and `sm`). NEVER override buttons to `rounded-full`.
-- **Tables:** Always use `DataTable` (content-sized height up to max scroll cap with zero blank void below short tables, and plain muted non-interactive row-count metadata).
+- **Tables:** Always use `DataTable` (content-sized height up to max scroll cap with zero blank void below short tables, plain muted non-interactive row-count metadata, explicit `عملیات` / `Action` column headers whenever rows have actions, and disabled Excel-safe copy on empty tables). NEVER wrap a `DataTable` inside an extra `GlassCard`.
+- **No Ad-Hoc Tabs, Blank Action Headers, Raw Checkboxes, or `.000` Defaults (Phases 5–8):**
+  - NEVER build ad-hoc underlined text tabs; always use `AppTabs` (`variant="primary"` / `variant="sub"`).
+  - NEVER leave the `عملیات` / `Action` column header blank or omit row actions on view/edit/resolve records.
+  - NEVER render raw browser-default `<input type="checkbox">`; always apply `className="samaan-checkbox"` for uniform dark/light theme contrast.
+  - NEVER pre-fill numeric quantity inputs with trailing `.000` decimals (`0.000` → `0`, `12.000` → `12`), and NEVER default optional expiry dates (`expiryDate`) to today's date.
 - **Overlays & Layering:** Always use portaled `AppModal` (`z-[9100]`) and `AppDrawer` (`z-[9000]`) with full-viewport `absolute inset-0` scrims strictly above `TopBar` (`z-30`) and `MobileBottomBar` (`z-40`), and strictly below `QuickLockOverlay` (`z-[9200]`) and `.eyecare-overlay` (`z-[99999]`).

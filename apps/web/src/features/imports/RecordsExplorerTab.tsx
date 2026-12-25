@@ -27,6 +27,7 @@ import type {
   LegacyInTransitRecordDto,
   LegacyLiquidityRecordDto,
 } from '../../lib/apiTypes';
+import { localizeDemoText, localizeUom } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import {
@@ -296,7 +297,9 @@ export function RecordsExplorerTab({
         header: t('imports.records.cols.description'),
         widthPx: 110,
         cell: (r) =>
-          renderDirectionalText(isFa ? r.description_fa || r.description_en : r.description_en),
+          renderDirectionalText(
+            isFa ? r.description_fa || localizeDemoText(r.description_en, 'fa') : r.description_en,
+          ),
         exportValue: (r) => r.description_en ?? '',
       },
       {
@@ -325,7 +328,7 @@ export function RecordsExplorerTab({
         align: 'end',
         cell: (r) => (
           <span className="whitespace-nowrap text-xs font-semibold tabular-nums">
-            {r.qty_received ? qty(r.qty_received) : '-'} {r.uom ?? ''}
+            {r.qty_received ? qty(r.qty_received) : '-'} {localizeUom(r.uom, prefs.language)}
           </span>
         ),
         exportValue: (r) => r.qty_received ?? '',
@@ -356,7 +359,7 @@ export function RecordsExplorerTab({
         ),
       },
     ],
-    [isFa, qty, t],
+    [isFa, prefs.language, qty, t],
   );
 
   const transitColumns = useMemo<DataTableColumn<LegacyInTransitRecordDto>[]>(

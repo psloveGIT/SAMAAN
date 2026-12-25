@@ -73,15 +73,18 @@ export function useFormat() {
       const formattedDate = date(tehranIsoDate);
       const hhmm = tehranTimeHHmm(safeDate);
       const localizedTime = effectiveDigits === 'fa' ? toPersianDigits(hhmm) : hhmm;
+      const sep = isEn ? ' · ' : ' \u200F·\u200F ';
+      const jalaliDateTime = `\u2066${formattedDate.jalali}\u2069${sep}\u2066${localizedTime}\u2069`;
+      const gregorianDateTime = `\u2066${formattedDate.gregorianLocalized}\u2069${sep}\u2066${localizedTime}\u2069`;
       return {
-        jalaliDateTime: `${formattedDate.jalali} · ${localizedTime}`,
-        gregorianDateTime: `${formattedDate.gregorianLocalized} · ${localizedTime}`,
+        jalaliDateTime,
+        gregorianDateTime,
         fullText: prefs.dualDate
-          ? `${formattedDate.jalali} · ${localizedTime} (${formattedDate.gregorianLocalized})`
-          : `${formattedDate.jalali} · ${localizedTime}`,
+          ? `${jalaliDateTime} (\u2066${formattedDate.gregorianLocalized}\u2069)`
+          : jalaliDateTime,
       };
     },
-    [date, effectiveDigits, prefs.dualDate],
+    [date, effectiveDigits, isEn, prefs.dualDate],
   );
 
   const mobile = useCallback(

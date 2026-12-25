@@ -209,8 +209,8 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
       if (!card) return null;
       const bdi = Array.from(card.querySelectorAll('bdi')).find(
         (el) =>
-          (el.textContent ?? '').includes('2023-08-30') &&
-          (el.textContent ?? '').includes('2023-08-31'),
+          (el.textContent ?? '').includes('۲۰۲۳-۰۸-۳۰') &&
+          (el.textContent ?? '').includes('۲۰۲۳-۰۸-۳۱'),
       );
       let left30 = -1;
       let left31 = -1;
@@ -218,8 +218,8 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
         const walker = document.createTreeWalker(bdi, NodeFilter.SHOW_TEXT);
         const node = walker.nextNode();
         const val = node?.textContent ?? '';
-        const i30 = val.indexOf('2023-08-30');
-        const i31 = val.indexOf('2023-08-31');
+        const i30 = val.indexOf('۲۰۲۳-۰۸-۳۰');
+        const i31 = val.indexOf('۲۰۲۳-۰۸-۳۱');
         if (node && i30 >= 0 && i31 > i30) {
           const r30 = document.createRange();
           r30.setStart(node, i30);
@@ -268,13 +268,13 @@ test.describe('Phase 2 E2E: Legacy Excel Import Wizard, Ledger, RBAC Masking, Ex
       const card = document.querySelector('[data-testid="issue-item-TWO_DIGIT_JALALI"]');
       if (!card) return null;
       const bdi = Array.from(card.querySelectorAll('bdi')).find((el) =>
-        (el.textContent ?? '').includes('2025-01-01'),
+        (el.textContent ?? '').includes('۲۰۲۵-۰۱-۰۱'),
       );
       if (!bdi) return null;
       const walker = document.createTreeWalker(bdi, NodeFilter.SHOW_TEXT);
       const node = walker.nextNode();
       const val = node?.textContent ?? '';
-      const idx = val.indexOf('2025-01-01');
+      const idx = val.indexOf('۲۰۲۵-۰۱-۰۱');
       if (!node || idx < 0) return null;
       const rYear = document.createRange();
       rYear.setStart(node, idx);

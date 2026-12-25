@@ -132,7 +132,7 @@ export function BatchHistoryTab({
                       <bdi dir="ltr">{b.filename}</bdi>
                     </p>
                     <p title={dt.fullText} className="tabular-nums text-[11px] text-muted">
-                      <bdi dir="ltr">{isFa ? dt.jalaliDateTime : dt.gregorianDateTime}</bdi> ·{' '}
+                      <span>{isFa ? dt.jalaliDateTime : dt.gregorianDateTime}</span> ·{' '}
                       {t('imports.history.rowsCol')}:{' '}
                       <strong className="text-fg">{num(sumRows)}</strong>
                     </p>

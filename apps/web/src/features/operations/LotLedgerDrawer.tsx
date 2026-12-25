@@ -13,6 +13,7 @@ import {
 } from '../../components/ui';
 import { samaanApi } from '../../lib/apiClient';
 import type { OpsLotLedgerDto } from '../../lib/apiTypes';
+import { localizeDemoText, localizeUom } from '../../lib/demoLocalization';
 import { useFormat } from '../../lib/useFormat';
 import { usePreferences } from '../../preferences/PreferencesProvider';
 import { formatOpsError, opsMoveTone } from './opsHelpers';
@@ -59,7 +60,8 @@ export function LotLedgerDrawer({ lotId, onClose }: LotLedgerDrawerProps) {
 
   const lot = data?.lot ?? null;
   const bal = data?.balances ?? null;
-  const uomSuffix = lot?.uom ? ` ${lot.uom}` : '';
+  const uomText = localizeUom(lot?.uom, lang);
+  const uomSuffix = uomText ? ` ${uomText}` : '';
 
   return (
     <AppDrawer
@@ -88,8 +90,10 @@ export function LotLedgerDrawer({ lotId, onClose }: LotLedgerDrawerProps) {
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 items-center gap-2">
                 <Package className="h-4 w-4 shrink-0 text-accent" aria-hidden="true" />
-                <p className="truncate text-sm font-bold text-fg" dir="ltr">
-                  {lot.descriptionEn ?? lot.descriptionFa ?? '-'}
+                <p className="truncate text-sm font-bold text-fg">
+                  {lang === 'fa'
+                    ? lot.descriptionFa || localizeDemoText(lot.descriptionEn, lang) || '-'
+                    : lot.descriptionEn || lot.descriptionFa || '-'}
                 </p>
               </div>
               {lot.isSparePart ? (
@@ -255,11 +259,13 @@ export function LotLedgerDrawer({ lotId, onClose }: LotLedgerDrawerProps) {
                         {m.ref_doc_no ? <CodePill code={m.ref_doc_no} tone="accent" /> : null}
                       </div>
                       <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted">
-                        <span className="inline-flex items-center gap-1">
-                          <Clock className="h-3 w-3" aria-hidden="true" />
-                          <bdi dir="ltr">{dateTimeTehran(m.created_at).jalaliDateTime}</bdi>
+                        <span className="inline-flex items-center gap-1 tabular-nums">
+                          <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                          <span>{dateTimeTehran(m.created_at).jalaliDateTime}</span>
                         </span>
-                        {m.note ? <span className="truncate">{m.note}</span> : null}
+                        {m.note ? (
+                          <span className="truncate">{localizeDemoText(m.note, lang)}</span>
+                        ) : null}
                       </div>
                     </li>
                   );

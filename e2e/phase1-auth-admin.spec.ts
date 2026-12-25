@@ -344,8 +344,10 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     expect(auditText).toContain('تأیید عضویت کاربر');
     expect(auditText).not.toContain('user_approved');
     expect(auditText).not.toContain('login_success');
-    // Both Jalali date AND Tehran HH:mm MUST use Persian digits in FA mode
-    expect(auditText).toMatch(/[۰-۹]{4}\/[۰-۹]{2}\/[۰-۹]{2}\s*·\s*[۰-۹]{2}:[۰-۹]{2}/);
+    // Both Jalali date AND Tehran HH:mm MUST use Persian digits in FA mode (chronological Date · Time with BiDi isolates)
+    expect(auditText).toMatch(
+      /[۰-۹]{4}\/[۰-۹]{2}\/[۰-۹]{2}[\u2069\u200F\s]*·[\u2066\u200F\s]*[۰-۹]{2}:[۰-۹]{2}/,
+    );
     // Human-readable actor & device (no raw UUID or web-demo-...)
     expect(auditText).toContain('آرش ذوقی');
     expect(auditText).toContain('مرورگر وب');
@@ -547,7 +549,7 @@ test.describe('Phase 1 E2E: Auth, Registration/OTP, 4-Digit PIN Lock, Tenancy & 
     await expect(page.getByTestId('admin-invites-tab')).toContainText('۰ از ۱');
     await expect(page.getByTestId('admin-invites-tab')).not.toContainText('۱ / ۰');
     await expect(page.locator('[data-testid^="invite-expires-"]').first()).toContainText(
-      /[۰-۹]{4}\/[۰-۹]{2}\/[۰-۹]{2}\s*·\s*[۰-۹]{2}:[۰-۹]{2}/,
+      /[۰-۹]{4}\/[۰-۹]{2}\/[۰-۹]{2}[\u2069\u200F\s]*·[\u2066\u200F\s]*[۰-۹]{2}:[۰-۹]{2}/,
     );
     // Invites table fits cleanly inside card on 1366px desktop (zero overflow & unclipped revoke button)
     const inviteOverflow = await page.evaluate(() => {

@@ -428,7 +428,7 @@ export function PdfMatcherTab({ canStage }: PdfMatcherTabProps) {
         {loadingLinks ? (
           <GlassSkeleton lines={3} />
         ) : savedLinks.length === 0 ? (
-          <p className="text-xs text-muted">{t('imports.pdf.noSavedLinks')}</p>
+          <p className="py-4 text-center text-xs text-muted">{t('imports.pdf.noSavedLinks')}</p>
         ) : (
           <div className="flex flex-col gap-2" data-testid="pdf-saved-links-list">
             {savedLinks.map((link) => (

@@ -442,7 +442,10 @@ export function sanitizeIssueMessage(
   // Isolate ISO Gregorian dates and comma-separated ISO lists (e.g. 2025-02-17, 2023-08-30, 2023-08-31)
   out = out.replace(
     /(?<![A-Za-z0-9\u06F0-\u06F9])(?:19|20|21|۱۹|۲۰|۲۱)[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2}(?:\s*[,،]\s*(?:19|20|21|۱۹|۲۰|۲۱)[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2}-[\d\u06F0-\u06F9]{2})*(?![A-Za-z0-9\u06F0-\u06F9])/g,
-    (m) => hold(`\u2066${toLatinDigits(m).replace(/\s*[,،]\s*/g, ', ')}\u2069`),
+    (m) => {
+      const normalized = toLatinDigits(m).replace(/\s*[,،]\s*/g, ', ');
+      return hold(`\u2066${digits === 'fa' ? toPersianDigits(normalized) : normalized}\u2069`);
+    },
   );
 
   // Isolate 4-digit Jalali dates (Latin or Persian digits) with active digit script
